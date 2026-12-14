@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""tower-update: roll out a new agent-tower version inside a running tower, without restarting it.
+
+The image keeps the base (system packages, Chromium, CLIs, Python dependencies). The tower's own code (window bar,
+page, tower-seed, the Tower dashboard and hooks) can run from a "live" copy in the volume instead:
+
+    tower-update v0.5        fetch that tag (or branch) and switch to it
+    tower-update             the ref in TOWER_REF, or the one used last time
+    tower-update latest      the newest release tag (vX.Y.Z)
+    tower-update --status    which code runs now
+    tower-update --rollback  back to the code in the image
+    tower-update --follow latest|<ref>|off   what --auto follows (default latest; TOWER_REF, if set, wins)
+    tower-update --auto      switch to the followed ref if it moved (at most hourly; tower-seed --update runs it)
+
+Only the services whose files changed are restarted; tmux and Chrome never are, so running Claude and Codex
+sessions survive and the page reconnects by itself. A version that needs other Python dependencies or a new
+entrypoint needs a new image instead (`docker compose pull && docker compose up -d`); tower-update says so and
+switches nothing. A live copy built on another image is dropped when the container starts, so a newer image is never
+shadowed by older live code.
+"""
+from __future__ import annotations
+
+import argparse
+import filecmp
+import os
+import shutil
+import signal
+import subprocess
+import re
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+BASE = HOME / ".local" / "share" / "agent-tower"
+CODE = BASE / "code"          # git checkout of the agent-tower repo
+LIVE = BASE / "live"          # what svc.sh, the shims and PYTHONPATH use
+REF_FILE = BASE / "live-ref"
+FOLLOW_FILE = HOME / ".config" / "agent-tower" / "tower-follow"   # latest (the default), a tag or branch, or off
+AUTO_STAMP = BASE / "auto-checked"
+AUTO_EVERY_S = 55 * 60
+RELEASE = re.compile(r"v\d+\.\d+\.\d+")
+IMAGE = Path(os.environ.get("TOWER_IMAGE_ROOT", "/opt/agent-tower"))
+IMAGE_BROWSER = Path(os.environ.get("TOWER_IMAGE_BROWSER", "/opt/browser-tmux"))
+STATE = Path(os.environ.get("TOWER_STATE", HOME / ".local" / "share" / "browser-tmux"))
+REPO = os.environ.get("TOWER_REPO", "christian-swtpls/agent-tower-public")
+SESSION = os.environ.get("TOWER_SESSION", "main")
+
+# Files that only a new image can change: dependencies, the entrypoint, the image build itself.
+IMAGE_ONLY = ("pyproject.toml", "uv.lock", "docker/Dockerfile", "docker/entrypoint.sh", "docker/run-forever.sh",
+              "docker/svc.sh", "docker/tool-shim.sh", "docker/agent-wrapper.sh", "docker/tmux.conf")
+DOCKER_FILES = ("Caddyfile", "tower_seed.py", "tower_update.py", "tower-link", "first-run.md")
+
+
+def log(message: str) -> None:
+    print(f"[tower-update] {message}", file=sys.stderr)
+
+
+def git(*args: str, check: bool = True) -> str:
+    result = subprocess.run(("git", "-C", str(CODE), *args), capture_output=True, text=True)
+    if check and result.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def latest_release() -> str:
+    """The newest vX.Y.Z tag of the fetched checkout."""
+    for tag in git("tag", "-l", "v*", "--sort=-v:refname").splitlines():
+        if RELEASE.fullmatch(tag):
+            return tag
+    raise RuntimeError(f"no release tag in {REPO}")
+
+
+def resolve(ref: str) -> tuple[str, str]:
+    """Fetch the repo; (the ref git knows it by, its full commit). 'latest' is the newest release tag."""
+    fetch()
+    if ref == "latest":
+        ref = latest_release()
+    for candidate in (f"refs/tags/{ref}", f"refs/remotes/origin/{ref}", ref):
+        commit = git("rev-parse", "-q", "--verify", f"{candidate}^{{commit}}", check=False)
+        if commit:
+            return candidate, commit
+    raise RuntimeError(f"no tag or branch {ref!r} in {REPO}")
+
+
+def checkout(ref: str) -> str:
+    """Fetch the repo and check out ref (a tag, a branch or 'latest') detached; returns the commit."""
+    candidate, _ = resolve(ref)
+    git("checkout", "-q", "--detach", candidate)
+    return git("rev-parse", "--short", "HEAD")
+
+
+def fetch() -> None:
+    if not (CODE / ".git").is_dir():
+        CODE.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(("gh", "repo", "clone", REPO, str(CODE), "--", "-q"), capture_output=True, text=True)
+        if result.returncode:
+            result = subprocess.run(("git", "clone", "-q", f"https://github.com/{REPO}.git", str(CODE)),
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(f"can't clone {REPO}: {result.stderr.strip()}")
+    git("fetch", "-q", "--tags", "--force", "origin")
+
+
+def image_mismatches() -> list[str]:
+    """Files of the checkout that differ from the image and that only a new image can bring."""
+    image_copy = {
+        "pyproject.toml": IMAGE / "src" / "pyproject.toml",
+        "uv.lock": IMAGE / "src" / "uv.lock",
+        "docker/entrypoint.sh": IMAGE / "docker" / "entrypoint.sh",
+        "docker/run-forever.sh": IMAGE / "docker" / "run-forever.sh",
+        "docker/svc.sh": IMAGE / "docker" / "svc.sh",
+        "docker/tool-shim.sh": IMAGE / "docker" / "tool-shim.sh",
+        "docker/agent-wrapper.sh": IMAGE / "docker" / "agent-wrapper.sh",
+        "docker/tmux.conf": Path("/etc/tmux.conf"),
+    }
+    differ = []
+    for rel, ours in image_copy.items():
+        new = CODE / rel
+        if new.exists() != ours.exists() or (new.exists() and not filecmp.cmp(new, ours, shallow=False)):
+            differ.append(rel)
+    return differ
+
+
+def build(dest: Path) -> None:
+    """Lay out the live tree from the checkout: browser/, docker/, src/, skills/."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(CODE / "browser", dest / "browser", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    terminal = IMAGE_BROWSER / "terminal.html"   # ttyd's own page, generated when the image was built
+    if terminal.exists():
+        shutil.copy2(terminal, dest / "browser" / "terminal.html")
+    (dest / "docker").mkdir()
+    for name in DOCKER_FILES:
+        if (CODE / "docker" / name).exists():
+            shutil.copy2(CODE / "docker" / name, dest / "docker" / name)
+    shutil.copytree(CODE / "src", dest / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    if (CODE / "skills").is_dir():   # agent-tower install links them from here (installer.REPO_SKILLS)
+        shutil.copytree(CODE / "skills", dest / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+    (dest / "image-id").write_text(image_id())
+    (dest / "commit").write_text(git("rev-parse", "HEAD", check=False) + "\n")   # what --auto compares
+    # The version it resolved to (the tag, else the short commit): "latest" says what it follows, not what runs.
+    version = git("describe", "--tags", "--exact-match", "HEAD", check=False) or git("rev-parse", "--short", "HEAD",
+                                                                                    check=False)
+    (dest / "version").write_text(version + "\n")
+
+
+def image_id() -> str:
+    path = IMAGE / "COMMIT"
+    return path.read_text().strip() if path.exists() else "unknown"
+
+
+def changed(old: Path, new: Path, rel: str) -> bool:
+    a, b = old / rel, new / rel
+    if a.is_dir() or b.is_dir():
+        if not (a.is_dir() and b.is_dir()):
+            return True
+        cmp = filecmp.dircmp(a, b, ignore=["__pycache__"])
+        stack = [cmp]
+        while stack:
+            c = stack.pop()
+            if c.left_only or c.right_only or c.diff_files or c.funny_files:
+                return True
+            stack.extend(c.subdirs.values())
+        return False
+    if a.exists() != b.exists():
+        return True
+    return a.exists() and not filecmp.cmp(a, b, shallow=False)
+
+
+def current_tree() -> Path:
+    """What runs now, laid out like LIVE: the live copy, or the image."""
+    if LIVE.is_dir():
+        return LIVE
+    view = BASE / "image-view"
+    if view.exists():
+        shutil.rmtree(view)
+    (view / "docker").mkdir(parents=True)
+    os.symlink(IMAGE_BROWSER, view / "browser")
+    os.symlink(IMAGE / "src" / "src", view / "src")
+    if (IMAGE / "src" / "skills").is_dir():
+        os.symlink(IMAGE / "src" / "skills", view / "skills")
+    for name in DOCKER_FILES:
+        image_file = IMAGE / "docker" / name
+        if image_file.exists():
+            shutil.copy2(image_file, view / "docker" / name)
+    return view
+
+
+def services_to_restart(old: Path, new: Path) -> list[str]:
+    services = []
+    browser_files = [p.name for p in (new / "browser").iterdir()] + [p.name for p in (old / "browser").iterdir()]
+    if any(changed(old, new, f"browser/{name}") for name in set(browser_files) - {"attach-session.sh", "pixel-size.py"}):
+        services.append("window-bar")
+    if changed(old, new, "browser/attach-session.sh"):
+        services.append("terminal")
+    if changed(old, new, "docker/Caddyfile"):
+        services.append("caddy")
+    if changed(old, new, "src") or changed(old, new, "skills"):
+        services.append("tower")   # its restart reruns agent-tower install, which links the skills
+    return services
+
+
+def restart(service: str) -> None:
+    if service == "tower":
+        subprocess.run(("agent-tower", "install"), capture_output=True)
+        subprocess.run(("agent-tower", "install", "--codex"), capture_output=True)
+        subprocess.run(("agent-tower", "install", "--opencode"), capture_output=True)   # rewrites the plugin
+        subprocess.run(("tmux", "respawn-window", "-k", "-t", f"={SESSION}:tower", "agent-tower"), capture_output=True)
+        return
+    pid_file = STATE / f"{service}.pid"
+    try:
+        os.kill(int(pid_file.read_text().strip()), signal.SIGTERM)   # run-forever.sh starts it again from svc.sh
+    except (OSError, ValueError):
+        log(f"{service}: no running pid in {pid_file}; it picks up the new code at its next start")
+
+
+def switch(ref: str) -> int:
+    try:
+        commit = checkout(ref)
+    except RuntimeError as error:
+        log(str(error))
+        return 1
+    if blocked := image_mismatches():
+        log(f"{ref} ({commit}) needs a new image: {', '.join(blocked)} changed. "
+            f"Run `docker compose pull && docker compose up -d` with an image of {ref}. Nothing switched.")
+        return 1
+    staging = BASE / "live.new"
+    build(staging)
+    old = current_tree()
+    services = services_to_restart(old, staging)
+    if LIVE.exists():
+        shutil.rmtree(LIVE)
+    staging.rename(LIVE)
+    shutil.rmtree(BASE / "image-view", ignore_errors=True)
+    REF_FILE.write_text(f"{ref}\n")
+    for service in services:
+        restart(service)
+    shown = git("describe", "--tags", "--exact-match", check=False) if ref == "latest" else ""
+    log(f"now on {ref}{f' = {shown}' if shown else ''} ({commit}); "
+        f"restarted: {', '.join(services) or 'nothing (no changes)'}")
+    return 0
+
+
+def rollback() -> int:
+    if not LIVE.exists():
+        log("already running the image's code")
+        return 0
+    moved = BASE / "live.old"
+    shutil.rmtree(moved, ignore_errors=True)
+    LIVE.rename(moved)
+    image_tree = current_tree()
+    services = services_to_restart(moved, image_tree)
+    shutil.rmtree(moved, ignore_errors=True)
+    shutil.rmtree(image_tree, ignore_errors=True)
+    REF_FILE.unlink(missing_ok=True)
+    for service in services:
+        restart(service)
+    log(f"back on the image's code ({image_id()}); restarted: {', '.join(services) or 'nothing'}")
+    return 0
+
+
+def status() -> int:
+    if LIVE.is_dir():
+        ref = REF_FILE.read_text().strip() if REF_FILE.exists() else "?"
+        stamp = LIVE / "commit"   # not CODE's HEAD: a refused switch leaves CODE checked out elsewhere
+        commit = stamp.read_text().strip()[:7] if stamp.exists() else "?"
+        version = (LIVE / "version").read_text().strip() if (LIVE / "version").exists() else ""
+        shown = f"{ref} = {version}" if version and version != ref else ref
+        print(f"live code: {shown} ({commit}), on image {image_id()}")
+    else:
+        print(f"image code ({image_id()})")
+    ref = followed()
+    print(f"follows: {ref} (checked hourly)" if ref else
+          f"follows: TOWER_REF={os.environ['TOWER_REF']} (hourly)" if os.environ.get("TOWER_REF") else "follows: nothing")
+    return 0
+
+
+def drop_stale() -> int:
+    """At container start: forget a live copy that was built on another image."""
+    stamp = LIVE / "image-id"
+    if LIVE.is_dir() and (not stamp.exists() or stamp.read_text().strip() != image_id()):
+        shutil.rmtree(LIVE)
+        REF_FILE.unlink(missing_ok=True)
+        log("new image: live code dropped, running the image's code")
+    return 0
+
+
+def followed() -> str | None:
+    """The ref --auto follows: none with TOWER_REF set (the entrypoint's hourly loop follows that), else the
+    follow file, 'latest' by default."""
+    if os.environ.get("TOWER_REF"):
+        return None
+    ref = FOLLOW_FILE.read_text().strip() if FOLLOW_FILE.exists() else "latest"
+    return None if ref in ("", "off") else ref
+
+
+def running_commit() -> str:
+    if LIVE.is_dir():
+        stamp = LIVE / "commit"
+        return stamp.read_text().strip() if stamp.exists() else ""
+    return image_id().rsplit("-", 1)[-1]   # the image's id ends in the commit it was built from
+
+
+def auto(now: float | None = None) -> int:
+    """Switch to the followed ref when it points somewhere new; checks at most every AUTO_EVERY_S."""
+    ref = followed()
+    now = time.time() if now is None else now
+    if not ref or (AUTO_STAMP.exists() and now - AUTO_STAMP.stat().st_mtime < AUTO_EVERY_S):
+        return 0
+    AUTO_STAMP.parent.mkdir(parents=True, exist_ok=True)
+    AUTO_STAMP.touch()
+    try:
+        _, commit = resolve(ref)
+    except RuntimeError as error:
+        log(str(error))
+        return 1
+    if commit == running_commit():
+        return 0
+    return switch(ref)
+
+
+def set_follow(ref: str) -> None:
+    FOLLOW_FILE.parent.mkdir(parents=True, exist_ok=True)
+    FOLLOW_FILE.write_text(f"{ref}\n")
+
+
+def follow(ref: str) -> int:
+    set_follow(ref)
+    AUTO_STAMP.unlink(missing_ok=True)   # check at the next tower-seed --update
+    if os.environ.get("TOWER_REF"):
+        log(f"following {ref}, but TOWER_REF={os.environ['TOWER_REF']} is set and wins")
+    else:
+        log("automatic updates off" if ref == "off" else f"following {ref} (checked hourly)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tower-update", description=__doc__.split("\n\n")[0])
+    parser.add_argument("ref", nargs="?", help="tag or branch of agent-tower (default: TOWER_REF, or the last one)")
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--drop-stale", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--follow", metavar="REF", help="what --auto follows: latest (default), a tag or branch, off")
+    parser.add_argument("--auto", action="store_true", help="switch to the followed ref if it moved (hourly at most)")
+    args = parser.parse_args(argv)
+    if args.follow:
+        return follow(args.follow)
+    if args.auto:
+        return auto()
+    if args.status:
+        return status()
+    if args.rollback:
+        set_follow("off")   # a rollback is deliberate: the hourly --auto must not undo it
+        log("automatic updates off; `tower-update latest` turns them on again")
+        return rollback()
+    if args.drop_stale:
+        return drop_stale()
+    ref = args.ref or os.environ.get("TOWER_REF") or (REF_FILE.read_text().strip() if REF_FILE.exists() else "")
+    if not ref:
+        parser.error("give a tag or branch, e.g. tower-update v0.5 (or set TOWER_REF)")
+    # A ref chosen by hand is what this tower follows from now on: a tag pins it, a branch follows the branch,
+    # latest follows releases. Otherwise the hourly --auto would switch it back within the hour.
+    if not os.environ.get("TOWER_REF") and followed() != ref:
+        set_follow(ref)
+        if ref != "latest":
+            log(f"pinned to {ref}; `tower-update latest` follows releases again")
+    return switch(ref)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

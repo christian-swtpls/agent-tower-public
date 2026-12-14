@@ -1,0 +1,34 @@
+/* Web tabs (web-tabs.js): the page replaces the terminal while its tab is selected. */
+.web-mode #terminal-container { display: none !important; }
+.web-mode .phone-terminal-keyboard { display: none; }
+.web-view {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+  background: #fff;
+}
+.web-view[hidden], .chrome-mode .web-view { display: none; }
+.web-view iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.web-view iframe[hidden] { display: none; }
+.web-message {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 16px;
+  background: #14161c;
+  color: #c8ccd4;
+  font: 14px/1.4 system-ui, sans-serif;
+  text-align: center;
+}
+.web-message[hidden] { display: none; }

@@ -1,0 +1,81 @@
+# opencode in the Tower
+
+[opencode](https://opencode.ai) is a third agent next to Claude Code and Codex: an OpenCode button in the new-tab
+form, its sessions on the dashboard with status, waits, tools, plan and notifications, and the agent-tower and shared
+Chrome MCP servers inside it. Everything below was checked on **opencode 1.19.6** (the version the image pins,
+`OPENCODE_VERSION` in `docker/Dockerfile`) by running its TUI in tmux with a probe plugin and a free model.
+
+## How it hooks in
+
+opencode has no command hooks like Claude Code's or Codex's. It runs **plugins** (JS/TS modules) inside its own
+process and calls them with its events. `agent-tower install --opencode` writes the Tower's plugin to
+`~/.config/opencode/plugins/agent-tower.js` (global plugins there load by themselves; the source is
+`src/agent_tower/opencode_plugin.js`, with the `agent-tower` path filled in). The plugin turns opencode's events into
+the hook payloads the Tower already reads from Claude Code and pipes each to `agent-tower hook --opencode`, one at a
+time and in order.
+
+| Facts (1.19.6) | |
+|---|---|
+| Where plugins run | In the TUI's own process, the one in the tmux pane: comm `opencode`, `TMUX_PANE` set. The hook's parent is that process, so the Tower records pid and pane as for Claude. |
+| MCP servers | Started by the same process, so `agent-tower mcp` finds its caller by parent pid, as for Claude (no `agent_key` needed for main sessions). `agent_register` from opencode was checked end to end. |
+| Session ids | `ses_…` (not UUIDs). Subagents (task tool) are **child sessions** with `parentID`; the plugin reports them as subagents of the root session. |
+| tmux | `pane_current_command` is `opencode`; the terminal title is `OC \| <session title>`. |
+| Launch flags | `--prompt=<text>` starts on a prompt (attached: yargs reads a separate value that starts with `-`, such as a Markdown bullet, as flags); `-s <id>` resumes; `-c` continues the last; no flag for a session name. |
+| Name | The new-tab form passes the tab name as `AGENT_TOWER_TITLE`; the plugin sets it as the first session's title through opencode's API (`client.session.update`). |
+| Config | Global `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`); `mcp: {name: {type: "local", command: [...], enabled}}`. |
+| Rules | Global `~/.config/opencode/AGENTS.md`; **without one opencode reads `~/.claude/CLAUDE.md`**, which already holds the Tower's reporting rules and the browser rules. So the Tower writes into AGENTS.md only when the user has one. |
+| Skills | opencode reads `~/.claude/skills` (and `~/.agents/skills`) besides its own, so the seed's skills reach it with no extra links. |
+| Updates | It updates itself unless `OPENCODE_DISABLE_AUTOUPDATE=1` (set in the image, which pins the version). |
+| Exports | opencode calls **every exported function** of a plugin file as a plugin: the Tower's plugin exports only `AgentTower`. |
+
+## Event mapping
+
+| opencode | Tower hook event | Notes |
+|---|---|---|
+| `session.created` (no `parentID`) | `SessionStart` (`source=startup`, `model=provider/model`) | |
+| `session.created` (child) | `SubagentStart` (`agent_id` = child id, `agent_type` = its agent) | |
+| first event of a session never created in this process | `SessionStart` (`source=resume`) | `opencode -s <id>` |
+| `chat.message` (user, root session) | `UserPromptSubmit` | waited for, so the Tower's turn reminder is in that turn's system prompt |
+| `tool.execute.before` / `tool.execute.after` | `PreToolUse` / `PostToolUse` | tool names mapped to Claude's (`bash`→`Bash`, `todowrite`→`TodoWrite`, `agent-tower_x`→`mcp__agent-tower__x`, …); `filePath`→`file_path` |
+| tool part with `state.status = error` | `PostToolUseFailure` | a rejected or failed call never reaches `tool.execute.after` |
+| `permission.asked` | `PermissionRequest` | `tool_input` from its metadata (`command`, `filepath`) |
+| `permission.asked` in a subagent | also `Notification` `subagent_permission` on the main session | the prompt blocks the whole TUI: the session shows waiting, and a push offers Deny only |
+| `permission.replied` in a subagent | `Notification` `permission_answered` on the main session | clears that wait |
+| `question.asked` | `Notification` (`elicitation_dialog`) | |
+| `session.idle` | `Stop` (root) / `SubagentStop` (child) | `last_assistant_message` from the latest assistant text part |
+| `session.error` `MessageAbortedError` | `Interrupt` | |
+| `session.deleted`, plugin `dispose` (opencode exits) | `SessionEnd` (`deleted` / `exit`) | `dispose` sends synchronously |
+| `todo.updated`, `session.status`, `message.part.delta`, … | — | covered by the tool events, or noise |
+
+Context the hook prints (`additionalContext`: the reporting rules at start, the turn reminder) goes into that
+session's system prompt through `experimental.chat.system.transform`.
+
+**Permission prompts.** opencode's dialog reads "△ Permission required" with *Allow once / Allow always / Reject*.
+A push's **Allow** presses Enter only while the dialog block (from "Permission required" to its options row) holds the
+push's own command, whole (stored with the push), and "Allow once" is its highlighted option (styled unlike the two
+others, whatever the theme). A newer permission prompt in the session makes an older push stale. **Deny** presses Esc, which opens "Reject
+permission" (room for feedback), and Enter only once that box shows. The `permission.ask` plugin hook exists in the
+types but did not fire in 1.19.6; the `permission.asked` event does.
+
+## Gaps (not done here)
+
+- **Session list and resume.** The Resume picker and the reopen-after-restart snapshot list Claude and Codex only.
+  opencode keeps sessions in its own database (`opencode session list`); reopen skips `ses_…` ids on purpose, so an
+  opencode tab is not reopened after a container restart.
+- **Model and context badge** on the tab: needs opencode's token counts (in `message.updated`) and the model's
+  window.
+- **Subscription usage** in Tower control: Claude and Codex only.
+- **Renaming a running session from the tab.** Claude and Codex get `/rename` typed once idle; opencode's input box
+  has no prompt character to read, so only the launch name reaches it.
+- **Images pasted into the new-tab prompt** stay Claude/Codex only (opencode's handling of an image path in a
+  `--prompt` is unchecked).
+- **Chrome guard.** The synchronous check that keeps agents off the user's Chrome tabs (`hook --chrome-guard`) is a
+  Claude hook; the plugin could refuse from `tool.execute.before` by throwing, but doesn't yet.
+- **Turn reports aren't enforced.** Claude's `Stop` hook can ask once more for a missing status report; a plugin
+  can't, so opencode only gets the rules and the per-turn reminder.
+- **Allow on a narrow terminal.** On a phone-width tab opencode lays the dialog's options out on separate rows; the
+  Tower then finds no options row and refuses Allow (fails closed). Deny still works.
+- **Headless opencode.** `opencode run` from another agent's shell tool inherits that agent's `TMUX_PANE`. The hook
+  records a pid and pane for opencode only when its process has a terminal, so such a run never claims the other
+  agent's tab; it still appears as a session, without pane controls.
+- A TUI started without a prompt shows up in the Tower at its first prompt: opencode creates the session then.

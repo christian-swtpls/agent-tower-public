@@ -1,0 +1,11 @@
+# A phone for the tower: copy to ~/.config/phones/<name>.conf and fill in. One of ADB or ADB_SERVER.
+DESC="Cloud emulator (Pixel 7, Android 14)"
+ADB=android-emulator-1:5555        # the device's adb: a Tailscale name, a VPC IP or a local tunnel port. Never public.
+# ADB_SERVER=my-mac:5037           # or: another machine's adb server (e.g. a Mac running emulators) ...
+# SERIAL=emulator-5554             # ... and which of its devices
+POOL=1                             # shared: RESET runs when a lease ends. Or OWNER=<name> for a personal phone.
+# Optional hooks, any shell command that works from this tower:
+# UP="aws ec2 start-instances --region us-east-1 --instance-ids i-0123456789abcdef0"
+# UP="gcloud compute instances start android-emulator-1 --zone us-central1-a"
+# DOWN="aws ec2 stop-instances --region us-east-1 --instance-ids i-0123456789abcdef0"
+# RESET="adb -s android-emulator-1:5555 shell pm clear com.example.app"

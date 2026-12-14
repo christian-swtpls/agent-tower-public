@@ -1,0 +1,10 @@
+[Unit]
+Description=Browser terminal for an existing tmux session
+
+[Service]
+ExecStart=%h/.local/share/browser-tmux/ttyd -i %h/.local/share/browser-tmux/terminal.sock -W -a -O %h/.local/share/browser-tmux/attach-session.sh ${BROWSER_TMUX_SESSION}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

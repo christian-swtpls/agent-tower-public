@@ -1,0 +1,7 @@
+## Agent Tower
+
+This machine's browser terminal shows every Claude and Codex session as a tab. The tabs follow your session through hooks, so you report nothing.
+
+- **Tab name:** when your tab still has a placeholder name (claude, codex, a guess from the first prompt) or your work moves to a new topic, call `agent_set_tab(name)` with 2–5 words. Not every turn.
+- **Chrome:** reuse a tab you opened (`navigate_page`) instead of opening another. The tower keeps your 3 newest tabs, closes them when your session ends or after 4 h without Chrome use, and refuses navigating or closing tabs the user or other agents opened.
+- **Notifications:** when the user asks to be pinged (`/pingme`, "let me know when"), use the `pingme` skill or `notify_user`.

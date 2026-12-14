@@ -1,0 +1,1150 @@
+"""Tower cron: scheduled jobs that open a new agent tab or resume a session with a prompt, at their time.
+
+Jobs live in ~/.config/agent-tower/jobs.toml (AGENT_TOWER_JOBS overrides it), re-read when the file changes:
+
+    [[job]]
+    name = "morning board"
+    when = "0 8 * * 1-5"          # minute hour day-of-month month day-of-week, the tower's local time
+    folder = "~/work"
+    prompt = "/board-upkeep audit"
+    mode = "open"                 # a new tab, `claude "<prompt>"` in `folder`
+
+    [[job]]
+    name = "prod errors"
+    when = "0 */4 * * *"
+    session = "<session id>"
+    prompt = "Check prod errors since your last look"
+    mode = "resume"               # typed into the session's tab once it is idle; else `claude --resume <id> "<prompt>"`
+
+The scheduler runs inside the Tower home pane (the logo tab; `agent-tower cron` runs it alone where there is no
+home pane). One scheduler per tower: a lock in the Tower's home; another home pane takes over if the first one stops.
+Job tabs are named "⏰ <job name>", carry the tmux window option @cron = job name (also set on a tab a resume
+prompt is typed into) and open right after the other cron tabs; the browser bar shows them as one group on its left. In the browser terminal the logo tab opens Tower control
+(browser/tower-control.js, via `agent-tower cron list|save|peek|…`): the jobs, a form to add or edit them, a read-only
+peek at a job's session (its tab's screen, or its transcript's last turns once the tab is closed), the run log.
+
+Rules: a run is skipped while the job's previous run still works; runs missed while the tower was down are not
+caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home.
+
+Cron expressions are parsed here (no dependency): `*`, lists, ranges, steps, names (jan-dec, sun-sat), day of week
+0-7 with 7 = Sunday, and @hourly/@daily/@weekly/@monthly/@yearly. As in Vixie cron, a job whose day of month and
+day of week are both restricted runs when either matches.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
+from pathlib import Path
+from typing import Callable
+
+log = logging.getLogger("agent_tower.cron")
+
+STATE_FILE = "cron-state.json"
+LOG_FILE = "cron.log"
+LOCK_FILE = "cron.lock"
+HEARTBEAT = "_scheduler"   # state entry of the running scheduler (job names never start with _)
+PROMPTS_DIR = "cron-prompts"
+AGENTS = ("claude", "codex")
+SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
+MODES = ("open", "resume")
+STARTUP_GRACE_S = 45      # a tab just opened counts as working while the agent starts
+TYPED_GRACE_S = 10        # a prompt just typed into a running agent: until its screen shows it working
+DELIVER_TIMEOUT_S = 3600  # a resume prompt waits at most this long for the session to become idle
+TICK_S = 15
+
+Tmux = Callable[..., str]
+
+
+def run_tmux(*args: str) -> str:
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, check=True, timeout=10).stdout
+
+
+def jobs_path() -> Path:
+    return Path(os.environ.get("AGENT_TOWER_JOBS") or Path.home() / ".config/agent-tower/jobs.toml").expanduser()
+
+
+# ------------------------------------------------------------------ cron expressions ----
+
+ALIASES = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0",
+           "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *"}
+MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
+DAYS = {d: i for i, d in enumerate("sun mon tue wed thu fri sat".split())}
+FIELDS = (("minute", 0, 59, {}), ("hour", 0, 23, {}), ("day of month", 1, 31, {}), ("month", 1, 12, MONTHS),
+          ("day of week", 0, 7, DAYS))
+
+
+class CronError(ValueError):
+    pass
+
+
+def _number(text: str, label: str, names: dict) -> int:
+    t = text.lower()
+    if t in names:
+        return names[t]
+    if not t.isdigit():
+        raise CronError(f"{label}: {text!r} is not a number")
+    return int(t)
+
+
+def _field(text: str, label: str, lo: int, hi: int, names: dict) -> set[int]:
+    values: set[int] = set()
+    for part in text.split(","):
+        base, slash, step_text = part.partition("/")
+        step = 1
+        if slash:
+            if not step_text.isdigit() or int(step_text) == 0:
+                raise CronError(f"{label}: step {step_text!r} must be a number above 0")
+            step = int(step_text)
+        if base == "*":
+            start, end = lo, hi
+        elif "-" in base:
+            a, _, b = base.partition("-")
+            start, end = _number(a, label, names), _number(b, label, names)
+            if start > end:
+                raise CronError(f"{label}: range {base!r} runs backwards")
+        elif base:
+            start = _number(base, label, names)
+            end = hi if slash else start   # "5/15" = from 5 to the end, every 15
+        else:
+            raise CronError(f"{label}: empty value")
+        if start < lo or end > hi:
+            raise CronError(f"{label}: {base!r} is outside {lo}-{hi}")
+        values.update(range(start, end + 1, step))
+    return values
+
+
+@dataclass(frozen=True)
+class Schedule:
+    expr: str
+    minutes: frozenset
+    hours: frozenset
+    doms: frozenset
+    months: frozenset
+    dows: frozenset          # 0 = Sunday
+    dom_star: bool
+    dow_star: bool
+
+    def day_ok(self, day: date) -> bool:
+        if day.month not in self.months:
+            return False
+        dom_ok = day.day in self.doms
+        dow_ok = day.isoweekday() % 7 in self.dows
+        # Vixie cron: a field starting with * ("*", "*/2") makes both fields must-match; both restricted: either.
+        return dom_ok and dow_ok if self.dom_star or self.dow_star else dom_ok or dow_ok
+
+    def matches(self, at: datetime) -> bool:
+        return at.minute in self.minutes and at.hour in self.hours and self.day_ok(at.date())
+
+    def next_after(self, after: datetime) -> datetime | None:
+        """The first matching minute strictly after `after` (local, naive), or None if there is none within 5 years
+        (a date that never comes, such as 30 February)."""
+        start = after.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        hours, minutes = sorted(self.hours), sorted(self.minutes)
+        day = start.date()
+        for _ in range(366 * 5):
+            if self.day_ok(day):
+                for h in hours:
+                    if day == start.date() and h < start.hour:
+                        continue
+                    for m in minutes:
+                        if day == start.date() and h == start.hour and m < start.minute:
+                            continue
+                        return datetime.combine(day, dtime(h, m))
+            day += timedelta(days=1)
+        return None
+
+
+DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+
+def when_text(s: Schedule) -> str:
+    """A short reading of common schedules ("weekdays at 08:00", "every 15 min"); the expression otherwise."""
+    m, h, dom, mon, dow = s.expr.split(" ")
+    if dom != "*" or mon != "*":
+        if dom.isdigit() and mon == "*" and dow == "*" and m.isdigit() and h.isdigit():
+            return f"monthly on day {dom} at {int(h):02d}:{int(m):02d}"
+        return s.expr
+    if h == "*" and dow == "*":
+        if m.startswith("*/") and m[2:].isdigit():
+            return f"every {m[2:]} min"
+        if m.isdigit():
+            return f"hourly at :{int(m):02d}"
+        return s.expr
+    if h.startswith("*/") and h[2:].isdigit() and m.isdigit() and dow == "*":
+        return f"every {h[2:]} h at :{int(m):02d}"
+    if not (m.isdigit() and all(x.isdigit() for x in h.split(","))):
+        return s.expr
+    times = ", ".join(f"{int(x):02d}:{int(m):02d}" for x in h.split(","))
+    days = sorted(s.dows)
+    if dow == "*":
+        return f"daily at {times}"
+    if days == [1, 2, 3, 4, 5]:
+        return f"weekdays at {times}"
+    if days == [0, 6]:
+        return f"weekends at {times}"
+    return f"{', '.join(DAY_NAMES[d] for d in sorted(days, key=lambda d: (d + 6) % 7))} at {times}"
+
+
+def preview(expr: str, n: int = 3, now: datetime | None = None) -> dict:
+    """The next `n` runs of an expression, for the job form; or the problem."""
+    try:
+        s = parse(expr)
+    except CronError as e:
+        return {"ok": False, "error": str(e)}
+    runs, at = [], now or datetime.now()
+    for _ in range(n):
+        at = s.next_after(at)
+        if at is None:
+            break
+        runs.append(at.isoformat(timespec="minutes"))
+    return {"ok": True, "text": when_text(s), "next": runs}
+
+
+def parse(expr: str) -> Schedule:
+    text = " ".join(str(expr or "").split())
+    text = ALIASES.get(text.lower(), text)
+    parts = text.split(" ")
+    if len(parts) != 5:
+        raise CronError(f"{expr!r}: need 5 fields (minute hour day-of-month month day-of-week)")
+    sets = [_field(p, label, lo, hi, names) for p, (label, lo, hi, names) in zip(parts, FIELDS)]
+    dows = frozenset(d % 7 for d in sets[4])   # 7 is Sunday too
+    return Schedule(text, frozenset(sets[0]), frozenset(sets[1]), frozenset(sets[2]), frozenset(sets[3]), dows,
+                    parts[2].startswith("*"), parts[4].startswith("*"))
+
+
+# ------------------------------------------------------------------ jobs.toml ----
+
+@dataclass
+class Job:
+    name: str
+    when: str
+    schedule: Schedule
+    prompt: str
+    mode: str = "open"
+    folder: str = "~"
+    session: str | None = None
+    paused: bool = False
+
+
+def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
+    """One [[job]] entry -> (Job, None) or (None, the problem)."""
+    if not isinstance(raw, dict):
+        return None, f"job {index}: not a table"
+    name = raw.get("name")
+    label = f"job {index}" + (f" ({name})" if isinstance(name, str) and name else "")
+    if not isinstance(name, str) or not NAME.match(name):
+        return None, f"{label}: name must be 1-40 letters, digits, spaces, _ . -"
+    mode = raw.get("mode", "resume" if raw.get("session") else "open")
+    if mode not in MODES:
+        return None, f"{label}: mode must be open or resume, not {mode!r}"
+    try:
+        schedule = parse(raw.get("when", ""))
+    except CronError as e:
+        return None, f"{label}: when {e}"
+    prompt = raw.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None, f"{label}: prompt is missing"
+    session = raw.get("session")
+    if mode == "resume" and (not isinstance(session, str) or not SESSION_ID.match(session)):
+        return None, f"{label}: resume needs session = a Claude session id"
+    folder = raw.get("folder", "~")
+    if not isinstance(folder, str) or not folder:
+        return None, f"{label}: folder must be a path"
+    paused = raw.get("paused", False)
+    if not isinstance(paused, bool):
+        return None, f"{label}: paused must be true or false"
+    return Job(name, raw["when"], schedule, prompt, mode, folder, session if mode == "resume" else None, paused), None
+
+
+def read_raw(path: Path | None = None) -> list:
+    path = path or jobs_path()
+    if not path.exists():
+        return []
+    data = tomllib.loads(path.read_text())
+    jobs = data.get("job", [])
+    return jobs if isinstance(jobs, list) else [jobs]
+
+
+def load_jobs(path: Path | None = None) -> tuple[list[Job], list[str]]:
+    """The valid jobs and one line per problem. A bad entry never stops the others."""
+    try:
+        raws = read_raw(path)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        return [], [f"{path or jobs_path()}: {e}"]
+    jobs, problems, seen = [], [], set()
+    for i, raw in enumerate(raws, 1):
+        job, problem = validate(raw, i)
+        if job and job.name in seen:
+            job, problem = None, f"job {i} ({job.name}): the name is used twice"
+        if job:
+            seen.add(job.name)
+            jobs.append(job)
+        else:
+            problems.append(problem)
+    return jobs, problems
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+HEADER = ("# Agent Tower cron jobs. Edit by hand, or with `agent-tower cron add|rm|pause` or the cron_jobs MCP tool\n"
+          "# (they rewrite this file and keep no comments but this one). Every run is a normal agent session and\n"
+          "# costs tokens like one.\n")
+
+
+def write_raw(raws: list, path: Path | None = None) -> None:
+    path = path or jobs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = [HEADER]
+    for raw in raws:
+        out.append("\n[[job]]")
+        for k, v in (raw.items() if isinstance(raw, dict) else ()):
+            if re.fullmatch(r"[A-Za-z0-9_-]+", str(k)):
+                out.append(f"{k} = {_toml_value(v)}")
+    tmp = path.with_suffix(".toml.tmp")
+    tmp.write_text("\n".join(out) + "\n")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def _locked(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: str | None = None,
+            session: str | None = None, paused: bool = False, path: Path | None = None) -> dict:
+    """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid."""
+    path = path or jobs_path()
+    raw = {"name": name, "when": when, "mode": mode or ("resume" if session else "open")}
+    if raw["mode"] == "open":
+        raw["folder"] = folder or "~"
+    if session:
+        raw["session"] = session
+    raw["prompt"] = prompt
+    if paused:
+        raw["paused"] = True
+    job, problem = validate(raw, 1)
+    if problem:
+        return {"ok": False, "error": problem.replace("job 1", "job", 1)}
+    with _locked(path.with_suffix(".lock")):
+        raws = [r for r in read_raw(path) if not (isinstance(r, dict) and r.get("name") == name)]
+        raws.append(raw)
+        write_raw(raws, path)
+    return {"ok": True, "job": describe(job)}
+
+
+def save_job(job: dict, path: Path | None = None) -> dict:
+    """Add a job, or replace `old_name` (an edit, possibly renamed) with it. Nothing is written if it is invalid."""
+    if not isinstance(job, dict):
+        return {"ok": False, "error": "job must be an object"}
+    path = path or jobs_path()
+    old = job.get("old_name")
+    name = job.get("name") or ""
+    raws = read_raw(path)
+    if old != name and any(isinstance(r, dict) and r.get("name") == name for r in raws):
+        return {"ok": False, "error": f"a job named {name!r} exists already"}
+    out = add_job(name, job.get("when") or "", job.get("prompt") or "", mode=job.get("mode"),
+                  folder=job.get("folder") or None,
+                  session=(job.get("session") or None) if job.get("mode") != "open" else None,
+                  paused=bool(job.get("paused")), path=path)
+    if out["ok"] and old and old != name:
+        remove_job(old, path)
+    return out
+
+
+def remove_job(name: str, path: Path | None = None) -> dict:
+    path = path or jobs_path()
+    with _locked(path.with_suffix(".lock")):
+        raws = read_raw(path)
+        kept = [r for r in raws if not (isinstance(r, dict) and r.get("name") == name)]
+        if len(kept) == len(raws):
+            return {"ok": False, "error": f"no job named {name!r}"}
+        write_raw(kept, path)
+    return {"ok": True, "removed": name}
+
+
+def pause_job(name: str, paused: bool = True, path: Path | None = None) -> dict:
+    path = path or jobs_path()
+    with _locked(path.with_suffix(".lock")):
+        raws = read_raw(path)
+        hit = [r for r in raws if isinstance(r, dict) and r.get("name") == name]
+        if not hit:
+            return {"ok": False, "error": f"no job named {name!r}"}
+        for r in hit:
+            if paused:
+                r["paused"] = True
+            else:
+                r.pop("paused", None)
+        write_raw(raws, path)
+    return {"ok": True, "name": name, "paused": paused}
+
+
+def describe(job: Job, now: datetime | None = None, state: dict | None = None) -> dict:
+    nxt = None if job.paused else job.schedule.next_after(now or datetime.now())
+    out = {"name": job.name, "when": job.when, "mode": job.mode, "prompt": job.prompt, "paused": job.paused,
+           "next_run": nxt.isoformat(timespec="minutes") if nxt else None}
+    if job.mode == "open":
+        out["folder"] = job.folder
+    else:
+        out["session"] = job.session
+    if state:
+        out.update({k: state[k] for k in ("last_run", "result", "skipped_at", "skipped") if k in state})
+    return out
+
+
+# ------------------------------------------------------------------ state and log ----
+
+def read_state(home: Path) -> dict:
+    try:
+        data = json.loads((Path(home) / STATE_FILE).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def update_state(home: Path, name: str, **fields) -> dict:
+    """Merge `fields` into the job's state under a file lock (the scheduler and `cron run` both write it)."""
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = read_state(home)
+        entry = {**state.get(name, {}), **fields}
+        state[name] = entry
+        tmp = home / (STATE_FILE + ".tmp")
+        tmp.write_text(json.dumps(state, indent=1))
+        os.replace(tmp, home / STATE_FILE)
+    return entry
+
+
+def write_log(home: Path, job: str, what: str, now: float | None = None) -> None:
+    stamp = datetime.fromtimestamp(now or time.time()).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with open(Path(home) / LOG_FILE, "a") as fh:
+            fh.write(f"{stamp}  {job}  {what}\n")
+    except OSError:
+        log.exception("cron log write failed")
+
+
+def read_log(home: Path, n: int = 12) -> list[str]:
+    try:
+        return (Path(home) / LOG_FILE).read_text().splitlines()[-n:]
+    except OSError:
+        return []
+
+
+# ------------------------------------------------------------------ tmux ----
+
+PROMPT_LINE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[❯›]")
+DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
+ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def pane_command(pane: str, tmux: Tmux) -> str | None:
+    """What runs in the pane, or None if it is gone."""
+    try:
+        out = tmux("display-message", "-p", "-t", pane, "#{pane_id}\t#{pane_current_command}").strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    pid, _, command = out.partition("\t")
+    return command if pid == pane else None
+
+
+def agent_idle(pane: str, tmux: Tmux) -> bool:
+    """Not mid-turn and the input box empty (as tabs.idle, with an injectable tmux)."""
+    try:
+        screen = tmux("capture-pane", "-e", "-p", "-t", pane).splitlines()
+    except (subprocess.SubprocessError, OSError):
+        return False
+    if any("esc to interrupt" in ESCAPES.sub("", line) for line in screen):
+        return False
+    prompts = [line for line in screen if PROMPT_LINE.match(line)]
+    return bool(prompts) and not ESCAPES.sub("", DIM_SPAN.sub("", prompts[-1])).strip()[1:].strip()
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def still_working(st: dict, tmux: Tmux, now: float) -> str | None:
+    """Why the job's previous run counts as still working, or None when it is done."""
+    if st.get("pending") and _pid_alive(st.get("pending_pid")):
+        return "its prompt still waits for the session to be idle"
+    pane = st.get("pane")
+    if not pane:
+        return None
+    command = pane_command(pane, tmux)
+    if command not in AGENTS:
+        return None   # tab closed, or the agent exited back to the shell
+    # The grace counts from when the prompt reached the agent: the tab's start, or the moment it was typed in.
+    started = float(st.get("started") or st.get("last_run") or 0)
+    if now - started < float(st.get("grace") or STARTUP_GRACE_S):
+        return "it just started"
+    return None if agent_idle(pane, tmux) else "its agent is still working"
+
+
+def current_session(tmux: Tmux) -> str:
+    pane = os.environ.get("TMUX_PANE")
+    return tmux("display-message", "-p", *(("-t", pane) if pane else ()), "#{session_name}").strip()
+
+
+CLOCK = "⏰"    # in front of every tab cron opens or starts, so a scheduled tab stands out from the user's own
+TAB_MAX = 48
+
+
+def tab_name(text: str) -> str:
+    """A cron tab's name: "⏰ " + the job name (once), cut to TAB_MAX characters with the ⏰ kept."""
+    text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(text).split())).strip() or "cron"
+    if text.startswith(CLOCK):
+        text = text[len(CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    text = f"{CLOCK} {text}"
+    return (text[:TAB_MAX - 1] + "…") if len(text) > TAB_MAX else text
+
+
+def mark_cron_tab(window: str, job: str, tmux: Tmux) -> None:
+    """Tag the tab with the window option @cron = job name: the browser bar groups these tabs on its left."""
+    try:
+        tmux("set-option", "-w", "-t", window, "@cron", job)
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
+def cron_anchor(session: str, tmux: Tmux) -> str | None:
+    """The window a new cron tab opens after: the last cron tab (@cron or a ⏰ name), else the session's first
+    window (the Tower tab, pinned first). None when the session's windows can't be listed."""
+    try:
+        rows = tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    windows = [row.split("\t", 2) for row in rows if row.count("\t") >= 2]
+    cron = [w[0] for w in windows if w[1].strip() or w[2].lstrip().startswith(CLOCK)]
+    return cron[-1] if cron else windows[0][0] if windows else None
+
+
+def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str]:
+    """A new tab in the scheduler's tmux session, not selected, right after the other cron tabs (so they stay
+    together on the left, the user's own tabs keep their order), that types `command` into its shell, so the tab
+    stays when the agent exits. Returns (window id, pane id)."""
+    session = current_session(tmux)
+    anchor = cron_anchor(session, tmux)
+    where = ("-a", "-t", anchor) if anchor else ("-t", f"={session}:")
+    out = tmux("new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", *where,
+               "-n", tab_name(name), "-c", folder).strip()
+    window, _, pane = out.partition("\t")
+    mark_cron_tab(window, name, tmux)
+    tmux("send-keys", "-t", pane, "-l", command)
+    tmux("send-keys", "-t", pane, "Enter")
+    return window, pane
+
+
+def prompt_arg(home: Path, job: str, prompt: str) -> str:
+    """The prompt as one shell word read from a file, so newlines and quotes never meet the shell's line editor."""
+    folder = Path(home) / PROMPTS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{re.sub(r'[^A-Za-z0-9_-]+', '-', job)}-{int(time.time() * 1000)}.txt"
+    path.write_text(prompt)
+    q = shlex.quote(str(path))
+    return f'"$(cat {q}; rm -f {q})"'
+
+
+# ------------------------------------------------------------------ sessions ----
+
+def find_session(db_path: Path, session_id: str) -> dict | None:
+    """The Tower's latest record of a top-level session: pane, pid, folder."""
+    if not Path(db_path).exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT a.session_id, a.tmux_pane, a.pid, a.project_path, a.ended_at, a.title,"
+                " (SELECT b.session_id FROM agents b WHERE b.pid=a.pid AND b.kind='session'"
+                "  ORDER BY b.last_hook_at DESC LIMIT 1) AS pid_owner"
+                " FROM agents a WHERE a.session_id=? AND a.kind='session' AND a.parent_key IS NULL"
+                " ORDER BY a.last_activity_at DESC LIMIT 1", (session_id,)).fetchone()
+            return dict(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def transcript_cwd(session_id: str) -> str | None:
+    """The folder a Claude session ran in, from its transcript (resume must start there)."""
+    for projects in [Path.home() / ".claude/projects", *Path.home().glob(".claude-*/projects")]:
+        for path in projects.glob(f"*/{session_id}.jsonl"):
+            try:
+                with path.open() as fh:
+                    for _, line in zip(range(50), fh):
+                        cwd = json.loads(line).get("cwd")
+                        if cwd:
+                            return cwd
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def proc_alive(pid) -> bool:
+    try:
+        with open(f"/proc/{int(pid)}/comm") as f:
+            return f.read().strip() in AGENTS
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def pid_in_pane(pid, pane: str, tmux: Tmux) -> bool:
+    """True if `pid` is the agent of `pane`: the pane's shell is one of its ancestors, with no other agent process
+    in between (a `claude -p` started from a session's Bash tool runs in the same pane, but typing reaches the outer
+    session)."""
+    try:
+        root = int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+        p = int(pid)
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError):
+        return False
+    first = True
+    for _ in range(64):
+        if p == root:
+            return True
+        if p <= 1:
+            return False
+        try:
+            with open(f"/proc/{p}/stat") as f:
+                comm, rest = f.read().split(" (", 1)[1].rsplit(")", 1)
+            if not first and comm in AGENTS:
+                return False
+            p, first = int(rest.split()[1]), False
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def proc_started_at(pid) -> float | None:
+    """When the process started (epoch seconds), from /proc; None if unknown."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as f:
+            ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/stat") as f:
+            btime = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration, TypeError):
+        return None
+
+
+def still_this_session(record: dict, tmux: Tmux) -> bool:
+    """An ended record whose claude still runs this session: Claude Code sometimes sends SessionEnd (reason
+    "other") and keeps going. Its process must be the agent of the recorded pane, must have started before the end
+    (a pid reused after a restart starts later), and no other session may have claimed that pid since (/clear or
+    /resume switch sessions inside one process)."""
+    pid, ended = record.get("pid"), record.get("ended_at")
+    if record.get("pid_owner") != record.get("session_id"):
+        return False
+    started = proc_started_at(pid)
+    if started is None or started >= float(ended):
+        return False
+    return pid_in_pane(pid, record["tmux_pane"], tmux)
+
+
+def open_pane_of(record: dict | None, tmux: Tmux) -> str | None:
+    """The tmux pane where the session runs now, or None if its tab is closed. An ended record still counts while
+    its own process runs on in that pane (`still_this_session`); without that, resume jobs started a second
+    `claude --resume` of the same session in a new tab."""
+    if not record or not record.get("tmux_pane") or not proc_alive(record.get("pid")):
+        return None
+    pane = record["tmux_pane"]
+    if pane_command(pane, tmux) not in AGENTS:
+        return None
+    if record.get("ended_at") and not still_this_session(record, tmux):
+        return None
+    return pane
+
+
+# ------------------------------------------------------------------ running a job ----
+
+def deliver_when_idle(pane: str, text: str) -> bool:
+    from .tabs import type_when_idle
+    return type_when_idle(pane, text, timeout=DELIVER_TIMEOUT_S)
+
+
+class Runner:
+    """Fires jobs. `tmux`, `deliver` and `background` are injectable so tests never touch tmux."""
+
+    def __init__(self, home: Path, db_path: Path, tmux: Tmux = run_tmux,
+                 deliver: Callable[[str, str], bool] = deliver_when_idle, background: bool = True):
+        self.home, self.db_path, self.tmux, self.deliver, self.background = Path(home), Path(db_path), tmux, deliver, \
+            background
+        self.home.mkdir(parents=True, exist_ok=True)
+
+    def _done(self, job: Job, what: str, now: float, **fields) -> str:
+        update_state(self.home, job.name, last_run=now, result=what, **fields)
+        write_log(self.home, job.name, what, now)
+        return what
+
+    def run(self, job: Job, now: float | None = None, why: str = "scheduled") -> str:
+        """Run the job once unless its previous run still works. Returns what happened (also logged)."""
+        now = now or time.time()
+        busy = still_working(read_state(self.home).get(job.name, {}), self.tmux, now)
+        if busy:
+            what = f"skipped ({why}): previous run still working, {busy}"
+            update_state(self.home, job.name, skipped_at=now, skipped=what)   # `result` stays the last real run
+            write_log(self.home, job.name, what, now)
+            return what
+        try:
+            return self._open(job, now, why) if job.mode == "open" else self._resume(job, now, why)
+        except (subprocess.SubprocessError, OSError) as e:
+            return self._done(job, f"failed ({why}): {e}", now, pane=None, window=None)
+
+    def _open(self, job: Job, now: float, why: str) -> str:
+        folder = str(Path(job.folder).expanduser())
+        if not Path(folder).is_dir():
+            return self._done(job, f"failed ({why}): folder {job.folder} does not exist", now, pane=None, window=None)
+        command = f"claude -n {shlex.quote(tab_name(job.name))} {prompt_arg(self.home, job.name, job.prompt)}"
+        window, pane = open_tab(job.name, folder, command, self.tmux)
+        return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
+                          pending=False, started=now, grace=STARTUP_GRACE_S)
+
+    def _resume(self, job: Job, now: float, why: str) -> str:
+        record = find_session(self.db_path, job.session)
+        pane = open_pane_of(record, self.tmux)
+        if pane:
+            text = " ".join(job.prompt.split())   # typed into a live prompt: one line
+            update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
+                         pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
+            write_log(self.home, job.name, f"waiting ({why}) for its open tab {pane} to be idle", now)
+
+            t0 = time.time()
+
+            try:
+                mark_cron_tab(self.tmux("display-message", "-p", "-t", pane, "#{window_id}").strip(), job.name,
+                              self.tmux)
+            except (subprocess.SubprocessError, OSError):
+                pass
+
+            def deliver():
+                ok = False
+                try:
+                    ok = self.deliver(pane, text)
+                finally:
+                    what = f"typed ({why}) into its open tab {pane}" if ok else \
+                        f"failed ({why}): {pane} closed or stayed busy for {DELIVER_TIMEOUT_S // 60} min"
+                    fields = {"started": now + time.time() - t0, "grace": TYPED_GRACE_S} if ok else {}
+                    update_state(self.home, job.name, pending=False, result=what, **fields)
+                    write_log(self.home, job.name, what)
+            if self.background:
+                threading.Thread(target=deliver, daemon=True).start()
+                return f"waiting ({why}) for {pane} to be idle"
+            deliver()
+            return read_state(self.home).get(job.name, {}).get("result", "")
+        folder = (record or {}).get("project_path") or transcript_cwd(job.session)
+        if not record and not folder:
+            return self._done(job, f"failed ({why}): session {job.session} is not on this machine", now,
+                              pane=None, window=None)
+        if not folder or not Path(folder).is_dir():
+            folder = str(Path.home())
+        command = f"claude --resume {job.session} {prompt_arg(self.home, job.name, job.prompt)}"
+        window, pane = open_tab(job.name, folder, command, self.tmux)
+        return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
+                          pending=False, started=now, grace=STARTUP_GRACE_S)
+
+
+class Scheduler:
+    """Checks each minute once; fires the jobs due in it. Minutes that passed while it did not run are skipped."""
+
+    def __init__(self, runner: Runner, path: Path | None = None):
+        self.runner, self.path = runner, path or jobs_path()
+        self.jobs: list[Job] = []
+        self.problems: list[str] = []
+        self._mtime: float | None = -1.0
+        self._checked: int | None = None
+
+    def reload(self) -> None:
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if mtime != self._mtime:
+            self._mtime = mtime
+            self.jobs, self.problems = load_jobs(self.path)
+            for p in self.problems:
+                log.warning("cron: %s", p)
+
+    def tick(self, now: float | None = None) -> list[tuple[str, str]]:
+        now = now or time.time()
+        self.reload()
+        state = read_state(self.runner.home)
+        # Always, even with no jobs yet: a session that adds the first job sees at once that a scheduler runs.
+        update_state(self.runner.home, HEARTBEAT, pid=os.getpid(), at=now)
+        fired = []
+        for job in self.jobs:   # "run now" from the browser bar's cron list (request_run)
+            if state.get(job.name, {}).get("run_requested"):
+                update_state(self.runner.home, job.name, run_requested=None)
+                fired.append((job.name, self.runner.run(job, now, why="by hand")))
+        minute = int(now // 60 * 60)
+        if minute == self._checked:
+            return fired
+        self._checked = minute
+        at = datetime.fromtimestamp(minute)
+        for job in self.jobs:
+            if job.paused or not job.schedule.matches(at):
+                continue
+            if state.get(job.name, {}).get("fired_minute") == minute:
+                continue   # a restarted scheduler never runs the same minute twice
+            update_state(self.runner.home, job.name, fired_minute=minute)
+            fired.append((job.name, self.runner.run(job, now)))
+        return fired
+
+
+# ------------------------------------------------------------------ views ----
+
+def _when(ts: float | None, now: datetime) -> str:
+    if not ts:
+        return "-"
+    at = datetime.fromtimestamp(ts)
+    if at.date() == now.date():
+        return at.strftime("today %H:%M")
+    if abs((at.date() - now.date()).days) < 7:
+        return at.strftime("%a %H:%M")
+    return at.strftime("%d %b %H:%M")
+
+
+def summary(home: Path, now: datetime | None = None, path: Path | None = None) -> dict:
+    """For the home pane: next runs, recent failures, problems in jobs.toml."""
+    now = now or datetime.now()
+    jobs, problems = load_jobs(path)
+    state = read_state(home)
+    upcoming = []
+    for job in jobs:
+        nxt = None if job.paused else job.schedule.next_after(now)
+        if nxt:
+            upcoming.append((nxt, job.name))
+    upcoming.sort()
+    cutoff = now.timestamp() - 24 * 3600
+    failures = [(st.get("last_run") or 0, name, st.get("result", "")) for name, st in state.items()
+                if str(st.get("result", "")).startswith("failed") and (st.get("last_run") or 0) >= cutoff
+                and any(j.name == name for j in jobs)]
+    return {"jobs": len(jobs), "paused": sum(j.paused for j in jobs), "upcoming": upcoming,
+            "failures": sorted(failures, reverse=True), "problems": problems}
+
+
+def render(home: Path, tmux: Tmux, scheduling: bool, now: float | None = None, width: int = 120,
+           path: Path | None = None) -> str:
+    now_ts = now or time.time()
+    now_dt = datetime.fromtimestamp(now_ts)
+    path = path or jobs_path()
+    jobs, problems = load_jobs(path)
+    state = read_state(home)
+    zone = time.strftime("%Z")
+    who = "scheduler running" if scheduling else "another scheduler (the Tower home tab) runs the jobs"
+    lines = [f"⏰ CRON  {who} · {path} · times in {zone} · now {now_dt:%a %H:%M}", ""]
+    lines.append(f"{'JOB':22} {'WHEN':16} {'MODE':6} {'NEXT':12} {'LAST':12} RESULT")
+    for job in jobs:
+        st = state.get(job.name, {})
+        nxt = None if job.paused else job.schedule.next_after(now_dt)
+        busy = still_working(st, tmux, now_ts)
+        result = ("working · " if busy and not st.get("pending") else "") + str(st.get("result", "-"))
+        lines.append(f"{job.name[:22]:22} {job.when[:16]:16} {job.mode:6} "
+                     f"{'paused' if job.paused else _when(nxt.timestamp(), now_dt) if nxt else 'never':12} "
+                     f"{_when(st.get('last_run'), now_dt):12} {result[:max(10, width - 73)]}")
+    if not jobs:
+        lines.append("  no jobs yet: agent-tower cron add NAME --when '0 8 * * 1-5' --prompt '…' (or the cron_jobs "
+                     "MCP tool)")
+    if problems:
+        lines += ["", "PROBLEMS in jobs.toml (these entries do not run; the others do)"]
+        lines += [f"  ✗ {p}"[:width] for p in problems]
+    lines += ["", f"LOG  {Path(home) / LOG_FILE}"]
+    lines += [f"  {line}"[:width] for line in read_log(home, 12)] or ["  nothing has run yet"]
+    lines += ["", "Every run is a normal agent session and costs tokens like one. Ctrl-C stops the scheduler."]
+    return "\n".join(lines)
+
+
+def acquire_lock(home: Path):
+    """The open lock file if this process is now the tower's scheduler, else None."""
+    Path(home).mkdir(parents=True, exist_ok=True)
+    fh = open(Path(home) / LOCK_FILE, "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def request_run(home: Path, name: str, now: float | None = None) -> dict:
+    """Ask the running scheduler to run the job at its next tick (within TICK_S): the browser bar's "run now",
+    which runs outside tmux and so cannot open tabs itself."""
+    if not any(j.name == name for j in load_jobs()[0]):
+        return {"ok": False, "error": f"no valid job named {name!r}"}
+    update_state(home, name, run_requested=now or time.time())
+    alive = scheduler_alive(home, now)
+    return {"ok": True, "queued": name, **({} if alive else {"warning": "no scheduler runs: open the Tower home tab"})}
+
+
+def scheduler_alive(home: Path, now: float | None = None) -> bool:
+    beat = read_state(home).get(HEARTBEAT) or {}
+    return _pid_alive(beat.get("pid")) and (now or time.time()) - float(beat.get("at") or 0) < 3 * TICK_S
+
+
+LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)  (.+?)  (\w+)(.*)$")
+
+
+def log_entries(home: Path, n: int = 40) -> list[dict]:
+    """The newest log lines first: time, job, kind (started, typed, waiting, skipped, failed…), detail."""
+    out = []
+    for line in reversed(read_log(home, n)):
+        m = LOG_LINE.match(line)
+        if m:
+            out.append({"at": m.group(1), "job": m.group(2), "kind": m.group(3), "detail": m.group(4).strip()})
+    return out
+
+
+def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: Path | None = None,
+            db_path: Path | None = None) -> dict:
+    """Jobs with their state, for `agent-tower cron list` and the browser bar's cron list. `window` is the tmux
+    window of the job's last run while that tab is open, `working` why it counts as still working."""
+    now = now or time.time()
+    jobs, problems = load_jobs(path)
+    state = read_state(home)
+    out = []
+    for job in jobs:
+        st = state.get(job.name, {})
+        item = describe(job, datetime.fromtimestamp(now), st)
+        item["working"] = still_working(st, tmux, now)
+        item["window"] = None
+        if st.get("pane") and pane_command(st["pane"], tmux) is not None:
+            try:
+                item["window"] = tmux("display-message", "-p", "-t", st["pane"], "#{window_id}").strip() or None
+            except (subprocess.SubprocessError, OSError):
+                pass
+        item["queued"] = bool(st.get("run_requested"))
+        item["when_text"] = when_text(job.schedule)
+        if job.session:
+            record = find_session(db_path, job.session) if db_path else None
+            item["session_title"] = (record or {}).get("title")
+        out.append(item)
+    failed = sum(1 for item in out if str(item.get("result", "")).startswith("failed")
+                 and now - float(item.get("last_run") or 0) < 24 * 3600)
+    return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
+            "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home)}
+
+
+PEEK_LINES = 80      # screen lines (with scrollback) a peek shows
+PEEK_TURNS = 8       # transcript turns a peek shows when the tab is closed
+PEEK_CLIP = 2000
+
+
+def session_of_pane(db_path: Path | None, pane: str | None, since: float = 0) -> dict | None:
+    """The newest top-level session the Tower saw in `pane` that started after `since` (a job's last run)."""
+    if not db_path or not pane or not Path(db_path).exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT session_id, transcript_path FROM agents WHERE tmux_pane=? AND kind='session'"
+                               " AND parent_key IS NULL AND last_activity_at >= ? ORDER BY started_at DESC LIMIT 1",
+                               (pane, since - 120)).fetchone()
+            return dict(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def transcript_file(session_id: str | None, known: str | None = None) -> Path | None:
+    if known and Path(known).is_file():
+        return Path(known)
+    if not session_id:
+        return None
+    for projects in [Path.home() / ".claude/projects", *Path.home().glob(".claude-*/projects")]:
+        for path in projects.glob(f"*/{session_id}.jsonl"):
+            return path
+    return None
+
+
+def last_turns(path: Path, n: int = PEEK_TURNS) -> list[dict]:
+    """The last `n` prompts and answers of a Claude transcript: role (user, assistant), text, time. Tool calls show
+    as "⚙ <tool>"; tool results and meta lines are left out."""
+    turns: list[dict] = []
+    try:
+        with path.open() as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                role = entry.get("type")
+                if role not in ("user", "assistant") or entry.get("isMeta") or entry.get("isSidechain"):
+                    continue
+                content = (entry.get("message") or {}).get("content")
+                if isinstance(content, str):
+                    parts = [content]
+                elif isinstance(content, list):
+                    parts = [b.get("text", "") if b.get("type") == "text" else f"⚙ {b.get('name', 'tool')}"
+                             for b in content if isinstance(b, dict) and b.get("type") in ("text", "tool_use")]
+                else:
+                    parts = []
+                text = "\n".join(p for p in parts if p and p.strip()).strip()
+                if not text or text.startswith("<command-") or text.startswith("<local-command"):
+                    continue
+                if turns and turns[-1]["role"] == role:   # one assistant turn is many entries: join them
+                    turns[-1]["text"] = (turns[-1]["text"] + "\n" + text)[-PEEK_CLIP:]
+                    turns[-1]["at"] = entry.get("timestamp") or turns[-1]["at"]
+                    continue
+                turns.append({"role": role, "text": text[-PEEK_CLIP:], "at": entry.get("timestamp")})
+                turns = turns[-n:]
+    except OSError:
+        return []
+    return turns
+
+
+def peek(home: Path, name: str, tmux: Tmux = run_tmux, db_path: Path | None = None, path: Path | None = None,
+         lines: int = PEEK_LINES) -> dict:
+    """What a job's session shows, read-only, for Tower control's Peek: its tab's screen (the last `lines` lines with
+    scrollback) while that tab is open, else the last turns of the session's transcript."""
+    job = next((j for j in load_jobs(path)[0] if j.name == name), None)
+    if job is None:
+        return {"ok": False, "error": f"no valid job named {name!r}"}
+    st = read_state(home).get(name, {})
+    record = find_session(db_path, job.session) if job.session and db_path else None
+    pane = open_pane_of(record, tmux) if record else None
+    pane = pane or st.get("pane")
+    if pane and pane_command(pane, tmux) in AGENTS:
+        try:
+            screen = tmux("capture-pane", "-p", "-J", "-t", pane, "-S", f"-{int(lines)}")
+        except (subprocess.SubprocessError, OSError):
+            screen = None
+        if screen is not None:
+            out = screen.rstrip("\n").splitlines()[-int(lines):]
+            return {"ok": True, "job": name, "source": "screen", "pane": pane, "text": "\n".join(out)}
+    found = None if job.session else session_of_pane(db_path, st.get("pane"), float(st.get("last_run") or 0))
+    session_id = job.session or (found or {}).get("session_id")
+    transcript = transcript_file(session_id, (found or {}).get("transcript_path"))
+    if not transcript:
+        return {"ok": True, "job": name, "source": "none", "session": session_id,
+                "text": "No open tab and no transcript of its last run on this machine yet."}
+    return {"ok": True, "job": name, "source": "transcript", "session": session_id, "turns": last_turns(transcript)}
+
+
+def scheduler_loop(cfg, stop: threading.Event | None = None, draw: Callable[[bool], None] | None = None) -> None:
+    """Hold the tower's scheduler lock when free and tick every TICK_S. Never raises."""
+    runner = Runner(cfg.home, cfg.db)
+    scheduler = Scheduler(runner)
+    lock = None
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        try:
+            if lock is None:
+                lock = acquire_lock(cfg.home)
+                if lock is not None:
+                    log.info("cron: scheduler started (pid %d)", os.getpid())
+            if lock is not None:
+                scheduler.tick()
+            if draw:
+                draw(lock is not None)
+        except Exception:   # noqa: BLE001  one bad tick must not stop the scheduler
+            log.exception("cron tick failed")
+        stop.wait(TICK_S - time.time() % TICK_S + 0.5)
+
+
+def start_background(cfg) -> threading.Thread | None:
+    """The home pane runs the scheduler in a thread when there are jobs (or once some are added)."""
+    if not os.environ.get("TMUX"):
+        return None   # job tabs need a tmux session to open in
+    thread = threading.Thread(target=scheduler_loop, args=(cfg,), name="cron", daemon=True)
+    thread.start()
+    return thread
+
+
+def loop(cfg) -> int:
+    """`agent-tower cron`: the scheduler alone, with a status view (for towers without a home pane)."""
+    def draw(scheduling):
+        if sys.stdout.isatty():
+            width = os.get_terminal_size().columns
+            sys.stdout.write("\x1b[H\x1b[2J" + render(cfg.home, run_tmux, scheduling, width=width))
+            sys.stdout.flush()
+    try:
+        scheduler_loop(cfg, draw=draw)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cli(cfg, args) -> int:
+    """`agent-tower cron [list|add|rm|pause|unpause|run|queue|peek]`."""
+    action = args.action
+    if action is None:
+        return loop(cfg)
+    if action == "list":
+        print(json.dumps(listing(cfg.home, db_path=cfg.db), indent=1, ensure_ascii=False))
+        return 0
+    if action == "peek":
+        out = peek(cfg.home, args.name or "", db_path=cfg.db)
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        return 0 if out["ok"] else 1
+    if action == "next":
+        out = preview(args.name or "")
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out["ok"] else 1
+    if action == "add":
+        if not (args.name and args.when and args.prompt):
+            print("agent-tower cron add NAME --when '<cron>' --prompt '…' [--folder DIR | --session ID]",
+                  file=sys.stderr)
+            return 2
+        out = add_job(args.name, args.when, args.prompt, mode=args.mode, folder=args.folder, session=args.session,
+                      paused=args.paused)
+    elif action == "save":
+        try:
+            out = save_job(json.loads(sys.stdin.read()))
+        except ValueError as e:
+            out = {"ok": False, "error": f"not JSON: {e}"}
+    elif action == "rm":
+        out = remove_job(args.name or "")
+    elif action in ("pause", "unpause"):
+        out = pause_job(args.name or "", action == "pause")
+    elif action == "queue":
+        out = request_run(cfg.home, args.name or "")
+    elif action == "run":
+        job = next((j for j in load_jobs()[0] if j.name == args.name), None)
+        if job is None:
+            out = {"ok": False, "error": f"no valid job named {args.name!r} (agent-tower cron list)"}
+        elif not os.environ.get("TMUX"):
+            out = {"ok": False, "error": "run it inside the tower's tmux (or use: agent-tower cron queue NAME)"}
+        else:
+            if job.mode == "resume":
+                print("waiting until the session is idle, if its tab is open…", file=sys.stderr)
+            out = {"ok": True, "result": Runner(cfg.home, cfg.db, background=False).run(job, why="by hand")}
+    else:
+        out = {"ok": False, "error": f"unknown action {action}"}
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    return 0 if out.get("ok") else 1

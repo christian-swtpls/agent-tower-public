@@ -1,0 +1,30 @@
+[project]
+name = "agent-tower"
+version = "0.1.0"
+description = "Local supervisor dashboard for concurrent Claude Code sessions"
+readme = "README.md"
+authors = [
+    { name = "Christian Sommeregger" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3.0",
+    "textual>=8.2.8",
+]
+
+[project.scripts]
+agent-tower = "agent_tower.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

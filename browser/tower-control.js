@@ -1,0 +1,713 @@
+// Tower control: the logo (home) tab shows this page instead of a terminal, in sub-tabs.
+//   Overview  what needs you, the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
+//   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): table, add/edit form with the next runs as
+//             you type, a read-only Peek at a job's session (its tab's screen, or its last turns once the tab is
+//             closed: `agent-tower cron peek`), problems in jobs.toml, the run log
+//   Changes   skills and other changes of the last days    Repos  the workspace checkouts
+//   System    the rows of `agent-tower system`
+// Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json` (/tower?part=…).
+// "Terminal home pane" goes to the Tower home pane as before. The drinking bird of the old dashboard stays as a
+// relic beside the title, acting out the tab bar. The logo gets a red dot when a run failed in the last day, jobs.toml has a bad
+// entry or no scheduler runs.
+(() => {
+  const bar = document.querySelector('.phone-tabs')
+  const toolbar = document.querySelector('.phone-terminal-toolbar')
+  if (!bar || !toolbar) return
+
+  const view = document.createElement('section')
+  view.className = 'tower-control'
+  view.hidden = true
+  toolbar.after(view)
+
+  let showing = false
+  let passThrough = false   // our own click on the home tab (Terminal button): let the bar select it
+  let ownEvent = false
+  let data = null
+  let loadError = ''
+  let editing = null        // the job being edited ({} for a new one), or null
+  let draft = null          // the form's values while it is open
+  let formError = ''
+  let preview = null
+  let confirmDelete = false
+  let poll
+  let peeking = null        // Peek: { name, result, error, stick } of the job whose session is shown, or null
+  let peekTimer
+
+  // ---- small helpers -----------------------------------------------------------------------------
+  function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag)
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue
+      if (key === 'class') el.className = value
+      else if (key.startsWith('on')) el.addEventListener(key.slice(2), value)
+      else if (key in el && key !== 'list') el[key] = value
+      else el.setAttribute(key, value === true ? '' : value)
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue
+      el.append(child instanceof Node ? child : String(child))
+    }
+    return el
+  }
+  function when(iso) {
+    if (!iso) return 'never'
+    const at = new Date(iso)
+    const now = new Date()
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    if (at.toDateString() === now.toDateString()) return 'today ' + time
+    const tomorrow = new Date(now)
+    tomorrow.setDate(now.getDate() + 1)
+    if (at.toDateString() === tomorrow.toDateString()) return 'tomorrow ' + time
+    const days = (at - now) / 86400000
+    if (days > -6 && days < 6) return at.toLocaleDateString([], { weekday: 'short' }) + ' ' + time
+    return at.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time
+  }
+  function ago(seconds) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 - seconds))
+    return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago'
+      : s < 86400 ? Math.floor(s / 3600) + ' h ago' : Math.floor(s / 86400) + ' d ago'
+  }
+  const button = (text, onclick, cls = '', title) => h('button', { type: 'button', class: 'tc-btn ' + cls, onclick, title }, text)
+
+  // ---- data ----------------------------------------------------------------------------------------
+  async function call(body) {
+    const response = await fetch('/cron', body ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    } : { cache: 'no-store' })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.error || 'The Tower did not answer')
+    return result
+  }
+  async function refresh() {
+    try {
+      data = await call()
+      loadError = ''
+    } catch (failure) {
+      loadError = String(failure.message || failure)
+    }
+    markLogo()
+    if (showing) draw()
+  }
+  async function act(action, name, extra = {}) {
+    try {
+      data = await call({ action, name, ...extra })
+      loadError = ''
+      return true
+    } catch (failure) {
+      loadError = `${action} ${name || ''}: ${failure.message || failure}`
+      return false
+    } finally {
+      markLogo()
+      draw()
+      if (action === 'run') window.setTimeout(refresh, 17000)   // the scheduler picks it up within 15 s
+    }
+  }
+  // ---- Peek: a job's session, read-only, refreshed while it is open ------------------------------------
+  async function loadPeek() {
+    if (!peeking) return
+    const name = peeking.name
+    try {
+      const result = await call({ action: 'peek', name })
+      if (peeking?.name !== name) return
+      peeking.result = result
+      peeking.error = result.ok === false ? result.error : ''
+    } catch (failure) {
+      if (peeking?.name === name) peeking.error = String(failure.message || failure)
+    }
+    if (showing && tab === 'cron') draw()
+  }
+  function togglePeek(name) {
+    window.clearInterval(peekTimer)
+    if (peeking?.name === name) {
+      peeking = null
+      draw()
+      return
+    }
+    peeking = { name, result: null, error: '', stick: true }
+    draw()
+    loadPeek()
+    peekTimer = window.setInterval(() => {
+      if (!document.hidden && showing && tab === 'cron') loadPeek()
+    }, 3000)
+  }
+  function peekPanel() {
+    const result = peeking.result
+    const close = button('Close', () => togglePeek(peeking.name), 'tc-small')
+    let what = 'loading…'
+    let body = h('pre', { class: 'tc-peek-screen' }, '…')
+    if (peeking.error) {
+      what = peeking.error
+    } else if (result?.source === 'screen') {
+      what = `its tab's screen, live (pane ${result.pane}), read-only`
+      body = h('pre', { class: 'tc-peek-screen', 'data-peek': 'screen' }, result.text || '(empty)')
+    } else if (result?.source === 'transcript') {
+      what = `its tab is closed: the last turns of session ${String(result.session || '').slice(0, 8)}`
+      body = h('div', { class: 'tc-peek-screen tc-peek-turns', 'data-peek': 'turns' }, (result.turns || []).map(turn =>
+        h('div', { class: 'tc-peek-turn tc-peek-' + turn.role },
+          h('span', { class: 'tc-peek-who' }, (turn.role === 'user' ? 'prompt' : 'answer')
+            + (turn.at ? ' · ' + new Date(turn.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '')),
+          h('div', {}, turn.text))))
+    } else if (result) {
+      what = result.text || 'nothing to show'
+      body = null
+    }
+    return h('div', { class: 'tc-peek' },
+      h('div', { class: 'tc-head' }, h('strong', {}, 'Peek: ' + peeking.name), h('span', { class: 'tc-muted' }, what),
+        h('span', { class: 'tc-grow' }), close),
+      body)
+  }
+  // The peek pane keeps following the end, like a terminal, unless it was scrolled up.
+  function keepPeekScroll(before) {
+    const pane = view.querySelector('.tc-peek-screen')
+    if (!pane || !peeking) return
+    if (before && !peeking.stick) pane.scrollTop = before.top
+    else pane.scrollTop = pane.scrollHeight
+    pane.addEventListener('scroll', () => {
+      if (peeking) peeking.stick = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4
+    })
+  }
+
+  function markLogo() {
+    const home = bar.querySelector('button.phone-tab-home')
+    if (!home) return
+    const jobs = data?.jobs ?? []
+    home.classList.toggle('tower-control-alert',
+      Boolean(data && (data.failed || data.problems?.length || (jobs.length && !data.scheduler))))
+    home.classList.toggle('tower-control-active', showing)
+  }
+
+  // ---- the page: sub-tabs ------------------------------------------------------------------------------
+  const TABS = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'cron', label: 'Cron' },
+    { id: 'changes', label: 'Changes' },
+    { id: 'repos', label: 'Repos' },
+    { id: 'system', label: 'System' },
+  ]
+  let tab = 'overview'
+  try { tab = localStorage.getItem('towerControlTab') || tab } catch {}
+  if (!TABS.some(t => t.id === tab)) tab = 'overview'
+  const info = { home: null, system: null }          // the other sections' data, with when it was loaded
+  const loaded = { home: 0, system: 0 }
+  const infoError = { home: '', system: '' }
+
+  async function loadInfo(part, force) {
+    if (!force && Date.now() - loaded[part] < 30000) return
+    loaded[part] = Date.now()
+    try {
+      const response = await fetch('/tower?part=' + part, { cache: 'no-store' })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.error || 'The Tower did not answer')
+      info[part] = body
+      infoError[part] = ''
+    } catch (failure) {
+      infoError[part] = String(failure.message || failure)
+      loaded[part] = 0
+    }
+    if (showing) draw()
+  }
+  // ---- "Pull newest master": tower-update in the Tower image, run by the window bar (POST /tower) -------------
+  let update = null          // { available, ref, running, log, at } from /tower?part=update
+  let updateTimer
+  async function loadUpdate() {
+    try {
+      const response = await fetch('/tower?part=update', { cache: 'no-store' })
+      if (response.ok) update = await response.json()
+    } catch {}
+    window.clearTimeout(updateTimer)
+    if (update?.running && showing) updateTimer = window.setTimeout(async () => { await loadUpdate(); draw() }, 2000)
+  }
+  async function pullMaster() {
+    try {
+      const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update' }) })
+      const body = await response.json().catch(() => ({}))
+      update = body.available === undefined ? { ...update, log: [body.error || 'The Tower did not answer'] } : body
+      if (!response.ok && body.error) update.log = [...(update.log || []), body.error]
+    } catch (failure) {
+      update = { ...update, log: [String(failure.message || failure)] }
+    }
+    draw()
+    // The update restarts the window bar and the home pane; the page reloads itself when its files change.
+    await loadUpdate()
+    draw()
+  }
+  function updateRow() {
+    if (!update?.available) return null
+    const last = update.log?.length ? update.log[update.log.length - 1] : ''
+    const failed = /error|fail|refus|cannot|could not/i.test(last)
+    return [h('dt', {}, 'Update'), h('dd', {},
+      button(update.running ? 'Pulling…' : `Pull newest ${update.ref}`, update.running ? null : pullMaster, 'tc-small',
+        `Runs tower-update ${update.ref}: the tower then runs ${update.ref} and follows it`),
+      last ? h('div', { class: failed ? 'tc-bad-text tc-update-log' : 'tc-muted tc-update-log' },
+        last.replace(/^\[tower-update\] /, ''), update.at && !update.running ? ` · ${ago(update.at)}` : '')
+        : null)]
+  }
+
+  function needs() {
+    return { overview: ['home'], changes: ['home'], repos: ['home'], system: ['system'], cron: [] }[tab]
+  }
+  function switchTab(id) {
+    tab = id
+    try { localStorage.setItem('towerControlTab', id) } catch {}
+    for (const part of needs()) loadInfo(part)
+    view.scrollTop = 0
+    draw()
+  }
+  function count(id) {
+    if (id === 'cron') return data?.jobs?.length || ''
+    if (id === 'overview') return info.home?.needs_you?.length || ''
+    return ''
+  }
+
+  function draw() {
+    const top = h('div', { class: 'tc-top' },
+      birdCanvas,
+      h('h1', {}, 'Tower control'),
+      button('Terminal home pane', toTerminal, '', 'The Tower home pane in the terminal, as before'))
+    const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
+      type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
+      class: t.id === 'cron' && data && (data.failed || data.problems?.length) ? 'tc-nav-alert' : '',
+    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null)))
+    const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
+      system: systemSection }[tab]()
+    const keep = view.scrollTop
+    const oldPeek = view.querySelector('.tc-peek-screen')
+    const peekScroll = oldPeek ? { top: oldPeek.scrollTop } : null
+    const focused = document.activeElement?.dataset?.field
+    const caret = document.activeElement?.selectionStart
+    view.replaceChildren(h('div', { class: 'tc-wrap' }, top, nav, body))
+    view.scrollTop = keep
+    keepPeekScroll(peekScroll)
+    if (focused) {
+      const field = view.querySelector(`[data-field="${focused}"]`)
+      field?.focus({ preventScroll: true })
+      if (field && caret !== undefined && field.setSelectionRange) try { field.setSelectionRange(caret, caret) } catch {}
+    }
+  }
+  function pending(part) {
+    if (infoError[part]) return h('p', { class: 'tc-form-error' }, infoError[part])
+    return info[part] ? null : h('p', { class: 'tc-muted' }, 'Loading…')
+  }
+  function card(title, extra, ...content) {
+    return h('section', { class: 'tc-card' }, h('div', { class: 'tc-head' }, h('h2', {}, title),
+      extra ? h('span', { class: 'tc-muted' }, extra) : null), ...content)
+  }
+  function goToTab(name, windowId) {
+    const buttons = [...bar.querySelectorAll('button[data-window]')]
+    const target = (windowId && buttons.find(b => b.dataset.window === windowId))
+      || buttons.find(b => (b.firstElementChild?.firstChild?.nodeValue || '').replace(/^\d+ /, '') === name)
+    if (!target) return null
+    return h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, name)
+  }
+
+  // ---- the drinking bird: the old dashboard's mascot, kept as a relic ------------------------------------------
+  // It acts out the tab bar: looks up (needs) when a tab needs you, dips while tabs work (faster with more), dozes
+  // otherwise. Frames come from the Tower's sprite sheets (`agent-tower bird --json`, src/agent_tower/assets).
+  const birdCanvas = h('canvas', { class: 'tc-bird', width: 20, height: 16,
+    title: 'The drinking bird: dips while sessions work, looks up when one needs you, dozes when all is quiet' })
+  const pen = birdCanvas.getContext('2d')
+  let birdFrames = null
+  let birdTimer
+  let birdPhase = 0
+  let birdClock = 0
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)')
+  async function loadBird() {
+    if (birdFrames) return
+    try {
+      const response = await fetch('/tower?part=bird', { cache: 'no-store' })
+      if (response.ok) birdFrames = await response.json()
+    } catch {}
+  }
+  function birdMood() {
+    if (bar.querySelector('.phone-tab-needs-input')) return { mood: 'needs', working: 0 }
+    const working = bar.querySelectorAll('.phone-tab-working').length
+    if (working) return { mood: 'working', working }
+    return { mood: bar.querySelector('.phone-tab-background') ? 'background' : 'idle', working: 0 }
+  }
+  function paint(frame) {
+    pen.clearRect(0, 0, 20, 16)
+    frame.forEach((row, y) => row.forEach((color, x) => {
+      if (color) { pen.fillStyle = color; pen.fillRect(x, y, 1, 1) }
+    }))
+  }
+  function birdTick(dt) {
+    if (!birdFrames?.dip?.length) return
+    const { mood, working } = birdMood()
+    birdClock += dt
+    const dip = birdFrames.dip
+    if (still.matches) return paint(dip[0])
+    if (mood === 'needs' && birdFrames.needs?.length) {
+      return paint(birdFrames.needs[Math.floor(birdClock * 3) % birdFrames.needs.length])
+    }
+    if (mood === 'idle') {
+      birdPhase = 0
+      const idle = birdFrames.idle?.length ? birdFrames.idle : [dip[0]]
+      return paint(idle[Math.floor(birdClock * 1.5) % idle.length])
+    }
+    // One dip every 4 s, faster with more working tabs; frame 0 (upright) is held 2.5 times as long.
+    const speed = mood === 'working' ? Math.min(2.5, 1 + 0.3 * (working - 1)) : 0.4
+    birdPhase = (birdPhase + dt * speed / 4) % 1
+    const weights = dip.map((_, i) => (i === 0 && dip.length > 1 ? 2.5 : 1))
+    let t = birdPhase * weights.reduce((a, b) => a + b, 0)
+    let index = 0
+    while (index < dip.length - 1 && t >= weights[index]) t -= weights[index++]
+    paint(dip[index])
+  }
+  async function startBird() {
+    await loadBird()
+    window.clearInterval(birdTimer)
+    birdTick(0)
+    birdTimer = window.setInterval(() => { if (!document.hidden) birdTick(0.1) }, 100)
+  }
+
+  // ---- Overview: what needs you, sessions without a tab, the tower, sign-ins, cron ----------------------
+  function overviewSection() {
+    const home = info.home
+    if (!home) return h('div', {}, pending('home'))
+    const notes = home.needs_you ?? []
+    const tower = home.tower
+    const jobs = data?.jobs ?? []
+    const upcoming = jobs.filter(j => !j.paused && j.next_run).sort((a, b) => a.next_run.localeCompare(b.next_run))
+    const failedJobs = jobs.filter(j => String(j.result || '').startsWith('failed'))
+    return h('div', { class: 'tc-overview' },
+      card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
+        notes.length ? h('ul', { class: 'tc-list' }, notes.slice(0, 12).map(n => h('li', {},
+          h('span', { class: 'tc-kind ' + (n.kind === 'permission' || n.kind === 'question' ? 'tc-kind-skipped' : '') },
+            n.kind.replace('_', ' ')),
+          h('span', { class: 'tc-li-main' }, goToTab(n.tab, n.window) || h('b', {}, n.tab), ' ',
+            h('span', { class: 'tc-muted' }, (n.body || '').slice(0, 160))),
+          h('span', { class: 'tc-age' }, ago(n.created_at))))) : null,
+        notes.length > 12 ? h('p', { class: 'tc-muted' }, `+ ${notes.length - 12} more`) : null),
+      h('div', { class: 'tc-stack' },
+      card('Tower', null, h('dl', { class: 'tc-dl' },
+        h('dt', {}, 'Code'), h('dd', {}, tower?.ref || 'unknown',
+          tower?.follows && tower.follows !== tower.ref ? h('span', { class: 'tc-muted' }, ` (follows ${tower.follows})`) : null),
+        tower?.update ? [h('dt', {}, 'Release'), h('dd', { class: 'tc-warn' }, `${tower.update.item}: ${tower.update.detail}`)] : null,
+        updateRow(),
+        h('dt', {}, 'Seed'), h('dd', {}, (tower?.seeds ?? []).map(s => `${s.name} @ ${s.ref}`).join(' · ') || 'no seed'),
+        h('dt', {}, 'Sign-ins'), h('dd', {}, (home.access ?? []).length ? (home.access).map(a => h('span', {
+          class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))
+          : h('span', { class: 'tc-muted' }, 'not checked yet (the terminal home pane checks them)')))),
+      subscriptionsCard(home.subscriptions),
+      card('Cron', jobs.length ? `${jobs.length} job${jobs.length === 1 ? '' : 's'}` : 'no jobs',
+        upcoming.length ? h('ul', { class: 'tc-list' }, upcoming.slice(0, 4).map(j => h('li', {},
+          h('span', { class: 'tc-li-main' }, h('b', {}, j.name), ' ', h('span', { class: 'tc-muted' }, j.when_text)),
+          h('span', { class: 'tc-age' }, 'next ' + when(j.next_run))))) : null,
+        failedJobs.map(j => h('p', { class: 'tc-result-failed' }, `${j.name}: ${j.result}`)),
+        button('Open Cron', () => switchTab('cron'), 'tc-small')),
+      card('Sessions without a tab', (home.no_tab ?? []).length ? 'Resume opens a dead one in a new tab' : 'none',
+        (home.no_tab ?? []).length ? h('ul', { class: 'tc-list' }, home.no_tab.slice(0, 10).map(s => h('li', {},
+          h('span', { class: 'tc-kind ' + (s.status === 'dead' ? 'tc-kind-failed' : '') }, s.status),
+          h('span', { class: 'tc-li-main' }, s.name), h('span', { class: 'tc-age' }, ago(home.now - s.age)),
+          // Only dead ones: a live session outside tmux still runs, and a second copy would write the same transcript.
+          s.status === 'dead' && s.id ? button('Resume', () => resumeSession(s), 'tc-small', 'Resume it in a new tab') : null))) : null)))
+  }
+
+  // Claude and Codex plan usage (subscriptions.py): one meter per limit window, amber from 80 %.
+  function subscriptionsCard(subs) {
+    if (!subs) return null
+    const meter = lim => {
+      const pct = lim.stale ? 0 : Math.min(100, lim.used_pct)
+      const cls = lim.stale ? '' : pct >= 95 ? ' tc-meter-bad' : pct >= 80 ? ' tc-meter-warn' : ''
+      return h('div', { class: 'tc-meter-row', title: `${lim.window} window` },
+        h('span', { class: 'tc-meter-name' }, lim.name),
+        h('span', { class: 'tc-meter' + cls, role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100',
+          'aria-valuenow': String(Math.round(pct)), 'aria-label': `${lim.name} used` },
+          h('span', { style: `width:${pct}%` })),
+        h('span', { class: 'tc-meter-pct' }, lim.stale ? 'reset' : Math.round(lim.used_pct) + '%'),
+        h('span', { class: 'tc-muted tc-meter-reset' },
+          !lim.stale && lim.resets_at ? 'resets ' + when(new Date(lim.resets_at * 1000).toISOString()) : ''))
+    }
+    return card('Subscriptions', null, subs.map(s => h('div', { class: 'tc-sub' },
+      h('div', { class: 'tc-sub-head' },
+        h('b', {}, s.name === 'claude' ? 'Claude' : s.name === 'codex' ? 'Codex' : s.name),
+        s.plan ? h('span', { class: 'tc-muted' }, ' ' + s.plan) : null,
+        s.updated_at ? h('span', { class: 'tc-age' }, ago(s.updated_at)) : null),
+      s.limits.map(meter),
+      s.detail ? h('p', { class: 'tc-muted tc-sub-note' }, s.detail) : null)))
+  }
+
+  // ---- Changes: skills and other changes of the last days ------------------------------------------------
+  function changesSection() {
+    const home = info.home
+    if (!home) return h('div', {}, pending('home'))
+    const marks = { '✚': 'added', '✱': 'changed', '✖': 'removed' }
+    const source = text => h('span', { class: 'tc-source tc-source-' + (text === 'seed' ? 'seed' : text === 'tower' ? 'tower' : 'local') }, text)
+    return h('div', {},
+      card('Skills', `changed in the last ${home.days} days`, (home.skills ?? []).length ? h('table', { class: 'tc-log' },
+        h('tbody', {}, home.skills.map(s => h('tr', {},
+          h('td', {}, ago(s.ts)), h('td', {}, h('span', { class: 'tc-kind' + (s.mark === '✚' ? ' tc-kind-started' : s.mark === '✖' ? ' tc-kind-failed' : '') }, marks[s.mark] || s.mark)),
+          h('td', {}, h('b', {}, s.skill)), h('td', {}, source(s.source)), h('td', { class: 'tc-muted' }, s.subject)))))
+        : h('p', { class: 'tc-muted' }, 'none')),
+      card('Other changes', 'seed commits, tower updates, memory notes', (home.changes ?? []).length ? h('table', { class: 'tc-log' },
+        h('tbody', {}, home.changes.slice(0, 60).map(c => h('tr', {},
+          h('td', {}, ago(c.ts)), h('td', {}, h('span', { class: 'tc-kind' }, c.kind)), h('td', {}, source(c.source)),
+          h('td', {}, c.text, c.note ? h('span', { class: 'tc-muted' }, ' ' + c.note) : null)))))
+        : h('p', { class: 'tc-muted' }, 'none')),
+      h('p', { class: 'tc-foot' }, 'seed = the team seed repo (every tower) · tower = agent-tower itself · local = only this machine'))
+  }
+
+  // ---- Repos ----------------------------------------------------------------------------------------------
+  function reposSection() {
+    const home = info.home
+    if (!home) return h('div', {}, pending('home'))
+    const rows = home.repos ?? []
+    return card('Repos', 'main checkouts in the workspace folders', rows.length ? h('table', { class: 'tc-table' },
+      h('thead', {}, h('tr', {}, ['Repo', 'Branch', 'State'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.map(r => h('tr', {},
+        h('td', {}, h('b', {}, r.name)), h('td', { 'data-l': 'Branch' }, h('code', {}, r.branch)),
+        h('td', { 'data-l': 'State' }, repoState(r))))))
+      : h('p', { class: 'tc-muted' }, 'No git checkouts found in the workspace folders.'))
+  }
+
+  function repoState(r) {
+    const parts = [r.dirty ? h('span', { class: 'tc-warn' }, `${r.dirty} uncommitted`) : null,
+      r.ahead ? `↑${r.ahead} to push` : null, r.behind ? `↓${r.behind} to pull` : null].filter(Boolean)
+    if (!parts.length) return h('span', { class: 'tc-good' }, 'clean')
+    return parts.flatMap((part, i) => i ? [' · ', part] : [part])
+  }
+
+  // ---- System: the rows of `agent-tower system`, by section -------------------------------------------------
+  function systemSection() {
+    const rows = info.system?.rows
+    if (!rows) return h('div', {}, pending('system'))
+    const sections = []
+    for (const row of rows) {
+      let last = sections[sections.length - 1]
+      if (!last || last.name !== row.section) sections.push(last = { name: row.section, rows: [] })
+      last.rows.push(row)
+    }
+    // newest first in each section; rows without a time keep their order, after the dated ones
+    for (const sec of sections) sec.rows.sort((a, b) => (b.updated_at ?? -Infinity) - (a.updated_at ?? -Infinity))
+    const now = Date.now() / 1000
+    return h('div', {}, sections.map(sec => card(sec.name[0].toUpperCase() + sec.name.slice(1), null,
+      h('table', { class: 'tc-rows' }, h('tbody', {}, sec.rows.map(r => h('tr', {},
+        h('td', {}, h('span', { class: r.level === 'warn' ? 'tc-bad-text' : r.level === 'ok' ? 'tc-good' : 'tc-muted' },
+          r.level === 'warn' ? '!' : r.level === 'ok' ? '✓' : '·')),
+        h('td', {}, h('b', {}, r.item)),
+        h('td', { class: 'tc-muted' }, r.detail, r.updated_at ? ` · ${ago(r.updated_at)}` : ''))))))))
+  }
+
+  // ---- Cron --------------------------------------------------------------------------------------------------
+  function cronSection() {
+    const jobs = data?.jobs ?? []
+    const scheduler = !data ? h('span', { class: 'tc-pill' }, 'loading…')
+      : data.scheduler ? h('span', { class: 'tc-pill tc-ok' }, 'scheduler running')
+      : h('span', { class: 'tc-pill' + (jobs.length ? ' tc-bad' : '') },
+        jobs.length ? 'no scheduler: it runs in the Tower home pane' : 'scheduler idle (no jobs)')
+    const head = h('div', { class: 'tc-head' },
+      h('h2', {}, 'Scheduled jobs'), scheduler,
+      data?.zone ? h('span', { class: 'tc-muted' }, 'times in ' + data.zone) : null,
+      h('span', { class: 'tc-grow' }),
+      editing ? null : button('+ New job', () => openForm({}), 'tc-primary'))
+    const parts = [head]
+    if (loadError) parts.push(h('p', { class: 'tc-form-error' }, loadError))
+    if (editing && !editing.name) parts.push(form())
+    parts.push(jobs.length ? table(jobs) : h('div', { class: 'tc-empty' },
+      'No jobs yet. Add one here, ask a session ("every weekday at 8, …": the cron_jobs tool), or run ',
+      h('code', {}, 'agent-tower cron add'), '.'))
+    if (data?.problems?.length) {
+      parts.push(h('section', { class: 'tc-section' },
+        h('div', { class: 'tc-head' }, h('h2', {}, 'Problems in jobs.toml'),
+          h('span', { class: 'tc-muted' }, 'these entries do not run; the others do')),
+        h('ul', { class: 'tc-problems' }, data.problems.map(problem => h('li', {}, problem)))))
+    }
+    parts.push(logSection())
+    if (data?.file) {
+      parts.push(h('p', { class: 'tc-foot' }, `Jobs: ${data.file}. Every run is a normal agent session and costs `
+        + 'tokens like one. A run is skipped while the previous one still works; runs missed while the tower was down are not made up.'))
+    }
+    return h('div', {}, parts)
+  }
+
+  function table(jobs) {
+    const rows = []
+    for (const job of jobs) {
+      const target = job.window && document.querySelector(`.phone-tabs button[data-window="${job.window}"]`)
+      const failed = String(job.result || '').startsWith('failed')
+      const runs = job.mode === 'open'
+        ? h('span', {}, 'new tab in ', h('code', {}, job.folder))
+        : h('span', {}, 'resume ', h('code', {}, job.session_title || job.session?.slice(0, 8)))
+      const state = job.paused ? h('span', { class: 'tc-state tc-paused-tag' }, 'paused')
+        : job.working ? h('span', { class: 'tc-state', title: job.working }, 'working')
+        : job.queued ? h('span', { class: 'tc-state' }, 'queued') : null
+      rows.push(h('tr', { class: job.paused ? 'tc-paused' : '' },
+        h('td', {}, h('span', { class: 'tc-name' }, job.name), state,
+          h('span', { class: 'tc-sub', title: job.prompt }, job.prompt.length > 120 ? job.prompt.slice(0, 119) + '…' : job.prompt)),
+        h('td', { 'data-l': 'Schedule' }, job.when_text, h('span', { class: 'tc-sub' }, h('code', {}, job.when))),
+        h('td', { 'data-l': 'Runs' }, runs),
+        h('td', { 'data-l': 'Next' }, job.paused ? '—' : when(job.next_run)),
+        h('td', { 'data-l': 'Last run' },
+          job.last_run ? ago(job.last_run) : 'not yet',
+          job.result ? h('span', { class: 'tc-sub' + (failed ? ' tc-result-failed' : ''), title: job.result }, job.result) : null,
+          job.skipped_at && job.skipped_at > (job.last_run || 0) ? h('span', { class: 'tc-sub', title: job.skipped }, 'skipped ' + ago(job.skipped_at)) : null,
+          target ? h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, 'go to its tab') : null),
+        h('td', { class: 'tc-actions' },
+          button(peeking?.name === job.name ? 'Hide peek' : 'Peek', () => togglePeek(job.name),
+            'tc-small' + (peeking?.name === job.name ? ' tc-on' : ''),
+            "Look at its session without switching tabs: its tab's screen, or its last turns once the tab is closed"),
+          button('Run now', () => act('run', job.name), 'tc-small', 'Queue a run now (skipped while the last one still works)'),
+          button(job.paused ? 'Resume' : 'Pause', () => act(job.paused ? 'unpause' : 'pause', job.name), 'tc-small'),
+          button('Edit', () => openForm(job), 'tc-small'))))
+      if (peeking && peeking.name === job.name) rows.push(h('tr', { class: 'tc-peek-row' }, h('td', { colSpan: 6 }, peekPanel())))
+      if (editing && editing.name === job.name) rows.push(h('tr', {}, h('td', { colSpan: 6 }, form())))
+    }
+    return h('table', { class: 'tc-table' },
+      h('thead', {}, h('tr', {}, ['Job', 'Schedule', 'Runs', 'Next', 'Last run', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows))
+  }
+
+  function logSection() {
+    const entries = data?.log ?? []
+    return h('section', { class: 'tc-section' },
+      h('div', { class: 'tc-head' }, h('h2', {}, 'Run log'), h('span', { class: 'tc-muted' }, 'newest first')),
+      entries.length ? h('table', { class: 'tc-log' }, h('tbody', {}, entries.map(entry => h('tr', {},
+        h('td', {}, entry.at.slice(5, 16)),
+        h('td', {}, h('span', { class: 'tc-kind tc-kind-' + entry.kind }, entry.kind)),
+        h('td', {}, entry.job),
+        h('td', { class: 'tc-muted' }, entry.detail)))))
+        : h('p', { class: 'tc-muted' }, 'Nothing has run yet.'))
+  }
+
+  // ---- add / edit ------------------------------------------------------------------------------------
+  function openForm(job) {
+    editing = job
+    draft = { old_name: job.name || null, name: job.name || '', when: job.when || '0 8 * * 1-5',
+      mode: job.mode || 'open', folder: job.folder || '~/work', session: job.session || '', prompt: job.prompt || '',
+      paused: Boolean(job.paused) }
+    formError = ''
+    confirmDelete = false
+    preview = null
+    checkWhen()
+    draw()
+    view.querySelector('[data-field="name"]')?.focus()
+  }
+  function closeForm() {
+    editing = null
+    draft = null
+    draw()
+  }
+  let previewTimer
+  function checkWhen() {
+    window.clearTimeout(previewTimer)
+    previewTimer = window.setTimeout(async () => {
+      const expr = draft?.when
+      if (!expr) return
+      try {
+        preview = await call({ action: 'next', name: expr })
+      } catch (failure) {
+        preview = { ok: false, error: String(failure.message || failure) }
+      }
+      if (draft?.when === expr) draw()
+    }, 250)
+  }
+  function field(name, label, input, hint) {
+    return h('label', { class: name === 'prompt' ? 'tc-wide' : '' }, label, input, hint)
+  }
+  function form() {
+    const set = key => event => { draft[key] = event.target.type === 'checkbox' ? event.target.checked : event.target.value }
+    const hint = !preview ? h('span', { class: 'tc-hint' }, ' ')
+      : preview.ok ? h('span', { class: 'tc-hint' }, `${preview.text} · next: ${preview.next.map(when).join(', ') || 'never'}`)
+      : h('span', { class: 'tc-hint tc-error' }, preview.error)
+    const mode = h('div', { class: 'tc-seg', role: 'group' },
+      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'open'), onclick: () => { draft.mode = 'open'; draw() } }, 'Open a new tab'),
+      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'resume'), onclick: () => { draft.mode = 'resume'; draw() } }, 'Resume a session'))
+    const where = draft.mode === 'open'
+      ? field('folder', 'Folder', h('input', { 'data-field': 'folder', value: draft.folder, oninput: set('folder'), autocomplete: 'off', spellcheck: false }),
+        h('span', { class: 'tc-hint' }, 'The new tab runs claude "<prompt>" here.'))
+      : field('session', 'Session id', h('input', { 'data-field': 'session', value: draft.session, oninput: set('session'),
+          placeholder: 'e.g. e97b9fa8-df86-4180-9eb2-23706fd7528d', autocomplete: 'off', spellcheck: false }),
+        h('span', { class: 'tc-hint' }, 'Typed into its tab once idle; resumed in a new tab if closed. A session can add itself with the cron_jobs tool (session "this").'))
+    return h('form', { class: 'tc-form', onsubmit: event => { event.preventDefault(); save() } },
+      h('h3', {}, editing.name ? `Edit “${editing.name}”` : 'New job'),
+      field('name', 'Name', h('input', { 'data-field': 'name', value: draft.name, oninput: set('name'), required: true, maxLength: 40, autocomplete: 'off' })),
+      field('when', 'Schedule (cron: minute hour day month weekday)',
+        h('input', { 'data-field': 'when', value: draft.when, autocomplete: 'off', spellcheck: false,
+          oninput: event => { draft.when = event.target.value; checkWhen() } }), hint),
+      h('label', {}, 'What it does', mode),
+      where,
+      field('prompt', 'Prompt', h('textarea', { 'data-field': 'prompt', value: draft.prompt, oninput: set('prompt'), required: true,
+        placeholder: 'What the agent should do, e.g. /board-upkeep audit' })),
+      h('label', { class: 'tc-check' }, h('input', { type: 'checkbox', checked: draft.paused, onchange: set('paused') }), 'Paused'),
+      formError ? h('p', { class: 'tc-form-error' }, formError) : null,
+      h('div', { class: 'tc-form-actions' },
+        h('button', { type: 'submit', class: 'tc-btn tc-primary' }, 'Save'),
+        button('Cancel', closeForm),
+        h('span', { class: 'tc-grow' }),
+        editing.name ? button(confirmDelete ? 'Delete it? Yes' : 'Delete', remove, 'tc-danger') : null))
+  }
+  async function save() {
+    try {
+      data = await call({ action: 'save', job: draft })
+      editing = null
+      draft = null
+      formError = ''
+    } catch (failure) {
+      formError = String(failure.message || failure)
+    }
+    markLogo()
+    draw()
+  }
+  async function remove() {
+    if (!confirmDelete) { confirmDelete = true; draw(); return }
+    if (await act('remove', editing.name)) { editing = null; draft = null; draw() }
+  }
+
+  // ---- showing the page ------------------------------------------------------------------------------
+  function enter() {
+    if (showing) return
+    ownEvent = true
+    document.dispatchEvent(new Event('phone-tabs:terminal'))   // Chrome and device views step aside
+    ownEvent = false
+    showing = true
+    document.body.classList.add('control-mode')
+    view.hidden = false
+    markLogo()
+    draw()
+    refresh()
+    for (const part of needs()) loadInfo(part)
+    loadUpdate().then(draw)
+    startBird()
+    window.clearInterval(poll)
+    poll = window.setInterval(() => {
+      if (document.hidden || editing) return
+      refresh()
+      for (const part of needs()) loadInfo(part)
+    }, 10000)
+  }
+  function resumeSession(s) {
+    // The tab bar does the work (POST /tmux-windows action resume) and switches to the terminal, which leaves this view.
+    document.dispatchEvent(new CustomEvent('phone-tabs:resume', { detail: { tool: s.tool, id: s.id } }))
+  }
+
+  function leave() {
+    if (!showing) return
+    showing = false
+    window.clearInterval(poll)
+    window.clearInterval(peekTimer)
+    peeking = null
+    window.clearInterval(birdTimer)
+    document.body.classList.remove('control-mode')
+    view.hidden = true
+    markLogo()
+    window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // ttyd refits the terminal
+  }
+  function toTerminal() {
+    leave()
+    const home = bar.querySelector('button.phone-tab-home')
+    if (home) { passThrough = true; home.click(); passThrough = false }
+  }
+  document.addEventListener('phone-tabs:terminal', () => { if (!ownEvent) leave() })
+  bar.addEventListener('click', event => {
+    if (event.target.closest('.phone-chrome-tab, .phone-device-tab')) { leave(); return }
+    const home = event.target.closest('button.phone-tab-home')
+    if (!home || passThrough) return
+    event.stopImmediatePropagation()   // the logo opens Tower control; "Terminal home pane" gets the old tab
+    event.preventDefault()
+    enter()
+  }, true)
+
+  refresh()
+  window.setInterval(() => { if (!document.hidden && !showing) refresh() }, 60000)   // the logo's red dot
+})()

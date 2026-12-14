@@ -1,0 +1,571 @@
+import os
+from datetime import datetime
+
+import pytest
+
+from agent_tower import cron
+
+SID = "e97b9fa8-df86-4180-9eb2-23706fd7528d"
+
+
+# ------------------------------------------------------------------ parser ----
+
+def test_fields_lists_ranges_steps_and_names():
+    s = cron.parse("*/15 8-10,22 1,15 jan-mar,dec mon-fri")
+    assert s.minutes == {0, 15, 30, 45}
+    assert s.hours == {8, 9, 10, 22}
+    assert s.doms == {1, 15}
+    assert s.months == {1, 2, 3, 12}
+    assert s.dows == {1, 2, 3, 4, 5}
+    assert cron.parse("5/20 * * * *").minutes == {5, 25, 45}
+    assert cron.parse("0 9-17/4 * * *").hours == {9, 13, 17}
+    assert cron.parse("@daily").expr == "0 0 * * *"
+
+
+def test_day_of_week_7_is_sunday():
+    assert cron.parse("0 0 * * 7").dows == {0}
+    assert cron.parse("0 0 * * 5-7").dows == {5, 6, 0}
+    sunday = datetime(2026, 12, 13, 0, 0)   # a Sunday
+    assert cron.parse("0 0 * * 7").matches(sunday) and cron.parse("0 0 * * 0").matches(sunday)
+    assert not cron.parse("0 0 * * 1").matches(sunday)
+
+
+@pytest.mark.parametrize("expr", ["", "* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *",
+                                  "* * * * 8", "5-1 * * * *", "*/0 * * * *", "a * * * *", ", * * * *"])
+def test_bad_expressions_are_refused(expr):
+    with pytest.raises(cron.CronError):
+        cron.parse(expr)
+
+
+def test_day_of_month_and_week_both_restricted_means_either():
+    s = cron.parse("0 12 1 * mon")
+    assert s.matches(datetime(2026, 12, 1, 12, 0))    # the 1st (a Tuesday)
+    assert s.matches(datetime(2026, 12, 7, 12, 0))    # a Monday
+    assert not s.matches(datetime(2026, 12, 8, 12, 0))
+    # A stepped star still counts as unrestricted (as in Vixie cron): only Mondays on odd days.
+    odd_mondays = cron.parse("0 12 */2 * mon")
+    assert odd_mondays.matches(datetime(2026, 12, 7, 12, 0)) and not odd_mondays.matches(datetime(2026, 12, 14, 12))
+
+
+def test_next_run_month_and_day_edges():
+    nxt = cron.parse("0 8 * * 1-5").next_after
+    assert nxt(datetime(2026, 12, 11, 8, 0, 30)) == datetime(2026, 12, 14, 8, 0)    # Friday 08:00 -> Monday
+    assert nxt(datetime(2026, 12, 11, 7, 59, 59)) == datetime(2026, 12, 11, 8, 0)
+    assert cron.parse("30 23 31 * *").next_after(datetime(2026, 11, 15)) == datetime(2026, 12, 31, 23, 30)
+    assert cron.parse("0 0 1 1 *").next_after(datetime(2026, 12, 31, 23, 59)) == datetime(2027, 1, 1, 0, 0)
+    assert cron.parse("0 0 29 2 *").next_after(datetime(2026, 3, 1)) == datetime(2028, 2, 29, 0, 0)
+    assert cron.parse("0 0 30 2 *").next_after(datetime(2026, 3, 1)) is None
+    assert cron.parse("*/5 * * * *").next_after(datetime(2026, 12, 13, 10, 58)) == datetime(2026, 12, 13, 11, 0)
+
+
+# ------------------------------------------------------------------ jobs.toml ----
+
+def test_a_bad_entry_is_reported_and_the_others_still_load(tmp_path):
+    path = tmp_path / "jobs.toml"
+    path.write_text(f'''
+[[job]]
+name = "morning board"
+when = "0 8 * * 1-5"
+folder = "~/work"
+prompt = "/board-upkeep audit"
+
+[[job]]
+name = "broken"
+when = "0 25 * * *"
+prompt = "x"
+
+[[job]]
+name = "errors"
+when = "0 */4 * * *"
+session = "{SID}"
+prompt = "check"
+
+[[job]]
+name = "no session"
+mode = "resume"
+when = "@hourly"
+prompt = "x"
+
+[[job]]
+name = "morning board"
+when = "@daily"
+prompt = "twice"
+''')
+    jobs, problems = cron.load_jobs(path)
+    assert [(j.name, j.mode) for j in jobs] == [("morning board", "open"), ("errors", "resume")]
+    assert len(problems) == 3
+    assert "broken" in problems[0] and "hour" in problems[0]
+    assert "session" in problems[1] and "twice" in problems[2] or "used twice" in problems[2]
+
+
+def test_unreadable_toml_is_a_problem_not_a_crash(tmp_path):
+    path = tmp_path / "jobs.toml"
+    path.write_text("[[job]\nname=")
+    jobs, problems = cron.load_jobs(path)
+    assert jobs == [] and len(problems) == 1
+
+
+def test_add_remove_pause_round_trip(tmp_path):
+    path = tmp_path / "jobs.toml"
+    assert cron.add_job("hi", "0 8 * * *", 'say "hi"\nand stop', folder="~/work", path=path)["ok"]
+    assert cron.add_job("err", "0 */4 * * *", "look", session=SID, path=path)["job"]["mode"] == "resume"
+    assert not cron.add_job("bad", "99 * * * *", "x", path=path)["ok"]
+    assert cron.add_job("hi", "30 8 * * *", "replaced", path=path)["ok"]   # same name: replaced
+    jobs, problems = cron.load_jobs(path)
+    assert problems == [] and [(j.name, j.when, j.prompt) for j in jobs] == [
+        ("err", "0 */4 * * *", "look"), ("hi", "30 8 * * *", "replaced")]
+    assert cron.pause_job("err", path=path)["ok"] and cron.load_jobs(path)[0][0].paused
+    assert cron.pause_job("err", False, path=path)["ok"] and not cron.load_jobs(path)[0][0].paused
+    assert cron.remove_job("hi", path=path)["ok"] and not cron.remove_job("hi", path=path)["ok"]
+    assert [j.name for j in cron.load_jobs(path)[0]] == ["err"]
+
+
+def test_quotes_and_newlines_survive_the_rewrite(tmp_path):
+    path = tmp_path / "jobs.toml"
+    prompt = 'say "hi" \\ then\nstop\ttab é'
+    cron.add_job("q", "@daily", prompt, path=path)
+    assert cron.load_jobs(path)[0][0].prompt == prompt
+
+
+# ------------------------------------------------------------------ running ----
+
+class FakeTmux:
+    """Records calls; `panes` maps pane -> (command, screen)."""
+
+    def __init__(self, session="main"):
+        self.session, self.calls, self.panes = session, [], {}
+        self.windows = ""   # list-windows answer: "#{window_id}\t#{@cron}\t#{window_name}" rows
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == "new-window":
+            n = len([c for c in self.calls if c[0] == "new-window"])
+            pane = f"%9{n}"
+            self.panes[pane] = ("bash", "$ ")
+            return f"@9{n}\t{pane}\n"
+        if args[0] == "display-message":
+            target = args[args.index("-t") + 1] if "-t" in args else None
+            fmt = args[-1]
+            if fmt == "#{session_name}":
+                return self.session + "\n"
+            if target not in self.panes:
+                raise cron.subprocess.CalledProcessError(1, "tmux")
+            if fmt == "#{window_id}":
+                return "@5\n"
+            return f"{target}\t{self.panes[target][0]}\n"
+        if args[0] == "capture-pane":
+            return self.panes[args[args.index("-t") + 1]][1]
+        if args[0] == "list-windows":
+            return self.windows
+        return ""
+
+    def typed(self):
+        return [c[-1] for c in self.calls if c[0] == "send-keys" and "-l" in c]
+
+
+IDLE = "some output\n\x1b[0m❯ \x1b[2mTry something\x1b[0m\n"
+BUSY = "· Thinking… (esc to interrupt)\n❯ \n"
+
+
+def job(**kw):
+    raw = {"name": "hi", "when": "0 8 * * *", "prompt": "say hi and stop", **kw}
+    j, problem = cron.validate(raw, 1)
+    assert problem is None
+    return j
+
+
+def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    tmux = FakeTmux()
+    runner = cron.Runner(cfg.home, cfg.db, tmux)
+    what = runner.run(job(folder=str(tmp_path)), now=1000.0)
+    assert what.startswith("started")
+    new = next(c for c in tmux.calls if c[0] == "new-window")
+    assert "-d" in new and new[new.index("-t") + 1] == "=main:" and new[new.index("-c") + 1] == str(tmp_path)
+    assert new[new.index("-n") + 1] == "⏰ hi"
+    [command] = tmux.typed()
+    assert command.startswith("claude -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
+    prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
+    assert open(prompt_file).read() == "say hi and stop"
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["pane"] == "%91" and st["last_run"] == 1000.0
+    assert "started" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_open_in_a_missing_folder_fails_without_a_tab(cfg, tmp_path):
+    tmux = FakeTmux()
+    what = cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path / "gone")))
+    assert what.startswith("failed") and not [c for c in tmux.calls if c[0] == "new-window"]
+
+
+def test_a_run_is_skipped_while_the_previous_one_works(cfg, tmp_path):
+    tmux = FakeTmux()
+    runner = cron.Runner(cfg.home, cfg.db, tmux)
+    j = job(folder=str(tmp_path))
+    runner.run(j, now=1000.0)
+    tmux.panes["%91"] = ("claude", BUSY)
+    assert runner.run(j, now=1000.0 + 3600).startswith("skipped")
+    assert len([c for c in tmux.calls if c[0] == "new-window"]) == 1
+    tmux.panes["%91"] = ("claude", IDLE)            # finished its turn: the next run goes ahead
+    assert runner.run(j, now=1000.0 + 7200).startswith("started")
+    del tmux.panes["%92"]                           # tab closed: done as well
+    assert runner.run(j, now=1000.0 + 9000).startswith("started")
+    log = (cfg.home / cron.LOG_FILE).read_text()
+    assert log.count("skipped") == 1 and log.count("started") == 3
+    assert cron.read_state(cfg.home)["hi"]["result"].startswith("started")
+
+
+def test_a_tab_just_opened_counts_as_working(cfg, tmp_path):
+    tmux = FakeTmux()
+    runner = cron.Runner(cfg.home, cfg.db, tmux)
+    runner.run(job(folder=str(tmp_path)), now=1000.0)
+    tmux.panes["%91"] = ("claude", "starting…")
+    assert runner.run(job(folder=str(tmp_path)), now=1030.0).startswith("skipped")
+
+
+def record(monkeypatch, **row):
+    monkeypatch.setattr(cron, "find_session", lambda db, sid: row or None)
+
+
+def test_resume_types_into_the_open_tab_once_idle(cfg, monkeypatch):
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    record(monkeypatch, tmux_pane="%7", pid=os.getpid(), project_path="/x", ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    delivered = []
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: delivered.append((pane, text)) or True,
+                         background=False)
+    what = runner.run(job(session=SID, mode="resume", prompt="look\nagain"), now=2000.0)
+    assert what.startswith("typed") and delivered == [("%7", "look again")]
+    assert not [c for c in tmux.calls if c[0] == "new-window"]
+    assert cron.read_state(cfg.home)["hi"]["pending"] is False
+
+
+def test_resume_waiting_for_idle_blocks_the_next_run(cfg, monkeypatch):
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", BUSY)
+    record(monkeypatch, tmux_pane="%7", pid=1, project_path="/x", ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    cron.update_state(cfg.home, "hi", pending=True, pending_pid=os.getpid(), pane="%7", last_run=1.0)
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda *a: pytest.fail("typed twice"), background=False)
+    assert runner.run(job(session=SID, mode="resume"), now=5000.0).startswith("skipped")
+
+
+def test_resume_with_the_tab_closed_opens_claude_resume_in_its_folder(cfg, tmp_path, monkeypatch):
+    tmux = FakeTmux()
+    record(monkeypatch, tmux_pane="%7", pid=123, project_path=str(tmp_path), ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: False)   # the session's claude is gone
+    what = cron.Runner(cfg.home, cfg.db, tmux).run(job(session=SID, mode="resume"), now=3000.0)
+    assert what.startswith("resumed")
+    new = next(c for c in tmux.calls if c[0] == "new-window")
+    assert new[new.index("-c") + 1] == str(tmp_path)
+    assert new[new.index("-n") + 1].startswith("⏰ ")
+    assert tmux.typed()[0].startswith(f"claude --resume {SID} \"$(cat ")
+
+
+def ended_record(monkeypatch, tmp_path, **over):
+    row = dict(session_id=SID, tmux_pane="%7", pid=4242, project_path=str(tmp_path), ended_at=1000.0, pid_owner=SID)
+    row.update(over)
+    record(monkeypatch, **row)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    monkeypatch.setattr(cron, "proc_started_at", lambda pid: 500.0)
+    monkeypatch.setattr(cron, "pid_in_pane", lambda pid, pane, tmux: (pid, pane) == (4242, "%7"))
+
+
+def run_resume(cfg, tmux):
+    delivered = []
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: delivered.append((pane, text)) or True,
+                         background=False)
+    return runner.run(job(session=SID, mode="resume"), now=2000.0), delivered
+
+
+def test_resume_types_into_the_open_tab_after_a_spurious_session_end(cfg, tmp_path, monkeypatch):
+    """SessionEnd (reason "other") arrives while the session keeps running: still its open tab, no second resume."""
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    ended_record(monkeypatch, tmp_path)
+    what, delivered = run_resume(cfg, tmux)
+    assert what.startswith("typed") and delivered
+    assert not [c for c in tmux.calls if c[0] == "new-window"]
+
+
+@pytest.mark.parametrize("over, why", [
+    (dict(pid_owner="other-session"), "/clear or /resume moved the process to another session"),
+    (dict(), "pid reused: the process started after the end"),
+    (dict(pid=9999), "the pid does not run in that pane"),
+])
+def test_resume_of_an_ended_session_that_no_longer_runs_there_opens_a_new_tab(cfg, tmp_path, monkeypatch, over, why):
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    ended_record(monkeypatch, tmp_path, **over)
+    if not over:
+        monkeypatch.setattr(cron, "proc_started_at", lambda pid: 1500.0)
+    what, delivered = run_resume(cfg, tmux)
+    assert what.startswith("resumed"), why
+    assert not delivered and [c for c in tmux.calls if c[0] == "new-window"]
+
+
+def test_find_session_reports_who_holds_the_pid_now(tmp_path):
+    """Session A ended, then session B started in the same claude process: A's record names B as the pid owner."""
+    from agent_tower import db
+    path = tmp_path / "t.db"
+    conn = db.connect(path)
+    cols = "key, session_id, kind, pid, tmux_pane, started_at, last_activity_at, last_hook_at, ended_at"
+    conn.execute(f"INSERT INTO agents ({cols}) VALUES ('a', 'A', 'session', 77, '%7', 1, 10, 10, 11)")
+    assert cron.find_session(path, "A")["pid_owner"] == "A"
+    conn.execute(f"INSERT INTO agents ({cols}) VALUES ('b', 'B', 'session', 77, '%7', 12, 13, 13, NULL)")
+    conn.close()
+    a = cron.find_session(path, "A")
+    assert (a["session_id"], a["pid_owner"], a["ended_at"]) == ("A", "B", 11)
+
+
+def test_pid_in_pane_walks_up_to_the_pane_shell(monkeypatch):
+    me, parent = os.getpid(), os.getppid()
+    assert cron.pid_in_pane(me, "%7", lambda *a: f"{parent}\n")
+    assert cron.pid_in_pane(me, "%7", lambda *a: f"{me}\n")
+    assert not cron.pid_in_pane(parent, "%7", lambda *a: f"{me}\n")
+    assert not cron.pid_in_pane(me, "%7", lambda *a: "")
+
+
+def test_proc_started_at_is_in_the_past():
+    import time
+    started = cron.proc_started_at(os.getpid())
+    assert started is not None and started <= time.time() + 1
+    assert cron.proc_started_at(None) is None
+
+
+def test_resume_of_an_unknown_session_fails(cfg, monkeypatch):
+    record(monkeypatch)
+    monkeypatch.setattr(cron, "transcript_cwd", lambda sid: None)
+    tmux = FakeTmux()
+    assert cron.Runner(cfg.home, cfg.db, tmux).run(job(session=SID, mode="resume")).startswith("failed")
+    assert not [c for c in tmux.calls if c[0] == "new-window"]
+
+
+# ------------------------------------------------------------------ scheduler ----
+
+def ts(*args):
+    return datetime(*args).timestamp()
+
+
+def scheduler(cfg, tmp_path, ran):
+    path = tmp_path / "jobs.toml"
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path), path=path)
+    runner = cron.Runner(cfg.home, cfg.db, FakeTmux())
+    runner.run = lambda j, now=None, why="scheduled": ran.append((j.name, now, why)) or "started"
+    return cron.Scheduler(runner, path)
+
+
+def test_scheduler_fires_once_in_its_minute_and_never_catches_up(cfg, tmp_path):
+    ran = []
+    s = scheduler(cfg, tmp_path, ran)
+    assert s.tick(ts(2026, 12, 14, 7, 59, 50)) == []
+    assert s.tick(ts(2026, 12, 14, 8, 0, 5)) == [("hi", "started")]
+    assert s.tick(ts(2026, 12, 14, 8, 0, 20)) == []      # same minute
+    # The tower was down from 07:00 to 09:00 the next day: 08:00 is not run late.
+    assert s.tick(ts(2026, 12, 15, 9, 0, 5)) == []
+    assert s.tick(ts(2026, 12, 16, 8, 0, 1)) == [("hi", "started")]
+    assert len(ran) == 2
+
+
+def test_a_restarted_scheduler_does_not_rerun_the_same_minute(cfg, tmp_path):
+    ran = []
+    scheduler(cfg, tmp_path, ran).tick(ts(2026, 12, 14, 8, 0, 5))
+    scheduler(cfg, tmp_path, ran).tick(ts(2026, 12, 14, 8, 0, 40))
+    assert len(ran) == 1
+
+
+def test_paused_jobs_do_not_run_and_edits_are_picked_up(cfg, tmp_path):
+    ran = []
+    s = scheduler(cfg, tmp_path, ran)
+    cron.pause_job("hi", path=tmp_path / "jobs.toml")
+    os.utime(tmp_path / "jobs.toml", (1, 1))   # a different mtime even within the same second
+    assert s.tick(ts(2026, 12, 14, 8, 0, 5)) == []
+
+
+def test_run_now_is_queued_for_the_scheduler(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    ran = []
+    s = scheduler(cfg, tmp_path, ran)
+    assert cron.request_run(cfg.home, "hi", now=ts(2026, 12, 14, 10, 0))["warning"]   # no scheduler yet
+    assert not cron.request_run(cfg.home, "nope")["ok"]
+    s.tick(ts(2026, 12, 14, 10, 0, 7))
+    assert ran == [("hi", ts(2026, 12, 14, 10, 0, 7), "by hand")]
+    s.tick(ts(2026, 12, 14, 10, 0, 22))
+    assert len(ran) == 1
+    assert cron.scheduler_alive(cfg.home, ts(2026, 12, 14, 10, 0, 30))
+
+
+def test_listing_and_summary(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    cron.add_job("later", "0 20 * * *", "x", folder=str(tmp_path))
+    now = ts(2026, 12, 14, 12, 0)
+    cron.update_state(cfg.home, "hi", last_run=now - 60, result="failed (scheduled): boom", pane="%1")
+    out = cron.listing(cfg.home, FakeTmux(), now=now)
+    assert [j["name"] for j in out["jobs"]] == ["hi", "later"] and out["failed"] == 1
+    assert out["jobs"][0]["next_run"] == "2026-12-15T08:00" and out["jobs"][0]["window"] is None
+    s = cron.summary(cfg.home, datetime.fromtimestamp(now))
+    assert [name for _, name in s["upcoming"]] == ["later", "hi"] and len(s["failures"]) == 1
+
+
+def test_home_pane_shows_scheduled_only_with_jobs(cfg, tmp_path, monkeypatch):
+    from agent_tower import home
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    now = ts(2026, 12, 14, 12, 0)
+    assert home.scheduled(cfg, now) == []
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    lines = home.scheduled(cfg, now)
+    assert "SCHEDULED" in lines[0] and "hi" in lines[1] and "08:00" in lines[1]
+
+
+# ------------------------------------------------------------------ Tower control ----
+
+@pytest.mark.parametrize("expr,text", [("0 8 * * 1-5", "weekdays at 08:00"), ("*/15 * * * *", "every 15 min"),
+                                       ("0 */4 * * *", "every 4 h at :00"), ("30 9 * * mon,wed", "Mon, Wed at 09:30"),
+                                       ("0 8,18 * * *", "daily at 08:00, 18:00"), ("0 10 * * 6,7", "weekends at 10:00"),
+                                       ("0 0 1 * *", "monthly on day 1 at 00:00"), ("5 * * * *", "hourly at :05"),
+                                       ("0 0 1 1 *", "0 0 1 1 *")])
+def test_schedules_read_as_words(expr, text):
+    assert cron.when_text(cron.parse(expr)) == text
+
+
+def test_preview_shows_next_runs_or_the_problem():
+    out = cron.preview("0 8 * * 1-5", now=datetime(2026, 12, 11, 9, 0))
+    assert out == {"ok": True, "text": "weekdays at 08:00",
+                   "next": ["2026-12-14T08:00", "2026-12-15T08:00", "2026-12-16T08:00"]}
+    assert not cron.preview("0 25 * * *")["ok"]
+
+
+def test_save_adds_edits_and_renames_without_clobbering(tmp_path):
+    path = tmp_path / "jobs.toml"
+    assert cron.save_job({"name": "a", "when": "@daily", "mode": "open", "folder": "~", "prompt": "x",
+                          "session": "ignored for open"}, path)["ok"]
+    assert cron.save_job({"name": "b", "when": "@daily", "prompt": "y"}, path)["ok"]
+    assert not cron.save_job({"old_name": "a", "name": "b", "when": "@daily", "prompt": "x"}, path)["ok"]
+    assert cron.save_job({"old_name": "a", "name": "a2", "when": "0 9 * * *", "prompt": "x2", "paused": True},
+                         path)["ok"]
+    jobs = {j.name: j for j in cron.load_jobs(path)[0]}
+    assert set(jobs) == {"a2", "b"} and jobs["a2"].paused and jobs["a2"].when == "0 9 * * *"
+    assert "session =" not in path.read_text()
+    assert not cron.save_job({"name": "c", "when": "nope", "prompt": "x"}, path)["ok"]
+
+
+def test_log_entries_newest_first(cfg):
+    cron.write_log(cfg.home, "hi", "started (scheduled) in a new tab @1 %1", ts(2026, 12, 14, 8, 0))
+    cron.write_log(cfg.home, "morning board", "skipped (scheduled): previous run still working", ts(2026, 12, 15, 8, 0))
+    out = cron.log_entries(cfg.home)
+    assert [(e["job"], e["kind"]) for e in out] == [("morning board", "skipped"), ("hi", "started")]
+    assert out[1]["detail"] == "(scheduled) in a new tab @1 %1"
+
+
+def test_bird_frames_for_the_browser(tmp_path):
+    from agent_tower import bird
+    drawn = bird.frames_json()                     # the sheets that ship in assets/
+    assert drawn["drawn"] and drawn["dip"] and len(drawn["dip"][0]) == 16 and len(drawn["dip"][0][0]) == 20
+    pixels = {p for frame in drawn["dip"] for row in frame for p in row}
+    assert None in pixels and all(p is None or (p.startswith("#") and len(p) == 7) for p in pixels)
+    fallback = bird.frames_json(tmp_path)          # no sheets: the rotated sprite over one dip
+    assert not fallback["drawn"] and len(fallback["dip"]) == 12 and len(fallback["needs"]) == 2
+    assert fallback["dip"][0] != fallback["dip"][6]
+
+
+def test_the_scheduler_shows_as_running_before_the_first_job(cfg, tmp_path):
+    # A session that adds the first job asks right away whether a scheduler runs: it must already say yes.
+    s = cron.Scheduler(cron.Runner(cfg.home, cfg.db, FakeTmux()), tmp_path / "jobs.toml")
+    s.tick(ts(2026, 12, 14, 8, 0, 5))
+    assert cron.scheduler_alive(cfg.home, ts(2026, 12, 14, 8, 0, 20))
+
+
+def test_an_every_minute_job_runs_every_minute_once_its_tab_is_idle(cfg, tmp_path):
+    # The start-up grace is shorter than a minute: an idle tab from the last run never blocks the next one.
+    tmux = FakeTmux()
+    runner = cron.Runner(cfg.home, cfg.db, tmux)
+    j = job(folder=str(tmp_path), when="* * * * *")
+    runner.run(j, now=1000.0)
+    tmux.panes["%91"] = ("claude", IDLE)
+    assert runner.run(j, now=1060.0).startswith("started")
+
+
+def test_a_typed_prompt_gets_a_short_grace_not_the_start_up_one(cfg, monkeypatch):
+    # Found in the end-to-end check: a run typed into an idle tab blocked "Run now" for 90 s.
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    record(monkeypatch, tmux_pane="%7", pid=os.getpid(), project_path="/x", ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: True, background=False)
+    j = job(session=SID, mode="resume")
+    assert runner.run(j, now=2000.0).startswith("typed")
+    assert runner.run(j, now=2005.0).startswith("skipped")     # its screen may not show the turn yet
+    assert runner.run(j, now=2015.0).startswith("typed")       # idle 15 s later: done, the next run goes ahead
+
+
+def test_tab_name_puts_a_clock_in_front_of_the_job_name():
+    assert cron.tab_name("willhaben-piano-inbox") == "⏰ willhaben-piano-inbox"
+    assert cron.tab_name("") == "⏰ cron"
+
+
+def test_tab_name_never_doubles_the_clock():
+    assert cron.tab_name("⏰ willhaben-piano-inbox") == "⏰ willhaben-piano-inbox"
+    assert cron.tab_name("⏰willhaben") == "⏰ willhaben"
+    assert cron.tab_name("⏰\ufe0f x") == "⏰ x"
+
+
+def test_a_long_tab_name_is_cut_to_48_characters_and_keeps_the_clock():
+    name = cron.tab_name("x" * 60)
+    assert len(name) == 48 and name.startswith("⏰ ") and name.endswith("…")
+    assert len(cron.tab_name("y" * 46)) == 48 and cron.tab_name("y" * 46) == "⏰ " + "y" * 46
+
+
+def test_a_cron_tab_opens_after_the_other_cron_tabs_and_is_tagged(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    tmux = FakeTmux()
+    tmux.windows = "@1\t\tTower\n@2\tboard\t⏰ board\n@7\t\t⏰ old\n@3\t\tmy tab\n"
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
+    new = next(c for c in tmux.calls if c[0] == "new-window")
+    assert "-a" in new and new[new.index("-t") + 1] == "@7"
+    assert ("set-option", "-w", "-t", "@91", "@cron", "hi") in tmux.calls
+
+
+def test_the_first_cron_tab_opens_after_the_tower_tab(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    tmux = FakeTmux()
+    tmux.windows = "@1\t\tTower\n@3\t\tmy tab\n"
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
+    new = next(c for c in tmux.calls if c[0] == "new-window")
+    assert "-a" in new and new[new.index("-t") + 1] == "@1"
+
+
+def test_peek_shows_the_open_tabs_screen(cfg, tmp_path, monkeypatch):
+    path = tmp_path / "jobs.toml"
+    cron.add_job("hi", "@daily", "say hi", folder=str(tmp_path), path=path)
+    cron.update_state(cfg.home, "hi", pane="%5", last_run=1000.0)
+    tmux = FakeTmux()
+    tmux.panes["%5"] = ("claude", "line 1\nline 2\n\n")
+    out = cron.peek(cfg.home, "hi", tmux, path=path)
+    assert out["source"] == "screen" and out["text"] == "line 1\nline 2" and out["pane"] == "%5"
+    capture = next(c for c in tmux.calls if c[0] == "capture-pane")
+    assert "-e" not in capture and capture[capture.index("-S") + 1] == f"-{cron.PEEK_LINES}"
+
+
+def test_peek_falls_back_to_the_transcript_once_the_tab_is_closed(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(cron.Path, "home", lambda: tmp_path)
+    sid = "11111111-2222-3333-4444-555555555555"
+    folder = tmp_path / ".claude/projects/-x"
+    folder.mkdir(parents=True)
+    rows = [{"type": "user", "message": {"content": "check the inbox"}, "timestamp": "2026-12-13T08:00:00Z"},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "2 new messages"}]}},
+            {"type": "user", "isMeta": True, "message": {"content": "meta"}}]
+    (folder / f"{sid}.jsonl").write_text("\n".join(cron.json.dumps(r) for r in rows))
+    path = tmp_path / "jobs.toml"
+    cron.add_job("inbox", "@daily", "check", session=sid, path=path)
+    out = cron.peek(cfg.home, "inbox", FakeTmux(), path=path)
+    assert out["source"] == "transcript" and out["session"] == sid
+    assert [(t["role"], t["text"]) for t in out["turns"]] == [("user", "check the inbox"),
+                                                              ("assistant", "⚙ Bash\n2 new messages")]
+
+
+def test_peek_of_an_unknown_job_fails(cfg, tmp_path):
+    assert not cron.peek(cfg.home, "nope", FakeTmux(), path=tmp_path / "jobs.toml")["ok"]

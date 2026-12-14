@@ -1,0 +1,61 @@
+# Releasing the tower image
+
+Read this before you tag a release or change `docker/Dockerfile` or `.github/workflows/docker.yml`.
+
+## Does this change need a release at all?
+
+| Change | How it reaches running towers | Release? |
+|---|---|---|
+| Seed, guide, skills, plugins (a seed repo) | `tower-seed --update`: hourly and on each `claude`/`codex`/`opencode` start | no |
+| Tower code: `browser/`, `src/`, `docker/Caddyfile`, `tower_seed.py`, `tower_update.py`, `tower-link`, `first-run.md` | tag; seeded towers follow the newest release by themselves within the hour (`tower-seed --update` runs `tower-update --auto`), others need `tower-update vX` (or `TOWER_REF`); restarts only changed services, sessions survive | tag only (the image need not change for running towers) |
+| `pyproject.toml`/`uv.lock`, `entrypoint.sh`, `run-forever.sh`, `svc.sh`, `tool-shim.sh`, `agent-wrapper.sh`, `tmux.conf`, `Dockerfile`, system packages, browsers | a new image; recreating the container ends running sessions (files and logins stay in the volume) | yes, and tell users |
+
+`tower-update` refuses a version whose image-only files differ from the running image, so it is safe to try.
+
+## How to release
+
+1. Merge to `master`. CI releases it: when `smoke` (builds the image and runs it) is green, the `release` job pushes
+   the next patch tag (`v0.7.1` → `v0.7.2`) and `publish` builds the image for it in the same run.
+   - Put `[no release]` in the merge commit message to skip (docs-only changes, say).
+   - A minor or major version is still a hand-pushed tag: `git tag v0.8.0 && git push origin v0.8.0` on a green
+     `master` commit. The next merge then continues from it (`v0.8.1`).
+2. CI publishes `ghcr.io/<owner>/agent-tower:vX.Y.Z` and `:latest` for amd64 and arm64. It takes 20–40 min: arm64 is
+   built under emulation. The tag exists as soon as `release` finishes, so `tower-update vX.Y.Z` (code-only changes)
+   works before the image is out.
+3. Towers follow it by themselves: `tower-update --auto` (hourly, from `tower-seed --update`) switches to the newest
+   `vX.Y.Z` tag when it moved. A manual `tower-update vX` pins the tower to vX, `--rollback` turns following off, and
+   `tower-update latest` (or `--follow latest`) follows releases again. `TOWER_REF` in the env file wins over all of it. A release that needs a new image is refused, as with a manual update.
+4. For image changes, pull it where towers run (`docker pull ghcr.io/<owner>/agent-tower:vX.Y.Z`), then recreate each tower that should
+   move (`docker compose up -d` with the new tag in `compose.yaml`/`TOWER_IMAGE`).
+
+## Rules learned the hard way
+
+- **Never build the image on a shared or busy machine.** CI builds; machines pull. A local `docker build` costs CPU and
+  ~5 GB of disk, and its result can differ from CI (next point).
+- **Plain `docker build` leaves `TARGETARCH` empty** (only buildx sets it). Use `dpkg --print-architecture` inside
+  `RUN` for anything that must differ per architecture. A local build once shipped Chromium instead of Google Chrome
+  this way.
+- **A tag pushed with `GITHUB_TOKEN` starts no workflow run.** That is why `publish` runs in the `master` run after
+  `release` instead of in a run for the tag.
+- **No automatic package cleanup.** A multi-arch release is several GHCR package versions (one index and one manifest
+  per platform). `actions/delete-package-versions` with "keep the N newest" deleted platform manifests of the release
+  it had just pushed and broke every tag (`latest`, `v0.2`–`v0.4`). Delete old versions by hand in the package
+  settings, never the newest release's.
+- **`provenance: false`** keeps a release to the index and its platform manifests (no attestation manifests).
+- **Pulling a private package needs `read:packages`**: `gh auth refresh -h github.com -s read:packages`, then
+  `gh auth token | docker login ghcr.io -u <user> --password-stdin`.
+- **The browser is Google Chrome on amd64, Chromium on arm64** (`tower-browser` points at whichever is installed).
+  Debian's Chromium cannot sign in to a Google account (no API keys); while its browser sign-in is on, it signs Google
+  websites out at every start, so the image sets the `BrowserSignin: 0` policy for Chromium. Google Chrome signs in and
+  syncs passwords and bookmarks normally. A profile carried over from Chromium keeps the name "Your Chromium" until
+  renamed (Customize profile).
+- **Restart a service by its pid file** (`$TOWER_STATE/<service>.pid`), never `pkill -f`: the supervisor's command line
+  contains the same words, and killing it leaves the service down.
+
+## Open improvements
+
+- **Publish amd64 first** (a separate job or a second `build-push-action` step), arm64 afterwards: amd64 machines get
+  the image in ~5 min instead of 20–40.
+- **Native arm64 runners** instead of emulation (fast; may cost money for private repos).
+- **Trim the image** (~5.4 GB unpacked): drop Chromium on amd64 (Chrome replaces it, ~0.3 GB); a slimmer Google Cloud
+  CLI (0.9 GB); the npm layer with Claude Code, Codex and chrome-devtools-mcp is 1.3 GB.

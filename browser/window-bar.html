@@ -1,0 +1,1827 @@
+<dialog class="phone-tab-menu" aria-labelledby="phone-tab-title">
+  <h2 id="phone-tab-title"></h2>
+  <p class="phone-tab-model" hidden></p>
+  <div class="phone-tab-options">
+    <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
+    <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
+    <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
+    <button type="button" data-action="split-down" data-key="b" aria-keyshortcuts="B"><span>Split top / bottom</span><kbd>B</kbd></button>
+    <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U"><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
+    <button type="button" data-action="web-view" data-key="v" aria-keyshortcuts="V" hidden><span>Show terminal</span><kbd>V</kbd></button>
+    <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
+    <button type="button" data-action="notify-test" data-key="t" aria-keyshortcuts="T" hidden><span>Send a test notification</span><kbd>T</kbd></button>
+    <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
+    <div class="phone-tab-chrome" hidden></div>
+    <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
+    <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
+  </div>
+  <form class="phone-tab-rename" hidden>
+    <label for="phone-tab-name">Tab name</label>
+    <input id="phone-tab-name" type="text" maxlength="48" required autocomplete="off">
+    <button type="submit">Save name</button>
+  </form>
+  <form class="phone-tab-new" hidden>
+    <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
+      <button type="button" data-agent="claude" aria-pressed="true">Claude</button>
+      <button type="button" data-agent="codex" aria-pressed="false">Codex</button>
+      <button type="button" data-agent="opencode" aria-pressed="false">OpenCode</button>
+      <button type="button" data-agent="shell" aria-pressed="false">Shell</button>
+      <button type="button" data-agent="sandboxes" aria-pressed="false" aria-expanded="false" hidden>📦 Sandboxes</button>
+      <button type="button" data-agent="browser" aria-pressed="false">Browser</button>
+      <button type="button" data-agent="jupyter" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page">Jupyter</button>
+      <button type="button" data-agent="resume" aria-pressed="false">Resume</button>
+      <button type="button" data-agent="tower" aria-pressed="false">Tower</button>
+    </div>
+    <ul class="phone-tab-resume phone-tab-boxes" role="listbox" aria-label="Sandboxes" hidden></ul>
+    <label for="phone-tab-new-name" class="phone-tab-new-label">Name or prompt</label>
+    <div class="phone-tab-voice-field">
+      <textarea id="phone-tab-new-name" rows="1" maxlength="48" autocomplete="off" placeholder="Optional"></textarea>
+      <button type="button" class="phone-tab-mic" aria-pressed="false" aria-label="Speak into this field"
+        title="Speak" hidden>🎤</button>
+    </div>
+    <p class="phone-tab-new-hint" aria-live="polite" hidden></p>
+    <ul class="phone-tab-resume" role="listbox" aria-label="Past sessions" hidden></ul>
+    <button type="submit">Open tab</button>
+  </form>
+  <div class="phone-tab-confirm" hidden>
+    <p>Closing this tab ends its processes if the window is linked only here, and closes the Chrome tabs its agents opened<span class="phone-tab-confirm-chrome"></span>.</p>
+    <button type="button" class="phone-tab-danger" data-action="confirm">Close tab</button>
+  </div>
+  <div class="phone-tab-confirm phone-tab-confirm-group" hidden>
+    <p>Close all <span class="phone-tab-group-count"></span> tabs of this group? Their processes end if a window is linked only here, and the Chrome tabs their agents opened close too.</p>
+    <ul class="phone-tab-group-list"></ul>
+    <button type="button" class="phone-tab-danger" data-action="confirm-group">Close group</button>
+  </div>
+  <p class="phone-tab-menu-status" role="status"></p>
+  <button class="phone-tab-cancel" type="button" data-action="cancel"><span>Cancel</span><kbd>Esc</kbd></button>
+</dialog>
+<dialog class="phone-tab-menu phone-shortcuts" aria-labelledby="phone-shortcuts-title">
+  <h2 id="phone-shortcuts-title">Keyboard shortcuts</h2>
+  <p>Hold Control + Option (Ctrl + Alt) and press:</p>
+  <dl>
+    <dt>1 … 9</dt><dd>Go to the 1st … 9th tab</dd>
+    <dt>J / K</dt><dd>Previous / next tab</dd>
+    <dt>`</dt><dd>🌐 Chrome tab, and back</dd>
+    <dt>␣ / M</dt><dd>This tab's menu</dd>
+    <dt>N</dt><dd>New tab after this one</dd>
+    <dt>R</dt><dd>Rename this tab</dd>
+    <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
+    <dt>W</dt><dd>Close this tab</dd>
+    <dt>S</dt><dd>Switch tmux session</dd>
+    <dt>/</dt><dd>This list</dd>
+  </dl>
+  <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press 🎤, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
+  <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
+</dialog>
+<script>
+(() => {
+  const bar = document.createElement('nav')
+  bar.className = 'phone-tabs'
+  bar.setAttribute('aria-label', 'tmux windows')
+  const toolbar = document.createElement('div')
+  toolbar.className = 'phone-terminal-toolbar'
+  const keyboard = document.createElement('button')
+  keyboard.type = 'button'
+  keyboard.className = 'phone-terminal-keyboard'
+  keyboard.textContent = '⌨'
+  keyboard.hidden = true
+  // Each page is pinned to a tmux session by its URL (?arg=name, passed on by ttyd -a).
+  const requestedSession = new URLSearchParams(location.search).getAll('arg')[0] || null
+  // This browser tab's own view of the session (attach-session.sh: "<session>__<view>"), so devices keep
+  // their own active tab. Until the terminal has attached it does not exist yet and the base session is used.
+  const viewId = new URLSearchParams(location.search).getAll('arg')[1]
+  let baseSession = requestedSession
+  let session = requestedSession
+  const sessionQuery = () => session ? '?session=' + encodeURIComponent(session) : ''
+  const sessionSelect = document.createElement('select')
+  sessionSelect.className = 'phone-session-select'
+  sessionSelect.setAttribute('aria-label', 'tmux session')
+  sessionSelect.title = 'tmux session'
+  // Count of tabs needing input that are scrolled out of view; tapping it scrolls to the first.
+  const offscreen = document.createElement('button')
+  offscreen.type = 'button'
+  offscreen.className = 'phone-tabs-offscreen'
+  offscreen.hidden = true
+  // The machine's CPU, RAM and disk use, since many agents share it.
+  const load = document.createElement('div')
+  load.className = 'phone-terminal-load'
+  load.setAttribute('role', 'status')
+  toolbar.append(sessionSelect, bar, offscreen, load, keyboard)
+
+  async function loadSystem() {
+    try {
+      const response = await fetch('/system-load', { cache: 'no-store' })
+      if (!response.ok) return
+      const data = await response.json()
+      const meter = (name, value) => {
+        const line = document.createElement('span')
+        line.textContent = `${name} ${value}%`
+        line.className = value >= 90 ? 'high' : value >= 75 ? 'raised' : ''
+        return line
+      }
+      load.replaceChildren(meter('CPU', data.cpu), meter('RAM', data.mem), meter('Disk', data.disk))
+      load.title = `Load ${data.load.join(' ')} on ${data.cpus} CPUs\nRAM ${data.mem_gb[0]} of ${data.mem_gb[1]} GB in use\nDisk ${data.disk_gb[0]} of ${data.disk_gb[1]} GB in use`
+    } catch {}
+  }
+  loadSystem()
+  window.setInterval(() => { if (!document.hidden) loadSystem() }, 3000)
+  let otherSessionsWaiting = 0
+
+  async function loadSessions() {
+    try {
+      const response = await fetch(`/tmux-sessions?session=${encodeURIComponent(requestedSession ?? '')}`,
+        { cache: 'no-store' })
+      if (!response.ok) return
+      const data = await response.json()
+      // Same fallback as attach-session.sh: an unknown session shows the default one.
+      baseSession = data.sessions.includes(requestedSession) ? requestedSession : data.default
+      const view = viewId && `${baseSession}__${viewId}`
+      session = view && (data.views ?? []).includes(view) ? view : baseSession
+      const waiting = new Set(data.needs_input ?? [])
+      const label = name => name !== baseSession && waiting.has(name) ? name + ' ●' : name
+      const names = data.sessions.map(label).join('\n')
+      if (sessionSelect.dataset.names !== names) {
+        sessionSelect.dataset.names = names
+        sessionSelect.replaceChildren(...data.sessions.map(name => new Option(label(name), name)))
+      }
+      sessionSelect.value = baseSession
+      // Only one tmux session: nothing to switch to, so the picker would just take space.
+      sessionSelect.hidden = data.sessions.length < 2
+      otherSessionsWaiting = data.sessions.filter(name => name !== baseSession && waiting.has(name)).length
+      sessionSelect.classList.toggle('phone-session-needs-input', otherSessionsWaiting > 0)
+      sessionSelect.classList.toggle('phone-long-wait',
+        (data.long_wait ?? []).some(name => name !== baseSession))
+      showAttention()
+    } catch {}
+  }
+  sessionSelect.addEventListener('focus', loadSessions)
+  sessionSelect.addEventListener('change', () => {
+    const url = new URL(location.href)
+    url.searchParams.set('arg', sessionSelect.value)
+    location.assign(url)
+  })
+  loadSessions()
+  document.body.classList.add('phone-terminal')
+  document.body.prepend(toolbar)
+  const marker = document.createElement('span')
+  marker.className = 'phone-tab-drop-marker'
+  marker.hidden = true
+  marker.setAttribute('aria-hidden', 'true')
+  toolbar.after(marker)
+  const status = document.createElement('span')
+  status.className = 'phone-tabs-status'
+  status.setAttribute('role', 'status')
+  bar.append(status)
+  const menu = document.querySelector('.phone-tab-menu')
+  const options = menu.querySelector('.phone-tab-options')
+  const rename = menu.querySelector('.phone-tab-rename')
+  const confirm = menu.querySelector('.phone-tab-confirm:not(.phone-tab-confirm-group)')
+  const confirmGroup = menu.querySelector('.phone-tab-confirm-group')
+  let groupToClose = []   // the window ids the close-group confirm listed: only these are closed
+  const nameInput = rename.querySelector('input')
+  const newForm = menu.querySelector('.phone-tab-new')
+  const newName = newForm.querySelector('textarea')
+  const newHint = newForm.querySelector('.phone-tab-new-hint')
+  // Sandbox boxes from ~/.config/agent-tower/boxes.toml: their buttons are data-agent="box:<id>".
+  let boxes = []
+  const boxOf = agent => agent?.startsWith('box:') ? boxes.find(box => box.id === agent.slice(4)) : undefined
+  const takesPrompt = () => ['claude', 'codex', 'opencode'].includes(newAgent) || Boolean(boxOf(newAgent)?.takes_prompt)
+  const agentName = () => boxOf(newAgent) ? `the ${boxOf(newAgent).label} box`
+    : ({ codex: 'Codex', opencode: 'OpenCode' })[newAgent] ?? 'Claude'
+  // A few words are a tab name; anything longer, or more than one line, is a prompt the agent starts on.
+  const isPrompt = text => takesPrompt() && (text.length > 48 || text.includes('\n') || text.split(/\s+/).length > 4)
+
+  function updateNewHint() {
+    const text = newName.value.trim()
+    newName.style.height = 'auto'
+    newName.style.height = `${Math.min(newName.scrollHeight + 2, 160)}px`   // + the 1px borders
+    newHint.hidden = !takesPrompt() || !text
+    newHint.textContent = isPrompt(text) ? `✨ Prompt: ${agentName()} starts on it, AI names the tab`
+      : `Name: the tab is called “${text}”`
+  }
+  const agentButtons = { [Symbol.iterator]: () => newForm.querySelectorAll('[data-agent]')[Symbol.iterator]() }
+  const boxSlot = newForm.querySelector('.phone-tab-boxes')
+
+  async function loadBoxes() {
+    try {
+      const response = await fetch('/boxes', { cache: 'no-store' })
+      if (!response.ok) return
+      boxes = (await response.json()).boxes
+    } catch { return }
+    boxSlot.replaceChildren(...boxes.map(box => {
+      const row = document.createElement('li')
+      row.setAttribute('role', 'option')
+      row.dataset.agent = `box:${box.id}`
+      row.setAttribute('aria-selected', String(newAgent === row.dataset.agent))
+      if (box.problem) row.setAttribute('aria-disabled', 'true')
+      row.title = box.problem ? `Can't start: ${box.problem}` : `Runs in Docker: ${box.image}`
+      const badge = document.createElement('span')
+      badge.className = 'phone-tab-resume-tool is-box'
+      badge.textContent = '📦'
+      const label = document.createElement('span')
+      label.className = 'phone-tab-resume-label'
+      label.textContent = box.label
+      const meta = document.createElement('span')
+      meta.className = 'phone-tab-resume-meta'
+      meta.textContent = box.problem ? `⚠ ${box.problem}` : `${box.image} · ${box.command}`
+      row.append(badge, label, meta)
+      return row
+    }))
+    if (!boxes.length) boxSlot.replaceChildren(resumeNote('No sandboxes in ~/.config/agent-tower/boxes.toml.'))
+    newForm.querySelector('[data-agent="sandboxes"]').hidden = !boxes.length
+    if (newAgent.startsWith('box:') && (!boxOf(newAgent) || boxOf(newAgent).problem)) newAgent = 'claude'
+    chooseAgent(newAgent)
+  }
+  const resumeList = newForm.querySelector('.phone-tab-resume:not(.phone-tab-boxes)')
+  let resumeSessions
+  let resumeMatches = []
+  let resumeIndex = 0
+  let newAgent = 'claude'
+  const feedback = menu.querySelector('.phone-tab-menu-status')
+  const buttons = new Map()
+  let windows = []
+  let menuId
+  // Tab groups (tabs a supervisor started with /delegate): the server orders and colours them; which groups are
+  // folded into their supervisor's tab is this browser's own choice, kept by the supervisor's window id.
+  const GROUPS_KEY = 'agent-tower-collapsed-groups'
+  const collapsedGroups = new Set((() => {
+    try { return JSON.parse(localStorage.getItem(GROUPS_KEY) || '[]') } catch { return [] }
+  })())
+  function saveCollapsedGroups() {
+    try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...collapsedGroups])) } catch {}
+  }
+  // A group's fold is remembered under its key: the cron group's is "cron" (its first tab changes as cron tabs come
+  // and go), a /delegate group's is its supervisor's window id.
+  const foldKey = tab => !tab.group ? null : tab.group_kind === 'cron' ? 'cron' : tab.group
+  // Folded into a collapsed group, unless it is the tab you are on.
+  const foldedAway = tab => Boolean(tab.group) && tab.group !== tab.id && collapsedGroups.has(foldKey(tab)) && !tab.active
+  function toggleFold(tab) {
+    const key = foldKey(tab)
+    if (!key) return
+    if (collapsedGroups.has(key)) collapsedGroups.delete(key)
+    else collapsedGroups.add(key)
+    saveCollapsedGroups()
+    renderGroups()
+    showAttention()
+  }
+  const shownWindows = () => windows.filter(tab => !foldedAway(tab))
+  let switching = false
+  let revision = 0
+  let drag
+  let keyboardWindow
+  let keyboardOverride = false
+  let terminalSwipe
+  let focusTerminalOnClose = false
+  const originalInputModes = new WeakMap()
+  let selectionHidesKeyboard = false   // a long-press selection must not bring up the keyboard
+  const isTower = tab => /^(?:agent )?tower$/i.test(tab?.name.trim() ?? '')
+  // Touch devices log touch, selection and clipboard events to the server (client-log.txt), to see what a
+  // real phone does; ?debug=1 does it on any device and also logs the copied text.
+  const debugText = new URLSearchParams(location.search).has('debug')
+  const debugging = debugText || matchMedia('(hover: none) and (pointer: coarse)').matches
+  const debugLines = []
+  const debugStart = performance.now()
+  function debug(...parts) {
+    if (!debugging) return
+    debugLines.push(`${(performance.now() - debugStart).toFixed(0).padStart(7)} ${parts.map(part =>
+      typeof part === 'string' ? part : JSON.stringify(part)).join(' ')}`)
+  }
+  if (debugging) {
+    debug('start', 'page', window.pageVersion, navigator.userAgent, { w: innerWidth, h: innerHeight, dpr: devicePixelRatio,
+      touch: matchMedia('(hover: none) and (pointer: coarse)').matches })
+    window.setInterval(() => {
+      if (!debugLines.length) return
+      fetch('/client-log', { method: 'POST', body: debugLines.splice(0).join('\n'), keepalive: true }).catch(() => {})
+    }, 1000)
+    for (const type of ['touchstart', 'touchend', 'touchcancel', 'contextmenu', 'pointercancel', 'selectstart', 'blur', 'focus']) {
+      window.addEventListener(type, event => debug(type, event.target?.className?.baseVal ?? event.target?.className ?? '',
+        { cancelable: event.cancelable, defaultPrevented: event.defaultPrevented, touches: event.touches?.length,
+          activation: navigator.userActivation?.isActive }), true)
+    }
+    let moves = 0
+    window.addEventListener('touchmove', () => { if (++moves % 10 === 1) debug('touchmove #' + moves) }, true)
+    window.visualViewport?.addEventListener('resize', () => debug('viewport', { h: Math.round(visualViewport.height) }))
+  }
+
+  function applyKeyboardMode() {
+    const hiddenByDefault = isTower(keyboardWindow)
+    keyboard.hidden = !hiddenByDefault
+    keyboard.setAttribute('aria-label', keyboardOverride ? 'Hide keyboard' : 'Show keyboard')
+    keyboard.title = keyboard.getAttribute('aria-label')
+    const input = document.querySelector('#terminal-container .xterm-helper-textarea')
+    if (!input) return undefined
+    if (!originalInputModes.has(input)) originalInputModes.set(input, input.getAttribute('inputmode'))
+    const wanted = (hiddenByDefault && !keyboardOverride) || selectionHidesKeyboard ? 'none' : originalInputModes.get(input)
+    if (wanted !== input.getAttribute('inputmode')) {
+      if (wanted === null) input.removeAttribute('inputmode')
+      else input.setAttribute('inputmode', wanted)
+      if (wanted === 'none' && document.activeElement === input) input.blur()
+    }
+    return input
+  }
+
+  function setKeyboardWindow(tab) {
+    if (keyboardWindow?.id !== tab?.id) {
+      keyboardOverride = false
+      window.clearTimeout(terminalSwipe?.timer)
+      terminalSwipe = undefined
+    }
+    keyboardWindow = tab
+    applyKeyboardMode()
+  }
+
+  // On a phone, focusing the terminal opens the on-screen keyboard. So after a tab switch it is focused only if
+  // the keyboard was already up when the tab bar was touched; tap the terminal to bring it up otherwise.
+  const touchScreen = window.matchMedia('(hover: none) and (pointer: coarse)')
+  let keyboardWasUp = false
+  bar.addEventListener('pointerdown', () => {
+    keyboardWasUp = document.activeElement?.matches?.('#terminal-container .xterm-helper-textarea') ?? false
+  }, { capture: true })
+
+  // Typing should go to the terminal after a switch, unless this tab hides the keyboard.
+  function focusTerminal() {
+    // A web tab's page has the screen (web-tabs.js): keys must not go to the hidden terminal running its server.
+    if (document.body.classList.contains('web-mode')) return
+    const input = applyKeyboardMode()
+    if (touchScreen.matches && !keyboardWasUp) {
+      if (document.activeElement === input) input.blur()
+      return
+    }
+    if (input && input.getAttribute('inputmode') !== 'none') input.focus({ preventScroll: true })
+  }
+
+  keyboard.addEventListener('click', () => {
+    keyboardOverride = !keyboardOverride
+    const input = applyKeyboardMode()
+    if (keyboardOverride && input) {
+      input.blur()
+      input.focus({ preventScroll: true })
+    }
+  })
+  const terminalContainer = document.getElementById('terminal-container')
+  new MutationObserver(applyKeyboardMode).observe(terminalContainer ?? document.body, { childList: true, subtree: true })
+
+  // xterm ignores touch panning while tmux has mouse reporting enabled, so a one-finger swipe in any tab
+  // is turned into wheel ticks (tmux scrolls the pane under the finger). Holding a finger still first
+  // starts a selection instead: the drag is sent as a mouse drag, and tmux copies it on release.
+  const longPressMs = 450
+  function sendMouse(type, target, clientX, clientY, buttons) {
+    target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, buttons,
+    }))
+  }
+  function startSelection(swipe) {
+    debug('long-press: selection starts', { x: swipe.clientX, y: swipe.clientY })
+    status.textContent = 'Selecting… drag, then let go'
+    swipe.selecting = true
+    swipe.keyboardWasUp = document.activeElement?.matches?.('#terminal-container .xterm-helper-textarea') ?? false
+    navigator.vibrate?.(15)
+    // xterm focuses its input on mousedown. On a phone that opens the keyboard, which shrinks the terminal,
+    // and the resize makes Claude Code jump back to the bottom. Keep the keyboard as it was.
+    if (!swipe.keyboardWasUp) {
+      selectionHidesKeyboard = true
+      applyKeyboardMode()
+    }
+    swipe.rows = screenRows()
+    const target = document.elementFromPoint(swipe.clientX, swipe.clientY) ?? swipe.terminal
+    sendMouse('mousedown', target, swipe.clientX, swipe.clientY, 1)
+  }
+  // The terminal cell under a point, clamped to the screen.
+  function cellAt(clientX, clientY) {
+    const term = window.term
+    const screen = terminalContainer.querySelector('.xterm-screen')?.getBoundingClientRect()
+    if (!term || !screen?.width) return undefined
+    const clamp = (value, max) => Math.min(max, Math.max(0, value))
+    return {
+      col: clamp(Math.floor((clientX - screen.left) / (screen.width / term.cols)), term.cols - 1),
+      row: clamp(Math.floor((clientY - screen.top) / (screen.height / term.rows)), term.rows - 1),
+    }
+  }
+  // The screen's rows as text, taken when the long press starts: once dragging begins, tmux draws its copy-mode
+  // position ([0/12]) over the pane's corner.
+  function screenRows() {
+    const term = window.term
+    const buffer = term?.buffer.active
+    if (!buffer) return undefined
+    return Array.from({ length: term.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString() ?? '')
+  }
+  // The text between two cells. Kept inside the pane the selection started in: tmux draws side-by-side panes
+  // with │ borders, so columns stop at the nearest border on each side. A row that runs to the pane's edge
+  // continues on the next one (a wrapped line), so no line break goes between them.
+  function selectedText(rows, from, to) {
+    if (to.row < from.row || (to.row === from.row && to.col < from.col)) [from, to] = [to, from]
+    const startRow = rows[from.row] ?? ''
+    const left = startRow.lastIndexOf('│', from.col) + 1
+    const border = startRow.indexOf('│', from.col)
+    const right = border < 0 ? startRow.length : border
+    let text = ''
+    for (let row = from.row; row <= to.row; row++) {
+      const line = (rows[row] ?? '').slice(left, right)
+      const start = row === from.row ? from.col - left : 0
+      const end = row === to.row ? to.col - left : line.length
+      if (row > from.row) text += /\S$/.test((rows[row - 1] ?? '').slice(left, right)) ? '' : '\n'
+      text += line.slice(start, end).trimEnd()
+    }
+    return text
+  }
+
+  function endSwipe(swipe, event) {
+    window.clearTimeout(swipe.timer)
+    if (!swipe.selecting) return
+    event?.preventDefault()   // no click: it would move the cursor or bring up the keyboard
+    // Copy now, inside the touch: iPhone Safari refuses clipboard writes outside a user gesture, and tmux's
+    // own copy (OSC 52) only arrives later over the socket.
+    if (status.textContent.startsWith('Selecting')) status.textContent = ''
+    if (event?.type === 'touchcancel') {
+      debug('selection cancelled by the browser (touchcancel)')
+      flashStatus('Selection cancelled by the browser')
+    }
+    if (event?.type === 'touchend') {
+      const from = cellAt(swipe.clientX, swipe.clientY)
+      const to = cellAt(swipe.lastX, swipe.lastY)
+      const text = swipe.rows && from && to && (from.row !== to.row || from.col !== to.col)
+        ? selectedText(swipe.rows, from, to) : ''
+      debug('touch selection', { from, to, length: text.length, ...(debugText ? { text } : {}) })
+      if (!text.trim()) flashStatus('Nothing selected: drag after the buzz')
+      if (text.trim()) {
+        gestureCopyAt = Date.now()
+        writeClipboard(text)
+      }
+    }
+    sendMouse('mouseup', document, swipe.lastX, swipe.lastY, 0)
+    const input = terminalContainer.querySelector('.xterm-helper-textarea')
+    if (!swipe.keyboardWasUp && document.activeElement === input) input.blur()
+    if (selectionHidesKeyboard) {
+      selectionHidesKeyboard = false
+      applyKeyboardMode()
+    }
+  }
+
+  terminalContainer.addEventListener('touchstart', event => {
+    const terminal = event.target.closest('.xterm')
+    if (terminalSwipe) endSwipe(terminalSwipe)
+    terminalSwipe = undefined
+    if (event.touches.length !== 1 || !terminal) return
+    const { clientX, clientY } = event.touches[0]
+    const swipe = { terminal, clientX, clientY, lastX: clientX, lastY: clientY, scrolling: false, selecting: false }
+    swipe.timer = window.setTimeout(() => { if (terminalSwipe === swipe && !swipe.scrolling) startSelection(swipe) }, longPressMs)
+    terminalSwipe = swipe
+  }, { passive: true })
+
+  terminalContainer.addEventListener('touchmove', event => {
+    const swipe = terminalSwipe
+    if (!swipe || event.touches.length !== 1) return
+    const { clientX, clientY } = event.touches[0]
+    if (swipe.selecting) {
+      event.preventDefault()
+      swipe.lastX = clientX
+      swipe.lastY = clientY
+      sendMouse('mousemove', document.elementFromPoint(clientX, clientY) ?? swipe.terminal, clientX, clientY, 1)
+      return
+    }
+    if (!swipe.scrolling) {
+      const dx = Math.abs(clientX - swipe.clientX)
+      const dy = Math.abs(clientY - swipe.clientY)
+      if (dx > 8 && dx >= dy) {
+        debug('sideways move before the long press: no selection', { dx: Math.round(dx), dy: Math.round(dy) })
+        window.clearTimeout(swipe.timer)
+        terminalSwipe = undefined
+        return
+      }
+      if (dy <= 8) return
+      debug('vertical move before the long press: scrolling', { dy: Math.round(dy) })
+      window.clearTimeout(swipe.timer)
+      swipe.scrolling = true
+    }
+    event.preventDefault()
+    // Keep the wheel position where the swipe began so it stays in that pane.
+    const pixelsPerTick = 28
+    const ticks = Math.trunc((swipe.lastY - clientY) / pixelsPerTick)
+    swipe.lastY -= ticks * pixelsPerTick
+    for (let tick = 0; tick < Math.abs(ticks); tick++) {
+      swipe.terminal.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true,
+        clientX: swipe.clientX, clientY: swipe.clientY,
+        deltaY: Math.sign(ticks), deltaMode: WheelEvent.DOM_DELTA_LINE,
+      }))
+    }
+  }, { passive: false, capture: true })
+  for (const type of ['touchend', 'touchcancel']) {
+    terminalContainer.addEventListener(type, event => {
+      if (terminalSwipe) endSwipe(terminalSwipe, event)
+      terminalSwipe = undefined
+    }, { passive: false })
+  }
+  // A long press would otherwise open the browser's own menu or text callout.
+  terminalContainer.addEventListener('contextmenu', event => {
+    if (touchScreen.matches) event.preventDefault()
+  })
+
+  function setMenuMode(mode) {
+    options.hidden = mode !== 'options'
+    rename.hidden = mode !== 'rename'
+    confirm.hidden = mode !== 'close'
+    confirmGroup.hidden = mode !== 'close-group'
+    newForm.hidden = mode !== 'new'
+    feedback.textContent = ''
+  }
+
+  // The tabs of `tab`'s group (the cron group or a /delegate group), in the order shown; [] when it is in none.
+  const groupOf = tab => tab?.group ? windows.filter(other => other.group === tab.group) : []
+
+  function openMenu(id) {
+    if (menu.open || switching || drag) return
+    const index = windows.findIndex(window => window.id === id)
+    if (index < 0) return
+    menuId = id
+    menu.querySelector('h2').textContent = windows[index].name
+    // Phones have no hover, so the tab's model (its hover text on desktop) shows here too.
+    const model = menu.querySelector('.phone-tab-model')
+    model.textContent = windows[index].models?.join(' · ') ?? ''
+    model.hidden = !model.textContent
+    menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
+    menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
+    // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
+    const webButton = menu.querySelector('[data-action="web-view"]')
+    webButton.hidden = !windows[index].web
+    webButton.querySelector('span').textContent = window.webTabs?.showsTerminal(id) ? 'Show page' : 'Show terminal'
+    const grouped = groupOf(windows[index])
+    const foldButton = menu.querySelector('[data-action="fold-group"]')
+    foldButton.hidden = grouped.length < 2
+    foldButton.querySelector('span').textContent = collapsedGroups.has(foldKey(windows[index])) ? 'Show group' : 'Fold group'
+    const closeGroup = menu.querySelector('[data-action="close-group"]')
+    closeGroup.hidden = grouped.length < 1
+    closeGroup.disabled = grouped.length >= windows.length
+    closeGroup.querySelector('span').textContent = windows[index].group_kind === 'cron' ? 'Close all cron tabs…' : 'Close group…'
+    refreshPushState()
+    nameInput.value = windows[index].name
+    // The Chrome tabs this tab's agents opened (chrome-window.js fills the section and the close warning).
+    const chromeSection = menu.querySelector('.phone-tab-chrome')
+    const chromeCount = menu.querySelector('.phone-tab-confirm-chrome')
+    chromeSection.hidden = true
+    chromeSection.replaceChildren()
+    chromeCount.textContent = ''
+    window.chromeTabs?.forTab(id, chromeSection, count => {
+      if (menuId === id) chromeCount.textContent = count ? ` (${count} now)` : ''
+    }, () => menu.close())
+    setMenuMode('options')
+    menu.showModal()
+  }
+
+  function chooseAgent(agent) {
+    if (agent === 'sandboxes') {
+      // The Sandboxes button opens the list of boxes, with the first working one picked.
+      if (newAgent.startsWith('box:')) return
+      const box = boxes.find(box => !box.problem)
+      if (!box) {
+        boxSlot.hidden = false   // nothing can start: still show them, greyed out with the reason
+        return
+      }
+      agent = `box:${box.id}`
+    }
+    newAgent = agent
+    const sandbox = agent.startsWith('box:')
+    for (const button of agentButtons) {
+      if (button.tagName === 'LI') button.setAttribute('aria-selected', String(button.dataset.agent === agent))
+      else button.setAttribute('aria-pressed', String(button.dataset.agent === agent || (button.dataset.agent === 'sandboxes' && sandbox)))
+    }
+    boxSlot.hidden = !sandbox
+    newForm.querySelector('[data-agent="sandboxes"]').setAttribute('aria-expanded', String(!boxSlot.hidden))
+    const browser = agent === 'browser'
+    const resuming = agent === 'resume'
+    newForm.querySelector('.phone-tab-new-label').textContent =
+      browser ? 'Address' : resuming ? 'Search Claude and Codex sessions'
+        : takesPrompt() ? 'Name or prompt' : 'Session name'
+    newName.placeholder = browser ? 'URL or search (optional)' : resuming ? 'Title, prompt, folder, branch…'
+      : takesPrompt() ? 'Optional: a name, or what the agent should do' : 'Optional'
+    newName.maxLength = browser ? 2048 : resuming ? 200 : takesPrompt() ? 8000 : 48
+    newName.setAttribute('role', resuming ? 'combobox' : 'textbox')
+    resumeList.hidden = !resuming
+    // The Tower tab has a fixed name: nothing to type, just open it (or go to the one already there).
+    const tower = agent === 'tower'
+    newForm.querySelector('.phone-tab-new-label').hidden = tower
+    newName.closest('.phone-tab-voice-field').hidden = tower
+    newForm.querySelector('[type="submit"]').textContent = tower ? 'Open Tower' : 'Open tab'
+    newForm.querySelector('[type="submit"]').hidden = resuming
+    if (resuming) loadResumeSessions()
+    updateNewHint()
+  }
+
+  async function loadResumeSessions() {
+    if (!resumeSessions) resumeList.replaceChildren(resumeNote('Loading sessions…'))
+    try {
+      const response = await fetch(`/resume-sessions?session=${encodeURIComponent(baseSession ?? '')}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Sessions unavailable')
+      resumeSessions = data.sessions
+    } catch (error) {
+      if (!resumeSessions) {
+        resumeList.replaceChildren(resumeNote(error instanceof Error ? error.message : 'Sessions unavailable'))
+        return
+      }
+    }
+    resumeIndex = 0
+    renderResume()
+  }
+
+  function resumeNote(text) {
+    const item = document.createElement('li')
+    item.className = 'phone-tab-resume-note'
+    item.textContent = text
+    return item
+  }
+
+  function ago(seconds) {
+    const age = Math.max(0, Date.now() / 1000 - seconds)
+    if (age < 3600) return `${Math.max(1, Math.round(age / 60))}m ago`
+    if (age < 86400) return `${Math.round(age / 3600)}h ago`
+    return `${Math.round(age / 86400)}d ago`
+  }
+
+  function renderResume() {
+    if (newAgent !== 'resume' || !resumeSessions) return
+    const words = newName.value.toLowerCase().split(/\s+/).filter(Boolean)
+    resumeMatches = resumeSessions.filter(item => words.every(word => item.search.includes(word))).slice(0, 60)
+    resumeIndex = Math.min(resumeIndex, Math.max(0, resumeMatches.length - 1))
+    if (!resumeMatches.length) {
+      resumeList.replaceChildren(resumeNote(words.length ? 'No session matches.' : 'No past sessions found.'))
+      newName.removeAttribute('aria-activedescendant')
+      return
+    }
+    resumeList.replaceChildren(...resumeMatches.map((item, index) => {
+      const row = document.createElement('li')
+      row.id = `resume-${index}`
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(index === resumeIndex))
+      row.dataset.index = index
+      row.title = item.first_prompt || item.label
+      const badge = document.createElement('span')
+      badge.className = `phone-tab-resume-tool is-${item.tool}`
+      badge.textContent = item.tool === 'claude' ? 'Claude' : 'Codex'
+      const label = document.createElement('span')
+      label.className = 'phone-tab-resume-label'
+      label.textContent = item.label
+      const meta = document.createElement('span')
+      meta.className = 'phone-tab-resume-meta'
+      const folder = item.cwd.replace(/^\/home\/[^/]+/, '~')
+      meta.textContent = [item.open ? '● open' : '', folder, item.branch, ago(item.updated)].filter(Boolean).join(' · ')
+      row.append(badge, label, meta)
+      return row
+    }))
+    newName.setAttribute('aria-activedescendant', `resume-${resumeIndex}`)
+  }
+
+  function moveResume(step) {
+    if (!resumeMatches.length) return
+    resumeIndex = (resumeIndex + step + resumeMatches.length) % resumeMatches.length
+    renderResume()
+    resumeList.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  function openResume(index) {
+    const item = resumeMatches[index]
+    if (item) perform(menuId, 'resume', { tool: item.tool, id: item.id })
+  }
+
+  boxSlot.addEventListener('click', event => {
+    const row = event.target.closest('[role="option"]')
+    if (!row || row.getAttribute('aria-disabled') === 'true') return
+    event.stopPropagation()
+    chooseAgent(row.dataset.agent)
+    newName.focus()
+  })
+
+  resumeList.addEventListener('click', event => {
+    const row = event.target.closest('[role="option"]')
+    if (row) openResume(Number(row.dataset.index))
+  })
+  newName.addEventListener('keydown', event => {
+    // Enter opens the tab, as in a one-line field; Shift+Enter adds a line to a prompt.
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault()
+      newForm.requestSubmit()
+      return
+    }
+    if (newAgent !== 'resume') return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveResume(event.key === 'ArrowDown' ? 1 : -1)
+    }
+  })
+
+  // Single-key shortcuts while the option list is showing (not while typing a name).
+  menu.addEventListener('keydown', event => {
+    if (options.hidden || event.ctrlKey || event.metaKey || event.altKey || event.target.matches('input, textarea')) return
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
+    const button = options.querySelector(`[data-key="${CSS.escape(key)}"]`)
+    if (!button) return
+    event.preventDefault()
+    // T is hidden until the push check (refreshPushState) says this device is subscribed: a T pressed while
+    // that check still runs, often half a second on the first open, waits for it instead of being lost.
+    if (button.hidden && button.dataset.action === 'notify-test') {
+      if (testWaiting) return   // one test per wait, however often T is pressed
+      testWaiting = true
+      const id = menuId
+      pushState.then(() => {
+        testWaiting = false
+        if (menu.open && menuId === id && !options.hidden && !button.hidden && !button.disabled) button.click()
+      })
+      return
+    }
+    if (!button.disabled && !button.hidden) button.click()
+  })
+
+  menu.addEventListener('click', event => {
+    const agent = event.target.closest('button')?.dataset.agent
+    if (agent) {
+      chooseAgent(agent)
+      newName.focus()
+      return
+    }
+    const action = event.target.closest('button')?.dataset.action
+    if (!action) return
+    if (action === 'cancel') {
+      menu.close()
+    } else if (action === 'rename') {
+      setMenuMode('rename')
+      nameInput.focus()
+      nameInput.select()
+    } else if (action === 'new-form') {
+      newName.value = ''
+      newName.setCustomValidity('')
+      updateNewHint()
+      resumeSessions = undefined
+      chooseAgent(newAgent)
+      loadBoxes()
+      setMenuMode('new')
+      newName.focus()
+    } else if (action === 'close') {
+      setMenuMode('close')
+      menu.querySelector('[data-action="confirm"]').focus()
+    } else if (action === 'confirm') {
+      perform(menuId, 'close', { confirmed: true })
+    } else if (action === 'web-view') {
+      const id = menuId
+      menu.close()
+      window.webTabs?.toggle(id)
+    } else if (action === 'fold-group') {
+      const tab = windows.find(window => window.id === menuId)
+      menu.close()
+      if (tab) toggleFold(tab)
+    } else if (action === 'close-group') {
+      const group = groupOf(windows.find(window => window.id === menuId))
+      groupToClose = group.map(window => window.id)
+      confirmGroup.querySelector('.phone-tab-group-count').textContent = String(group.length)
+      confirmGroup.querySelector('.phone-tab-group-list').replaceChildren(...group.map(window => {
+        const item = document.createElement('li')
+        item.textContent = window.index + ' ' + window.name
+        return item
+      }))
+      setMenuMode('close-group')
+      menu.querySelector('[data-action="confirm-group"]').focus()
+    } else if (action === 'confirm-group') {
+      perform(menuId, 'close_group', { confirmed: true, windows: groupToClose })
+    } else if (action === 'notify') {
+      togglePush()
+    } else if (action === 'notify-test') {
+      pushRequest('/push/test', {}).then(data => flash(data.sent ? 'Test notification sent' : (data.reason || data.error || 'Not sent')))
+    } else {
+      perform(menuId, action)
+    }
+  })
+  rename.addEventListener('submit', event => {
+    event.preventDefault()
+    nameInput.setCustomValidity('')
+    if (!nameInput.value.trim() || nameInput.value.includes(';')) {
+      nameInput.setCustomValidity('Enter a tab name without semicolons.')
+      nameInput.reportValidity()
+      return
+    }
+    perform(menuId, 'rename', { name: nameInput.value.trim() })
+  })
+  nameInput.addEventListener('input', () => nameInput.setCustomValidity(''))
+  newForm.addEventListener('submit', event => {
+    event.preventDefault()
+    const name = newName.value.trim()
+    if (newAgent === 'resume') {
+      openResume(resumeIndex)
+      return
+    }
+    if (newAgent === 'browser') {
+      menu.close()
+      window.browserTabs?.open(name)
+      return
+    }
+    if (newAgent === 'tower') {
+      perform(menuId, 'new', { agent: 'tower' })
+      return
+    }
+    const box = boxOf(newAgent)
+    const agent = box ? { agent: 'box', box: box.id } : { agent: newAgent }
+    if (isPrompt(name)) {
+      perform(menuId, 'new', { ...agent, prompt: name })
+      return
+    }
+    newName.setCustomValidity(name.includes(';') ? 'Enter a name without semicolons.' : '')
+    if (!newName.reportValidity()) return
+    perform(menuId, 'new', { ...agent, ...(name ? { name } : {}) })
+  })
+  newName.addEventListener('input', () => {
+    newName.setCustomValidity('')
+    updateNewHint()
+    resumeIndex = 0
+    renderResume()
+  })
+  menu.addEventListener('close', () => {
+    nameInput.setCustomValidity('')
+    newName.setCustomValidity('')
+    const button = buttons.get(menuId)
+    if (focusTerminalOnClose) focusTerminal()
+    else if (button?.isConnected) button.focus({ preventScroll: true })
+    else bar.querySelector('[aria-current]')?.focus({ preventScroll: true })
+    menuId = undefined
+    focusTerminalOnClose = false
+  })
+
+  function bindTab(button, id) {
+    let press
+    let timer
+    let held = false
+    function cancelHold() {
+      window.clearTimeout(timer)
+      press = undefined
+    }
+    button.addEventListener('pointerdown', event => {
+      held = false
+      cancelHold()
+      if (!event.isPrimary || event.button !== 0) return
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      timer = window.setTimeout(() => {
+        held = true
+        openMenu(id)
+        press = undefined
+      }, 500)
+    })
+    button.addEventListener('pointermove', event => {
+      if (press?.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10)
+        cancelHold()
+    })
+    for (const type of ['pointerup', 'pointerleave', 'pointercancel', 'lostpointercapture']) {
+      button.addEventListener(type, cancelHold)
+    }
+    button.addEventListener('contextmenu', event => {
+      event.preventDefault()
+      cancelHold()
+      held = true
+      openMenu(id)
+    })
+    button.addEventListener('keydown', event => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault()
+        openMenu(id)
+      }
+    })
+    button.addEventListener('click', event => {
+      if (held || menu.open) {
+        event.preventDefault()
+        held = false
+        return
+      }
+      perform(id, 'select')
+    })
+  }
+
+  function dropPosition() {
+    const bounds = bar.getBoundingClientRect()
+    if (drag.y < bounds.top - 18 || drag.y > bounds.bottom + 18) return undefined
+    const remaining = shownWindows().filter(window => window.id !== drag.id)
+    const next = remaining.find(window => {
+      const rect = buttons.get(window.id).getBoundingClientRect()
+      return drag.x < rect.left + rect.width / 2
+    })
+    const last = remaining[remaining.length - 1]
+    const left = next ? buttons.get(next.id).getBoundingClientRect().left - 3
+      : last ? buttons.get(last.id).getBoundingClientRect().right + 3 : bounds.left
+    return { before: next?.id ?? null, left: Math.max(bounds.left + 2, Math.min(bounds.right - 3, left)) }
+  }
+
+  function drawDropPosition() {
+    if (!drag) return
+    const bounds = bar.getBoundingClientRect()
+    const position = dropPosition()
+    marker.hidden = !position
+    if (position) {
+      const edge = 30
+      if (drag.x < bounds.left + edge) bar.scrollLeft -= 8
+      else if (drag.x > bounds.right - edge) bar.scrollLeft += 8
+      marker.style.left = position.left + 'px'
+      marker.style.top = (bounds.top + 5) + 'px'
+      marker.style.height = (bounds.height - 10) + 'px'
+    }
+    drag.frame = window.requestAnimationFrame(drawDropPosition)
+  }
+
+  function bindGrip(grip, button, id) {
+    for (const type of ['click', 'contextmenu']) {
+      grip.addEventListener(type, event => {
+        event.preventDefault()
+        event.stopPropagation()
+      })
+    }
+    grip.addEventListener('pointerdown', event => {
+      event.stopPropagation()
+      if (!event.isPrimary || event.button !== 0 || switching || menu.open || drag) return
+      event.preventDefault()
+      grip.setPointerCapture(event.pointerId)
+      drag = { id, pointer: event.pointerId, startX: event.clientX, x: event.clientX, y: event.clientY, frame: 0 }
+    })
+    grip.addEventListener('pointermove', event => {
+      if (drag?.pointer !== event.pointerId) return
+      drag.x = event.clientX
+      drag.y = event.clientY
+      if (!drag.frame && Math.abs(drag.x - drag.startX) >= 6) {
+        button.classList.add('phone-tab-moving')
+        drawDropPosition()
+      }
+    })
+    function endDrag(event, commit) {
+      if (drag?.pointer !== event.pointerId) return
+      const id = drag.id
+      const index = windows.findIndex(window => window.id === id)
+      const next = windows[index + 1]?.id ?? null
+      if (commit) {
+        drag.x = event.clientX
+        drag.y = event.clientY
+      }
+      const position = commit && drag.frame ? dropPosition() : undefined
+      window.cancelAnimationFrame(drag.frame)
+      drag = undefined
+      marker.hidden = true
+      button.classList.remove('phone-tab-moving')
+      if (position && position.before !== next) perform(id, 'reorder', { before: position.before })
+    }
+    grip.addEventListener('pointerup', event => endDrag(event, true))
+    grip.addEventListener('pointercancel', event => endDrag(event, false))
+    grip.addEventListener('lostpointercapture', event => endDrag(event, false))
+  }
+
+  function render(nextWindows) {
+    const previousActive = windows.find(window => window.active)
+    const active = nextWindows.find(window => window.active)
+    windows = nextWindows
+    setKeyboardWindow(active)
+    const activeIds = new Set(windows.map(window => window.id))
+    for (const [id, button] of buttons) {
+      if (!activeIds.has(id)) {
+        button.remove()
+        buttons.delete(id)
+      }
+    }
+    windows.forEach((window, index) => {
+      let button = buttons.get(window.id)
+      if (!button) {
+        button = document.createElement('button')
+        button.type = 'button'
+        const label = document.createElement('span')
+        const grip = document.createElement('span')
+        grip.className = 'phone-tab-grip'
+        grip.textContent = '⠿'
+        grip.title = 'Drag to reorder'
+        grip.setAttribute('aria-hidden', 'true')
+        const dot = document.createElement('span')
+        dot.className = 'phone-tab-dot'
+        dot.setAttribute('aria-hidden', 'true')
+        button.append(label, dot, grip)
+        button.dataset.window = window.id   // the Chrome tab list jumps to an agent's tab by it
+        bindTab(button, window.id)
+        bindGrip(grip, button, window.id)
+        buttons.set(window.id, button)
+      }
+      // The tower tab (the home pane) is pinned first and shows only the logo; a release note becomes a dot.
+      const home = Boolean(window.home)
+      button.classList.toggle('phone-tab-home', home)
+      button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
+      button.setAttribute('aria-label', home ? 'Tower home' : '')
+      if (!home) button.removeAttribute('aria-label')
+      const label = home ? '' : window.index + ' ' + window.name
+      const title = button.firstElementChild
+      if (home && !title.querySelector('.phone-tab-logo')) {
+        const logo = document.createElement('img')
+        logo.className = 'phone-tab-logo'
+        logo.src = '/icon.svg'
+        logo.alt = ''
+        title.replaceChildren(logo)
+      } else if (!home && title.firstChild?.nodeValue !== label) {
+        title.replaceChildren(label, title.querySelector('.phone-tab-count') ?? '', title.querySelector('small') ?? '',
+          title.querySelector('.phone-tab-doing') ?? '')
+      }
+      // What runs now, from hooks: tool calls and background shells (⚙), subagents (🤖).
+      const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
+        .filter(Boolean).join(' ')
+      let badge = title.querySelector('.phone-tab-count')
+      if (count && !badge) {
+        badge = document.createElement('span')
+        badge.className = 'phone-tab-count'
+        title.firstChild.after(badge)
+      }
+      if (badge && badge.textContent !== count) badge.textContent = count
+      if (badge && !count) badge.remove()
+      const runningLines = window.running ?? []
+      if (badge) badge.title = runningLines.join('\n')
+      // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
+      let doing = title.querySelector('.phone-tab-doing')
+      if (!home && !doing) {
+        doing = document.createElement('span')
+        doing.className = 'phone-tab-doing'
+        title.append(doing)
+      }
+      if (doing && home) doing.remove()
+      else if (doing && doing.textContent !== (window.doing || '\u00a0')) doing.textContent = window.doing || '\u00a0' 
+      // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
+      const model = (window.models ?? []).map(name => name.replace(/^Claude /, '')).join(' · ')
+      let small = title.querySelector('small')
+      // Under the name: what the session wants or is doing (hooks), else the model.
+      const sub = home ? '' : window.line || model
+      if (sub && !small) {
+        small = document.createElement('small')
+        title.insertBefore(small, title.querySelector('.phone-tab-doing'))
+      }
+      if (small && small.textContent !== sub) small.textContent = sub
+      if (small && !sub) small.remove()
+      if (window.active) button.setAttribute('aria-current', 'page')
+      else button.removeAttribute('aria-current')
+      button.classList.toggle('phone-tab-needs-input', Boolean(window.needs_input))
+      button.classList.toggle('phone-long-wait', Boolean(window.long_wait))
+      button.classList.toggle('phone-tab-unread', Boolean(window.unread) && !window.active)
+      // The dot: one of five states (needs input is the class above); background work counts as working.
+      for (const state of ['working', 'idle', 'stale', 'dead']) {
+        button.classList.toggle('phone-tab-' + state, window.state === state && !window.needs_input)
+      }
+      const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
+        window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
+      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
+        : window.needs_input ? 'Needs your input'
+        : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
+            stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
+        window.unread && !window.active ? 'Finished a turn since you last looked' : ''].filter(Boolean).join('\n')
+      const sibling = bar.children[index]
+      if (sibling !== button) bar.insertBefore(button, sibling || status)
+    })
+    renderGroups()
+    document.dispatchEvent(new CustomEvent('phone-tabs:windows', { detail: windows }))
+    if (active && active.id !== previousActive?.id) {
+      buttons.get(active.id).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    showAttention()
+  }
+
+  // Group colour, the bar joining a group's tabs, and the supervisor tab's (or the first cron tab's) chip that folds the group into it
+  // ("+2", which also carries the folded tabs' dot: yellow/red when one needs you, blue while one works).
+  function renderGroups() {
+    // Forget a fold only once its supervisor's tab is closed (the cron group's: never). A poll that misses a group for
+    // a moment (the hooks' delegation data lagging) must not unfold it.
+    const live = new Set(['cron', ...windows.map(tab => tab.id)])
+    if ([...collapsedGroups].some(id => !live.has(id))) {
+      for (const id of [...collapsedGroups]) if (!live.has(id)) collapsedGroups.delete(id)
+      saveCollapsedGroups()
+    }
+    const names = new Map(windows.map(tab => [tab.id, tab.index + ' ' + tab.name]))
+    const lastShown = new Map()
+    for (const tab of windows) if (tab.group && !foldedAway(tab)) lastShown.set(tab.group, tab.id)
+    for (const tab of windows) {
+      const button = buttons.get(tab.id)
+      if (!button) continue
+      const root = Boolean(tab.group) && tab.group === tab.id
+      for (let color = 0; color < 6; color++) button.classList.toggle('phone-tab-group-' + color, tab.group_color === color)
+      const cron = tab.group_kind === 'cron'
+      button.classList.toggle('phone-tab-cron', cron)
+      button.classList.toggle('phone-tab-grouped', Boolean(tab.group))
+      button.classList.toggle('phone-tab-group-root', root)
+      button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
+      button.hidden = foldedAway(tab)
+      if (tab.group_parent && names.has(tab.group_parent) && !button.title.includes('Delegated by'))
+        button.title = [button.title, 'Delegated by ' + names.get(tab.group_parent)].filter(Boolean).join('\n')
+      let chip = button.querySelector('.phone-tab-group-chip')
+      if (!root || !tab.group_size) {
+        chip?.remove()
+        continue
+      }
+      if (!chip) {
+        chip = document.createElement('span')
+        chip.className = 'phone-tab-group-chip'
+        chip.setAttribute('role', 'button')
+        // Its own control inside the tab: no select, no long-press menu, no drag.
+        chip.addEventListener('pointerdown', event => event.stopPropagation())
+        chip.addEventListener('click', event => {
+          event.preventDefault()
+          event.stopPropagation()
+          const tab = windows.find(other => other.id === chip.dataset.group)
+          if (tab) toggleFold(tab)
+        })
+        button.firstElementChild.after(chip)
+      }
+      chip.dataset.group = tab.id
+      const collapsed = collapsedGroups.has(foldKey(tab))
+      const folded = windows.filter(other => other.group === tab.id && other.id !== tab.id && foldedAway(other))
+      const text = collapsed ? '+' + tab.group_size : '‹'
+      if (chip.textContent !== text) chip.textContent = text
+      const what = (cron ? 'other cron ' : 'delegated ') + (tab.group_size === 1 ? 'tab' : 'tabs')
+      chip.title = collapsed ? `Show the ${tab.group_size} ${what}` : `Fold the ${tab.group_size} ${what} into this tab`
+      chip.setAttribute('aria-label', chip.title)
+      chip.setAttribute('aria-expanded', String(!collapsed))
+      chip.classList.toggle('phone-tab-needs-input', folded.some(other => other.needs_input))
+      chip.classList.toggle('phone-long-wait', folded.some(other => other.long_wait))
+      chip.classList.toggle('phone-tab-working', folded.some(other => other.state === 'working'))
+      chip.classList.toggle('phone-tab-unread', folded.some(other => other.unread))
+      if (!cron && !button.title.includes('Supervises'))
+        button.title = [button.title, `Supervises ${tab.group_size} ${what}`].filter(Boolean).join('\n')
+    }
+  }
+
+  function hiddenWaitingTabs() {
+    const view = bar.getBoundingClientRect()
+    return shownWindows().filter(window => window.needs_input).map(window => buttons.get(window.id)).filter(button => {
+      const rect = button?.getBoundingClientRect()
+      return rect && (rect.left < view.left - 1 || rect.right > view.right + 1)
+    })
+  }
+
+  // Our own title: the tab you are on and the session, never the terminal's (ttyd copies the shell's title).
+  function baseTitle() {
+    const place = document.body.classList.contains('chrome-mode') ? 'Chrome'
+      : windows.find(window => window.active)?.name
+    return [place, baseSession, 'Agent Tower'].filter(Boolean).join(' · ')
+  }
+  function showAttention() {
+    const hidden = hiddenWaitingTabs()
+    offscreen.hidden = hidden.length === 0
+    offscreen.textContent = '● ' + hidden.length
+    offscreen.classList.toggle('phone-long-wait', hidden.some(button => button.classList.contains('phone-long-wait')))
+    offscreen.setAttribute('aria-label', `${hidden.length} hidden ${hidden.length === 1 ? 'tab needs' : 'tabs need'} input`)
+    const count = windows.filter(window => window.needs_input).length + otherSessionsWaiting
+    const title = (count ? `(${count}) ` : '') + baseTitle()
+    if (document.title !== title) document.title = title
+  }
+  offscreen.addEventListener('click', () => {
+    hiddenWaitingTabs()[0]?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+  })
+  bar.addEventListener('scroll', () => window.requestAnimationFrame(showAttention), { passive: true })
+  window.addEventListener('resize', showAttention)
+  // ttyd sets the title from the terminal; put ours back whenever it does.
+  new MutationObserver(showAttention).observe(document.querySelector('title') ?? document.head,
+    { childList: true, characterData: true, subtree: true })
+  new MutationObserver(showAttention).observe(document.body, { attributeFilter: ['class'] })
+
+  async function update() {
+    if (switching || menu.open || drag) return
+    const started = revision
+    try {
+      // viewing=1: the terminal is on screen, so the active tab's finished turns count as read
+      const viewing = !document.hidden && !document.body.classList.contains('chrome-mode')
+      const query = sessionQuery()
+      const response = await fetch('/tmux-windows' + query + (viewing ? (query ? '&' : '?') + 'viewing=1' : ''),
+        { cache: 'no-store' })
+      if (!response.ok) throw new Error('Unavailable')
+      // New tower code (tower-update): reload once nothing is being typed or dragged, so open pages pick it up.
+      const served = response.headers.get('X-Page-Version')
+      if (served && window.pageVersion && served !== window.pageVersion && !menu.open && !drag
+        && !document.querySelector('dialog[open]')) {
+        window.location.reload()
+        return
+      }
+      const nextWindows = await response.json()
+      if (!switching && !menu.open && !drag && started === revision) {
+        render(nextWindows)
+        status.textContent = ''
+      }
+      loadSessions()
+    } catch {
+      if (!switching && !menu.open && !drag && started === revision) status.textContent = 'Windows unavailable'
+    }
+  }
+
+  // Tower control's "Sessions without a tab" resumes a session the same way the Resume list does.
+  document.addEventListener('phone-tabs:resume', event => {
+    const { tool, id } = event.detail ?? {}
+    const active = windows.find(window => window.active) ?? windows[0]
+    if (active && tool && id) perform(active.id, 'resume', { tool, id })
+  })
+
+  async function perform(id, action, fields = {}) {
+    if (switching) return
+    // Anything that shows a terminal tab leaves the browser view first, so focus lands in a visible terminal.
+    if (action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')) {
+      document.dispatchEvent(new Event('phone-tabs:terminal'))
+    }
+    switching = true
+    revision += 1
+    if (action === 'select') {
+      setKeyboardWindow(windows.find(window => window.id === id))
+      // Focus inside the tap itself: phones only open the keyboard during a user gesture.
+      focusTerminal()
+    }
+    try {
+      const response = await fetch('/tmux-windows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ window: id, action, ...fields, ...(session ? { session } : {}) }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not update the tab')
+      render(data)
+      status.textContent = ''
+      const switched = action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')
+      if (switched && menu.open) focusTerminalOnClose = true
+      if (menu.open) menu.close()
+      else if (switched) focusTerminal()
+      if (action === 'reorder') buttons.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    } catch (error) {
+      setKeyboardWindow(windows.find(window => window.active))
+      const message = error instanceof Error ? error.message : 'Could not update the tab'
+      if (menu.open) feedback.textContent = message
+      else status.textContent = message
+    } finally {
+      switching = false
+    }
+  }
+
+  const pastedImage = event =>
+    [...(event.clipboardData?.files ?? [])].find(file => /^image\/(png|jpeg|gif|webp)$/.test(file.type))
+
+  // Speech input for the new tab's prompt box, from the browser's own speech recognition (Chrome: Google's, Safari:
+  // Apple's; free, no key). Start it with 🎤, or on a computer by holding Space at the end of the box or holding the
+  // mouse on the box for half a second. (On a phone a long press stays the phone's own: select, paste.) Words go in at
+  // the cursor as you speak, and you can type in between. 🎤 or a click/tap on the box stops it, and so does Enter,
+  // which opens the tab. Not offered in Resume (its box searches as you type), nor in browsers without it (Firefox).
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+  const mic = newForm.querySelector('.phone-tab-mic')
+  const voiceField = newForm.querySelector('.phone-tab-voice-field')
+  const listeningHint = '🎤 Listening… tap 🎤 or the box to stop'
+  let listening   // the running session (see startSpeech) while the microphone is on
+  let lastSession   // the latest session, which may still send its last words after it was stopped
+  const speechErrors = {
+    'not-allowed': 'Microphone blocked: allow it for this site in the browser settings.',
+    'service-not-allowed': 'Speech input is not available here.',
+    'audio-capture': 'No microphone found.',
+    network: 'Speech input needs a network connection.',
+  }
+  const speechOffered = () => Boolean(Recognition) && !voiceField.hidden && !newForm.hidden && newAgent !== 'resume'
+  // Everything said in a session so far. Results are joined with spaces (Safari and Android often leave them out), and
+  // a result that repeats the whole of the one before it and goes on (Android Chrome's cumulative results) replaces it.
+  function spokenText(results, from = 0) {
+    const parts = []
+    for (let i = from; i < results.length; i++) {
+      const text = results[i][0].transcript.trim().replace(/\s+/g, ' ')
+      if (!text) continue
+      const last = parts.at(-1)
+      if (last && text.toLowerCase().startsWith(last.toLowerCase()) && /^(\s|$)/.test(text.slice(last.length))) {
+        parts[parts.length - 1] = text
+      } else parts.push(text)
+    }
+    return parts.join(' ')
+  }
+  function showListening() {
+    const on = Boolean(listening)
+    mic.setAttribute('aria-pressed', String(on))
+    mic.title = on ? 'Stop speaking' : 'Speak'
+    voiceField.classList.toggle('is-listening', on)
+  }
+  function stopSpeech() {
+    if (!listening) return
+    const session = listening
+    listening = undefined
+    session.recognition.stop()   // its last words still arrive, if the box is untouched (see onresult)
+    showListening()
+    updateNewHint()
+  }
+  // `caret`: where the words go ([start, end] of the text they replace); by default the box's selection.
+  function startSpeech(caret) {
+    if (listening || !speechOffered()) return
+    if (lastSession && !lastSession.ended) { lastSession.ended = true; lastSession.recognition.abort() }
+    const recognition = new Recognition()
+    recognition.lang = navigator.language || 'en-US'
+    recognition.continuous = true
+    recognition.interimResults = true
+    const [start, end] = caret ?? [newName.selectionStart ?? newName.value.length, newName.selectionEnd ?? newName.value.length]
+    // The session's words fill the span [at, at + length) of the box. When the box changes otherwise (typing), that
+    // span stays as it is: what it shows (`shown`) is done, and later words start a new span at the cursor.
+    const session = { recognition, at: start, length: end - start, done: '', shown: '', firstOpen: 0,
+                      written: newName.value, ended: false }
+    recognition.onresult = event => {
+      if (session.ended) return
+      const results = event.results
+      if (newName.value !== session.written) {
+        if (listening !== session) { session.ended = true; return }   // stopped, and the box has moved on: drop them
+        session.at = newName.selectionStart ?? newName.value.length
+        session.length = (newName.selectionEnd ?? session.at) - session.at
+        session.done = session.shown
+        session.written = newName.value
+      }
+      if (listening !== session && !speechOffered()) { session.ended = true; return }   // box hidden or now a search
+      const all = spokenText(results)
+      // The new words are what follows the done part; if recognition revised that part, the results from the first
+      // one that was still open when the span started.
+      const spoken = !session.done ? all
+        : all.toLowerCase().startsWith(session.done.toLowerCase()) ? all.slice(session.done.length).trim()
+        : spokenText(results, session.firstOpen)
+      session.shown = all
+      session.firstOpen = [...results].findIndex(result => !result.isFinal)
+      if (session.firstOpen < 0) session.firstOpen = results.length
+      if (!spoken) return
+      const before = newName.value.slice(0, session.at), after = newName.value.slice(session.at + session.length)
+      const room = Math.max(0, newName.maxLength - before.length - after.length)
+      let text = `${before && !/\s$/.test(before) ? ' ' : ''}${spoken}${after && !/^\s/.test(after) ? ' ' : ''}`
+      if (text.length > room) {
+        text = Array.from(text).reduce((kept, char) => kept.length + char.length <= room ? kept + char : kept, '')
+        text = text.replace(/\s+\S*$/, '') || text   // end at a word
+        feedback.textContent = 'The box is full: the rest was left out.'
+      }
+      newName.value = before + text + after
+      session.length = text.length
+      newName.selectionStart = newName.selectionEnd = before.length + text.length
+      session.written = newName.value
+      newName.dispatchEvent(new Event('input'))
+      if (listening === session) { newHint.hidden = false; newHint.textContent = listeningHint }
+    }
+    recognition.onerror = event => {
+      if (listening === session && speechErrors[event.error]) feedback.textContent = speechErrors[event.error]
+    }
+    recognition.onend = () => {
+      session.ended = true
+      if (listening !== session) return
+      listening = undefined   // it stopped by itself (silence, a time limit, an error)
+      if (!feedback.textContent) feedback.textContent = 'Stopped listening.'
+      showListening()
+      updateNewHint()
+    }
+    try {
+      recognition.start()
+    } catch {
+      feedback.textContent = 'Speech input could not start.'
+      return
+    }
+    listening = lastSession = session
+    feedback.textContent = ''
+    showListening()
+    newHint.hidden = false
+    newHint.textContent = listeningHint
+    navigator.vibrate?.(15)
+  }
+  if (Recognition) {
+    document.querySelector('.phone-shortcuts-voice').hidden = false
+    const syncSpeech = () => {
+      mic.hidden = !speechOffered()
+      if (mic.hidden) stopSpeech()
+    }
+    // The box is hidden for Tower and becomes a search (role combobox) for Resume: chooseAgent changes these.
+    new MutationObserver(syncSpeech).observe(voiceField, { attributes: true, attributeFilter: ['hidden'] })
+    new MutationObserver(syncSpeech).observe(newName, { attributes: true, attributeFilter: ['role'] })
+    new MutationObserver(syncSpeech).observe(newForm, { attributes: true, attributeFilter: ['hidden'] })
+    syncSpeech()
+    // The keyboard stays in the box, so Enter still opens the tab and typing goes on while listening.
+    mic.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') event.preventDefault() })
+    mic.addEventListener('click', () => {
+      if (listening) stopSpeech()
+      else startSpeech()
+      if (!touchScreen.matches) newName.focus({ preventScroll: true })
+    })
+    // Holding Space at the end of the box (key repeat for 400 ms) starts speech, without the spaces the hold typed.
+    let spaceHold
+    newName.addEventListener('keydown', event => {
+      if (event.code !== 'Space' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+      if (!event.repeat) {
+        const end = newName.value.length
+        spaceHold = listening || !speechOffered() || newName.selectionStart !== end || newName.selectionEnd !== end
+          ? undefined : { since: performance.now(), value: newName.value }
+        return
+      }
+      if (!spaceHold) return
+      event.preventDefault()
+      if (spaceHold.started || performance.now() - spaceHold.since < 400) return
+      spaceHold.started = true
+      const end = spaceHold.value.length
+      newName.value = spaceHold.value
+      newName.setSelectionRange(end, end)
+      newName.dispatchEvent(new Event('input'))
+      startSpeech([end, end])
+    })
+    newName.addEventListener('keyup', event => { if (event.code === 'Space') spaceHold = undefined })
+    // Holding the mouse still on the box for 450 ms starts speech. A finger's long press is left to the phone (select,
+    // paste); there 🎤 starts it.
+    let hold
+    const cancelHold = () => { if (hold) clearTimeout(hold.timer); hold = undefined }
+    newName.addEventListener('pointerdown', event => {
+      cancelHold()
+      if (listening) { stopSpeech(); return }   // a click or tap on the box while listening stops it
+      if (event.pointerType !== 'mouse' || event.button !== 0 || !speechOffered()) return
+      const caret = [newName.selectionStart ?? newName.value.length, newName.selectionEnd ?? newName.value.length]
+      hold = { x: event.clientX, y: event.clientY }
+      hold.timer = setTimeout(() => { hold = undefined; startSpeech(caret) }, 450)
+    })
+    newName.addEventListener('pointermove', event => {
+      if (hold && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 6) cancelHold()
+    })
+    for (const type of ['pointerup', 'pointercancel']) newName.addEventListener(type, cancelHold)
+    newForm.addEventListener('submit', stopSpeech, true)
+    menu.addEventListener('close', stopSpeech)
+  }
+
+  // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
+  // so the agent starts with it (Claude Code and Codex read an image from its path).
+  newName.addEventListener('paste', async event => {
+    const image = pastedImage(event)
+    if (!image) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (newAgent !== 'claude' && newAgent !== 'codex') {
+      feedback.textContent = 'Images can be pasted into a Claude or Codex prompt.'
+      return
+    }
+    const start = newName.selectionStart, end = newName.selectionEnd
+    feedback.textContent = 'Uploading image…'
+    try {
+      const response = await fetch('/paste-image?save=1', {
+        method: 'POST', headers: { 'Content-Type': image.type }, body: image,
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Could not paste the image')
+      const before = newName.value.slice(0, start), after = newName.value.slice(end)
+      const text = `${before && !/\s$/.test(before) ? ' ' : ''}${data.path}${after && !/^\s/.test(after) ? ' ' : ''}`
+      newName.value = before + text + after
+      newName.selectionStart = newName.selectionEnd = start + text.length
+      newName.dispatchEvent(new Event('input'))
+      newName.focus()
+      feedback.textContent = ''
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : 'Could not paste the image'
+    }
+  })
+
+  // A terminal only takes text, so upload a pasted image and let the server paste its path.
+  window.addEventListener('paste', async event => {
+    if (menu.open || document.body.classList.contains('chrome-mode')) return
+    const image = pastedImage(event)
+    if (!image) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    status.textContent = 'Uploading image…'
+    try {
+      const response = await fetch('/paste-image' + sessionQuery(), {
+        method: 'POST', headers: { 'Content-Type': image.type }, body: image,
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Could not paste the image')
+      status.textContent = ''
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Could not paste the image'
+    }
+  }, { capture: true })
+
+  // Copies made inside the terminal (tmux mouse selection, Claude Code's selection) arrive as
+  // OSC 52 escape sequences, which ttyd's xterm.js ignores. Put them on the browser clipboard.
+  let pendingCopy
+  function flashStatus(text) {
+    status.textContent = text
+    window.setTimeout(() => { if (status.textContent === text) status.textContent = '' }, 1500)
+  }
+  let gestureCopyAt = 0
+  async function writeClipboard(text) {
+    try {
+      debug('clipboard write', { length: text.length, activation: navigator.userActivation?.isActive })
+      await navigator.clipboard.writeText(text)
+      debug('clipboard ok')
+      if (Date.now() - gestureCopyAt < 2000) flashStatus(`Copied ${text.length} characters`)
+      pendingCopy = undefined
+      flashStatus('Copied')
+    } catch (error) {
+      debug('clipboard refused', String(error))
+      if (Date.now() - gestureCopyAt < 2000) flashStatus('Copy refused: ' + (error?.name ?? error))
+      // The browser wants a user gesture or focus: retry on the next click or key. Not when a touch selection
+      // was just copied in its gesture: this is tmux's later copy of the same text.
+      if (Date.now() - gestureCopyAt > 5000) pendingCopy = text
+    }
+  }
+  for (const type of ['pointerup', 'keydown']) {
+    window.addEventListener(type, () => { if (pendingCopy !== undefined) writeClipboard(pendingCopy) }, true)
+  }
+  let clipboardTerm
+  function hookClipboard() {
+    const term = window.term
+    if (!term?.parser || term === clipboardTerm) return
+    clipboardTerm = term
+    term.parser.registerOscHandler(52, data => {
+      const payload = data.slice(data.indexOf(';') + 1)
+      if (!payload || payload === '?') return true   // clipboard queries are not answered
+      debug('OSC 52 from tmux', { bytes: payload.length })
+      try {
+        const bytes = Uint8Array.from(atob(payload), char => char.charCodeAt(0))
+        writeClipboard(new TextDecoder().decode(bytes))
+      } catch {}
+      return true
+    })
+  }
+  hookClipboard()
+  window.setInterval(hookClipboard, 1000)
+
+  update()
+  // Desktop keyboard shortcuts: Control + Option (Ctrl + Alt) plus a key. Option alone would steal characters
+  // the UK Mac layout types with it (⌥3 = #, ⌥2 = €). Matched on the physical key (event.code), since Option
+  // changes event.key. Caught before the terminal or the Chrome view sees them.
+  const shortcuts = document.querySelector('.phone-shortcuts')
+  shortcuts.querySelector('button').addEventListener('click', () => shortcuts.close())
+  shortcuts.addEventListener('close', () => focusTerminal())
+  function shortcutAction(code) {
+    if (/^Digit[1-9]$/.test(code)) return ['tab', Number(code.slice(5))]
+    return {
+      KeyJ: ['step', -1], KeyK: ['step', 1], Backquote: ['chrome'], IntlBackslash: ['chrome'], KeyB: ['chrome-split'],
+      Space: ['menu'], KeyM: ['menu'], KeyN: ['menu', 'new-form'], KeyR: ['menu', 'rename'], KeyW: ['menu', 'close'],
+      Backslash: ['perform', 'split-right'], Minus: ['perform', 'split-down'],
+      KeyS: ['session'], Slash: ['help'], NumpadDivide: ['help'],
+    }[code]
+  }
+  window.addEventListener('keydown', event => {
+    if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey || event.repeat) return
+    const shortcut = shortcutAction(event.code)
+    if (!shortcut) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (menu.open || shortcuts.open || switching) return
+    const [kind, arg] = shortcut
+    const active = windows.find(window => window.active)
+    const inChrome = document.body.classList.contains('chrome-mode')
+    if (kind === 'tab') {
+      // By position, like browser tabs: tmux window numbers have gaps (0, 15, 16…).
+      const target = shownWindows()[arg - 1]
+      if (target) perform(target.id, 'select')
+    } else if (kind === 'step') {
+      if (!windows.length) return
+      const from = Math.max(0, windows.indexOf(active))
+      perform(windows[(from + arg + windows.length) % windows.length].id, 'select')
+    } else if (kind === 'chrome-split') {
+      window.browserTabs?.toggleSplit()
+    } else if (kind === 'chrome') {
+      if (inChrome && active) perform(active.id, 'select')
+      else document.querySelector('.phone-chrome-tab')?.click()
+    } else if (!active) {
+      return
+    } else if (kind === 'menu') {
+      openMenu(active.id)
+      if (!menu.open) return
+      focusTerminalOnClose = true   // opened from the keyboard, so Esc goes back to typing
+      if (!arg) return              // the whole menu: its letter keys (R, N, S, B, U, X) pick an item
+      const button = options.querySelector(`[data-action="${arg}"]`)
+      if (button.disabled) menu.close()
+      else button.click()
+    } else if (kind === 'perform') {
+      perform(active.id, arg)
+    } else if (kind === 'session') {
+      sessionSelect.focus()
+      try { sessionSelect.showPicker() } catch {}
+    } else if (kind === 'help') {
+      shortcuts.showModal()
+    }
+  }, { capture: true })
+
+  // Push notifications (agent_tower/push.py): this device subscribes through the service worker; the Tower sends.
+  // Needs a secure page (https, or localhost) and, on iPhone, the page added to the Home Screen.
+  const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext
+  // iPadOS Safari says "Macintosh"; touch points give it away.
+  const isIPad = /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  const isIOS = /iPhone/.test(navigator.userAgent) || isIPad
+  const swReady = pushSupported ? navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)
+    .catch(error => { console.warn('service worker', error); return null }) : Promise.resolve(null)
+  function flash(text) {
+    status.textContent = text
+    window.setTimeout(() => { if (status.textContent === text) status.textContent = '' }, 4000)
+  }
+  async function pushRequest(path, body) {
+    try {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify(body) })
+      return await response.json()
+    } catch (error) { return { error: String(error) } }
+  }
+  function base64ToBytes(text) {
+    const raw = atob((text + '='.repeat((4 - text.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'))
+    return Uint8Array.from(raw, c => c.charCodeAt(0))
+  }
+  let pushKey = null        // the Tower's key, fetched when the menu opens so a tap can subscribe straight away
+  let pushOn = false
+  let pushChecked = false   // this page has re-registered its subscription with the Tower once
+  let pushState = Promise.resolve()   // the queue of showPushState() runs; a T pressed before it ends waits for it
+  let testWaiting = false             // a T is waiting for pushState
+  function refreshPushState() {
+    // One check at a time, so a T waits for every check started before it, the device's re-registration included.
+    pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
+    return pushState
+  }
+  async function fetchPushKey() {
+    const response = await fetch('/push/key', { cache: 'no-store' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !data.key) throw new Error(data.error || `the Tower gave no push key (HTTP ${response.status})`)
+    return data.key
+  }
+  function madeForKey(subscription, key) {
+    const current = subscription.options?.applicationServerKey
+    if (!current) return true   // browsers that don't expose it: assume it matches
+    const a = new Uint8Array(current), b = base64ToBytes(key)
+    return a.length === b.length && a.every((value, i) => value === b[i])
+  }
+  const deviceBody = subscription => ({ ...subscription.toJSON(), ...(isIPad ? { device: 'iPad Safari' } : {}) })
+  async function subscribeDevice(registration, existing, key) {
+    if (existing) {   // tell the Tower before dropping the old endpoint, so it doesn't keep a dead device
+      await pushRequest('/push/unsubscribe', { endpoint: existing.endpoint })
+      await existing.unsubscribe()
+    }
+    const subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true, applicationServerKey: base64ToBytes(key) })
+    return pushRequest('/push/subscribe', deviceBody(subscription))
+  }
+  async function showPushState() {
+    const button = menu.querySelector('[data-action="notify"]')
+    const test = menu.querySelector('[data-action="notify-test"]')
+    const label = button.querySelector('span')
+    if (!pushSupported) {
+      button.disabled = true
+      label.textContent = window.isSecureContext ? '🔕 Notifications: not supported here'
+        : '🔕 Notifications need https (or localhost)'
+      if (isIOS && window.isSecureContext) {
+        label.textContent = '🔕 Notifications: add this page to the Home Screen first'
+      }
+      test.hidden = test.disabled = true
+      return
+    }
+    const registration = await swReady
+    let subscription = registration && await registration.pushManager.getSubscription()
+    if (!pushKey) pushKey = await fetchPushKey().catch(() => null)
+    // Once per page: the Tower may have dropped this device (a gone endpoint, a reset volume) or made a new key.
+    if (subscription && pushKey && Notification.permission === 'granted' && !pushChecked) {
+      pushChecked = true
+      try {
+        if (madeForKey(subscription, pushKey)) await pushRequest('/push/subscribe', deviceBody(subscription))
+        else await subscribeDevice(registration, subscription, pushKey)
+        subscription = await registration.pushManager.getSubscription()
+      } catch (error) { console.warn('push refresh', error) }
+    }
+    pushOn = Boolean(subscription) && Notification.permission === 'granted'
+    button.disabled = false
+    label.textContent = pushOn ? '🔕 Turn off notifications on this device' : '🔔 Turn on notifications on this device'
+    test.hidden = test.disabled = !pushOn
+  }
+  function togglePush() {
+    if (pushOn) return turnOffPush()
+    // Ask before any await: Safari only shows the permission prompt straight from the tap.
+    const asked = Notification.permission === 'granted' ? Promise.resolve('granted') : Notification.requestPermission()
+    return turnOnPush(asked)
+  }
+  async function turnOffPush() {
+    const registration = await swReady
+    const existing = registration && await registration.pushManager.getSubscription()
+    if (existing) {
+      await pushRequest('/push/unsubscribe', { endpoint: existing.endpoint })
+      await existing.unsubscribe()
+    }
+    flash('Notifications off on this device')
+    refreshPushState()
+  }
+  async function turnOnPush(asked) {
+    const permission = await asked
+    if (permission !== 'granted') return flash('Notifications are blocked in this browser\'s site settings')
+    const registration = await swReady
+    if (!registration) return flash('Notifications are not available on this page')
+    try {
+      const key = pushKey || await fetchPushKey()
+      const data = await subscribeDevice(registration, await registration.pushManager.getSubscription(), key)
+      pushChecked = true
+      flash(data.ok ? 'Notifications on: agents ping this device (try /pingme)' : (data.error || 'Could not subscribe'))
+    } catch (error) {
+      flash('Could not turn on notifications: ' + error.message)
+    }
+    refreshPushState()
+  }
+  // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
+  refreshPushState()
+  // A tapped notification opens its agent's tab: #window=@id in the address, or a question from the service worker.
+  let pendingWindow = (decodeURIComponent(location.hash).match(/^#window=(@[0-9]+)$/) || [])[1] || null
+  if (pendingWindow) history.replaceState(null, '', location.pathname + location.search)
+  function openPendingWindow() {
+    if (!pendingWindow || switching) return
+    const id = pendingWindow
+    if (windows.some(window => window.id === id)) {
+      pendingWindow = null
+      if (!windows.find(window => window.id === id).active) perform(id, 'select')
+    }
+  }
+  window.setInterval(openPendingWindow, 300)
+  if (pushSupported) {
+    // "Do you show this tab?" Only a page whose session has the window says yes and switches to it; the worker
+    // opens a new window when no page does, so a page showing another session is never taken over.
+    navigator.serviceWorker.addEventListener('message', event => {
+      if (event.data?.type !== 'tower-open-window') return
+      const mine = Boolean(event.data.window) && windows.some(window => window.id === event.data.window)
+      event.ports[0]?.postMessage(mine)
+      if (mine) {
+        pendingWindow = event.data.window
+        openPendingWindow()
+      }
+    })
+  }
+
+  // A ✕ in the top-right corner of each pane of a split tab. Positions come from tmux (cells) and the terminal's
+  // cell size, so they follow resizes and zoom. A shell pane closes at once; one running an agent asks first.
+  const paneClose = document.createElement('div')
+  paneClose.className = 'phone-pane-close-layer'
+  document.body.append(paneClose)
+  let paneLayout = null   // { window, panes, top_rows } from the server, for the active tab
+  let paneLayoutBusy = false
+  function drawPaneClose() {
+    const screen = terminalContainer.querySelector('.xterm-screen')?.getBoundingClientRect()
+    const term = window.term
+    const shown = paneLayout && paneLayout.window === windows.find(window => window.active)?.id
+      && screen?.width && term?.cols && !document.body.classList.contains('chrome-mode')
+    if (!shown) {
+      paneClose.replaceChildren()
+      return
+    }
+    const cellW = screen.width / term.cols
+    const cellH = screen.height / term.rows
+    paneClose.replaceChildren(...paneLayout.panes.map(pane => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'phone-pane-close'
+      button.textContent = '✕'
+      button.title = pane.agent ? `Close this pane (${pane.command})` : 'Close this pane'
+      button.setAttribute('aria-label', button.title)
+      button.style.left = `${screen.left + (pane.left + pane.width) * cellW}px`
+      button.style.top = `${screen.top + (pane.top + (paneLayout.top_rows ?? 0)) * cellH}px`
+      // Keep the press away from the terminal (focus, selection, the swipe-to-scroll handling).
+      for (const type of ['mousedown', 'touchstart', 'pointerdown']) {
+        button.addEventListener(type, event => event.stopPropagation())
+      }
+      button.addEventListener('click', event => {
+        event.stopPropagation()
+        closePane(pane)
+      })
+      return button
+    }))
+  }
+  async function refreshPaneClose() {
+    const active = windows.find(window => window.active)
+    if (!active || active.panes < 2) {
+      paneLayout = null
+      drawPaneClose()
+      return
+    }
+    if (paneLayoutBusy) return
+    paneLayoutBusy = true
+    try {
+      const query = sessionQuery()
+      const response = await fetch('/tmux-windows' + (query || '?') + (query ? '&' : '') + 'layout=' + encodeURIComponent(active.id),
+        { cache: 'no-store' })
+      if (!response.ok) throw new Error('Unavailable')
+      const data = await response.json()
+      paneLayout = data.panes?.length ? { ...data, window: active.id } : null
+    } catch {
+      paneLayout = null
+    } finally {
+      paneLayoutBusy = false
+    }
+    drawPaneClose()
+  }
+  async function closePane(pane) {
+    const active = windows.find(window => window.active)
+    if (!active) return
+    if (pane.agent && !window.confirm(`Close the pane running ${pane.command}? Its session ends.`)) return
+    try {
+      const response = await fetch('/tmux-windows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ window: active.id, action: 'close-pane', pane: pane.id, confirmed: pane.agent,
+                               ...(session ? { session } : {}) }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not close the pane')
+      render(data)
+      status.textContent = ''
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Could not close the pane'
+    }
+    focusTerminal()
+    refreshPaneClose()
+  }
+  let paneCloseFrame = 0
+  const redrawPaneClose = () => {
+    cancelAnimationFrame(paneCloseFrame)
+    paneCloseFrame = requestAnimationFrame(drawPaneClose)
+  }
+  window.addEventListener('resize', redrawPaneClose)
+  new ResizeObserver(redrawPaneClose).observe(terminalContainer)
+  new MutationObserver(redrawPaneClose).observe(document.body, { attributeFilter: ['class'] })
+  window.setInterval(() => { if (!document.hidden) refreshPaneClose() }, 1800)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPaneClose() })
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadSessions(); update() } })
+  window.setInterval(() => { if (!document.hidden) update() }, 1800)
+  window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
+})()
+</script>

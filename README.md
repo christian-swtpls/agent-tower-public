@@ -1,0 +1,572 @@
+# agent-tower
+
+A local dashboard for watching Claude Code, Codex CLI and opencode sessions together. It runs in a tmux pane over SSH and shows each session's status, what it says it is doing, and what its hooks show it actually doing.
+
+Everything stays on the box: SQLite, a hook command and a stdio MCP server. Nothing is hosted and there is no telemetry.
+
+To open Tower from a phone, use the [private browser terminal setup](browser/README.md) with Tailscale Serve.
+
+```
+ ▲ AGENT TOWER   5 active   ▶ 2 working  ◆ 1 waiting  ■ 1 blocked  ⚠ 0 stale  ✗ 1 dead  ○ 1 idle  ✓ 2 completed
+ status       last   agent                       project            objective                      reported task               …
+ ▶ working    7s     ▾ ranker cold-start eval   ml-lab @main       Evaluate ranker on cold-star…  running eval on val split   …
+ ▶ working    32s     └ Explore                  ml-lab             Find where cold users are fi…  —                           …
+ ◆ waiting    6m       web-app staging deploy    web-app @main      Deploy web-app to staging…    deploying to staging        …
+ ■ blocked    20m      churn-analysis rerun      analytics @main    Rerun churn analysis …        pull Nov interactions       …
+```
+
+## Run it in Docker
+
+The whole setup (tmux tabs, prompt tabs, Resume, the Tower and a Chrome the agents drive) in one container,
+one per account:
+
+```bash
+cp docker/tower.env.example docker/work.env && chmod 600 docker/work.env   # set TOWER_PASSWORD
+docker compose up -d
+```
+
+Open http://localhost:8081 (user `tower`) and start `claude` in `~/work` (new tabs open there). Log in to Claude;
+the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub login (every sign-in happens in the
+🌐 Chrome tab) and the workspace seed. The volume keeps logins, memory, sessions and repos.
+
+- **Tabs come back after a restart:** the container starts tmux with only the Tower and a shell, so a restart (or a
+  host reboot) closes every agent tab. The dashboard notes on every refresh which agent tabs are alive
+  (`open-tabs.json`); when it starts under a new tmux server, it reopens the tabs of that last list, each in its own
+  folder under its old name (`claude --resume <id>` / `codex resume <id>` typed into the tab's shell, as Resume
+  does), skipping any that already run again. Once per tmux server, and not if the list is older than 72 h; a
+  resumed session waits for you. `agent-tower reopen --dry-run` shows the list, `agent-tower reopen` runs it by hand, and
+  `reopen_after_restart = false` in config.toml turns it off ([`reopen.py`](src/agent_tower/reopen.py)).
+- **One tower per project or account:** each gets its own port and volume, so they share nothing. Add one by copying
+  the service block in [`compose.yaml`](compose.yaml).
+- **Seeds** set up a project's workspace (repos, skills, workspace guide, starting memory) and are how you share a
+  project with other people: [docs/seeds.md](docs/seeds.md).
+- **Images** are published to GHCR on version tags. While the package is private, `docker login ghcr.io` with a token
+  that has `read:packages`. Most updates don't need a new image: `docker exec <tower> tower-update vX` swaps the tower
+  code in place and running sessions survive. Releasing: [docs/releasing.md](docs/releasing.md).
+- On an EC2 host, block the instance role for towers that shouldn't have it (see the network note in `compose.yaml`).
+- Plan and later phases (sandboxed tabs, a Chrome per sandbox): [docs/docker-plan.md](docs/docker-plan.md).
+
+## Install
+
+```bash
+git clone <this repo> agent-tower && cd agent-tower
+uv tool install -e .          # puts `agent-tower` on PATH (~/.local/bin)
+agent-tower install           # hooks -> ~/.claude/settings.json, MCP server -> user scope
+agent-tower doctor            # verify
+```
+
+`install` makes three changes, each backed up first and safe to repeat:
+
+- **Hooks** in `settings.json`: handlers whose command is `agent-tower hook`. Hooks you already have are left alone.
+- **MCP server** `agent-tower`, registered at user scope.
+- **Reporting rules** in `~/.claude/CLAUDE.md`: a block between `<!-- agent-tower:begin -->` and `<!-- agent-tower:end -->`, taken from [`protocol.md`](src/agent_tower/protocol.md) (name your tab with `agent_set_tab`, ping on request), or with `reporting = true` from [`protocol-reporting.md`](src/agent_tower/protocol-reporting.md), which tells agents to register their objective, report the current task and next action, report blockers and resumptions, and send a final status each turn. Skip it with `--no-claude-md`.
+
+Hooks are read when a session starts, so new sessions pick this up straight away. Running sessions need a restart (or `/hooks`).
+
+Try it without touching global config:
+
+```bash
+agent-tower install --settings /tmp/test-settings.json --no-mcp
+claude --settings /tmp/test-settings.json
+```
+
+To uninstall:
+
+```bash
+agent-tower uninstall         # removes only agent-tower hooks, MCP entry and CLAUDE.md block; the DB is kept
+```
+
+### Codex CLI
+
+```bash
+agent-tower install --codex
+agent-tower doctor --codex
+```
+
+Open a new or resumed Codex session and review and trust the Agent Tower hooks in `/hooks`. The installer adds hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) and registers the `agent-tower` MCP server. The hooks supply the thread key for reporting objectives and progress. Run `agent-tower uninstall --codex` to remove the Codex integration.
+
+Codex threads on a shared server appear in the dashboard with hook activity and reports. Double-click or press `g` to open the live tmux pane when Codex's terminal title identifies the thread. Add `"session-id"` to `tui.terminal_title` in the Codex config for consistent navigation, including unnamed threads. To send prompts or terminate a Codex process from the dashboard, start or resume it with `--no-daemon`. Codex status reporting is advisory.
+
+Agent Tower displays Codex thread names when available and picks up changes from `/rename` on refresh.
+
+### opencode
+
+```bash
+agent-tower install --opencode
+agent-tower doctor --opencode
+```
+
+opencode has no command hooks, so the installer writes a plugin to `~/.config/opencode/plugins/agent-tower.js` that
+reports opencode's events to `agent-tower hook --opencode`, and registers the `agent-tower` MCP server in
+`~/.config/opencode/opencode.json` (merged; a backup is kept). opencode reads the reporting rules from
+`~/.claude/CLAUDE.md` when there is no global `~/.config/opencode/AGENTS.md`; with one, the block goes there. Sessions
+show up with status, tools, permission waits, plan and subagents, and their pane. `agent-tower uninstall --opencode`
+removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
+
+## Home pane and dashboard
+
+```bash
+agent-tower                   # home pane: what needs you, recent seed and skill changes, system (the tower tab)
+agent-tower ui                # the session dashboard
+```
+
+The home pane is what the tower tab shows. The browser tabs carry each session's state (from hooks), so the tower
+tab shows the workspace instead: seed and tower version, sign-ins, open prompts and unread finished turns across
+tabs, skills changed in the last 14 days (✚ new, ✱ changed, ✖ removed), recent seed commits, tower updates and local
+memory edits, the workspace's repos (branch, uncommitted files, ahead/behind) and sessions without a tab. Lines
+that arrived since you last had the tab open are marked ●. It refreshes every 30 s; `d` opens the dashboard and
+`agent-tower system` shows the full System view.
+
+The dashboard below reads what agents report. Reporting is off unless `reporting = true` in
+`~/.config/agent-tower/config.toml`; with it off, agents get only a short rules block (name your tab with
+`agent_set_tab`), no reminders and no forced reports.
+
+Keys:
+
+| key | action |
+|---|---|
+| ↑ ↓ | select a session |
+| `space` | fold or unfold its subagents |
+| `z` | fold all |
+| `n` | show only sessions that need you (press again for all). They also get a yellow `◆ NEEDS YOU` badge, sit at the top, and are counted in the header: a prompt or question is open, the session is blocked, or its turn ended with a `waiting_for` |
+| `f` / `1`-`9` | filter: all, needs-you, active, attention, working (includes background), background, waiting, blocked, stale, idle. Any filter other than `all` shows a yellow FILTER badge with the hidden count. Press `1` for all |
+| `s` | sort: activity, started, project |
+| `e` / `o` | events tab / overview tab |
+| `y` | System tab: tower version and updates, seed repos, skills, memory, plugins, sign-ins (also `agent-tower system`) |
+| `d` | show or hide the detail panel |
+| buttons under the header | go to pane, continue, status report, needs you, kill (click twice), refresh. Same actions as the keys |
+| `a` | toggle the drinking bird in the detail pane (dips while sessions work, faster with more; stops head-up with a flashing hat when something needs you; dozes when all idle) |
+| `b` | cycle the bird through its moods (working, background, idle, needs you, back to live) to preview drawings |
+| `g` or double-click | jump to the session's tmux pane (subagents and runs go to their session) |
+| `c` | type `continue` + Enter into the session's pane |
+| `p` | ask the session for a status report (types a prompt telling it to call `agent_status_update`) |
+| `k` `k` | send SIGTERM to the session's dedicated agent process (press twice within 3s) |
+| `h` | show finished items. Ended sessions and finished subagents are hidden immediately. Finished training runs stay visible for 10 minutes by default. |
+| `q` | quit |
+
+You can quit or restart the dashboard at any time while agent sessions carry on.
+
+### tmux
+
+There is an example config in [`examples/tmux.conf`](examples/tmux.conf). The short version:
+
+```bash
+tmux new-window -d -n tower agent-tower          # own window
+tmux split-window -h -l 45% agent-tower          # or a side pane
+```
+
+Add `bind T run-shell "tmux select-window -t tower || tmux new-window -n tower agent-tower"` to `~/.tmux.conf` so `prefix T` always takes you to the tower.
+
+Over SSH: `ssh -t devbox tmux new -A -s tower agent-tower`.
+
+### Plan pane
+
+`agent-tower plan` shows where one agent is on its plan, live: finished steps ✓, the running step ● with its
+latest tool call underneath, steps still to do ○, a stale step ◷ (no events for 10 minutes), a step that needs you !
+(the agent is waiting or has an open blocker), and dropped steps ◌ crossed out when the plan changed. Click a step
+or press Enter for its tool calls; subagents show under the step that started them. ←/→ switches between agents
+active in the last 6 hours, `d` hides dropped steps, `q` closes.
+
+It is off until you open it, or until the session enters plan mode. `agent-tower plan --toggle` splits it beside the agent's pane (46 columns,
+`--width`) and closes it again; it uses the terminal's own background. Bind it once:
+
+```bash
+bind P run-shell "agent-tower plan --toggle --pane '#{pane_id}'"
+```
+
+**Plan mode.** When a Claude Code session in tmux enters plan mode (`/plan`, Shift+Tab), the tower opens its plan
+pane, once per session: no hook fires on the mode change itself, so it opens with the first prompt or tool call that
+carries `permission_mode: "plan"`. It never closes the pane or opens a second one. Off for every session with
+`plan_mode_pane = false` in `~/.config/agent-tower/config.toml`, for one with `AGENT_TOWER_PLAN_MODE_PANE=0` in its
+environment, and for the rest of a session after `/side-plan off`.
+
+While open it sets `@plan` on the agent's window (`3/6`, `!` when it needs you), so a status format can show
+`#{@plan}` next to the window name.
+
+The steps come from, newest wins: the `plan` field of `agent_status_update` (the protocol asks for it on work with
+3 or more steps; `agent-tower update --plan` from the CLI), Claude Code's `TodoWrite` and Codex's `update_plan`,
+and the plan you approve when Claude Code leaves plan mode (`ExitPlanMode`: its top-level numbered items, or its `##`
+headings, as steps to do). Right after the approval a synchronous PostToolUse hook (matcher `^ExitPlanMode$`; every
+other tool's PostToolUse stays async) tells the agent to track those steps with TodoWrite under exactly those
+titles, so they tick off in the pane. `plan_mode_pane = false` switches that off together with the pane.
+An agent without a list gets done / now / next from its finished tasks, `current_task` and `next_action`.
+
+## How it works
+
+```
+Claude session ──hooks (async)──► agent-tower hook ──┐
+       │                                             ├──► SQLite (WAL) ◄── agent-tower (Textual, read-only)
+       └─────stdio──► agent-tower mcp (MCP tools) ───┘
+```
+
+**Hooks** are the observed side. Each hook runs a short process (about 60 ms) that writes the raw payload to `events` and updates the projection in `agents` in one transaction. It always exits 0, so it can never break a session. Every hook is `async`, except `SessionStart` and `SubagentStart`. Those two run synchronously so they can inject an `[agent-tower]` context block: the session's key, its original objective and its last reported task. After compaction `SessionStart` fires again with `source=compact`, which is how the objective survives compaction.
+
+**MCP** is the reported side. It offers `agent_register`, `agent_status_update`, `agent_task_complete`, `agent_get_context`, `agent_get_children`, `agent_add_blocker` and `agent_resume`.
+
+The server works out which session is calling it from its parent `claude` process: the hooks record the same pid. Subagents share that process, so they pass the `agent_key` from their injected context.
+
+**Sessions without the MCP tools** (for example, ones started before the install) can report through the CLI: `agent-tower register "<objective>"` and `agent-tower update --status --task --next --waiting-for`. Both find the calling session from the process tree.
+
+The **original objective is immutable**. Changes are stored as revisions.
+
+What the agent reports is kept separate from what hooks observe. The detail panel shows the two side by side, and a self-reported `working` never counts as proof of activity.
+
+### Status
+
+| status | meaning |
+|---|---|
+| ▶ working | prompt or tool activity |
+| ○ idle | turn finished (`Stop`), waiting for the user |
+| ◐ background | turn finished, but work it started is still running: background shells, monitors or background subagents, as listed in the `Stop` event's `background_tasks`. Shell and monitor tasks are checked against the live shells under the session's `claude` process, so a stale list doesn't count. The session wakes up by itself when they finish. Artifact live-update listeners are ignored. |
+| ◆ waiting | a permission prompt or input dialog is open (`Notification`) |
+| ■ blocked | agent reported an open blocker |
+| ⚠ stale | working, but no events for `stale_after_s` (15 min). The `…` marker means quiet for `quiet_after_s` (3 min) |
+| (in a tool) | one tool call still running (`PreToolUse` with no `PostToolUse` yet, in the current turn) keeps a session ▶ working rather than ⚠ stale, for up to `in_tool_max_s` (60 min); the row shows `⏳ 25m Bash …`. An open `AskUserQuestion` / `ExitPlanMode` counts as ◆ waiting |
+| ✗ dead | the session's `claude` process is gone and no `SessionEnd` arrived |
+| ✓ completed | `SessionEnd` / `SubagentStop`. Silence never marks a session completed |
+
+Sessions that started before the install appear on their first hook event.
+
+**Out-of-date summaries.** If the agent's last report is older than `report_stale_after_s` (10 min) *and* tool calls finished after it, the reported task is dimmed with its age (`↻38m eval on val split`), the overview marks `updated` as out of date, and `status --json` sets `reported.out_of_date`. A report made just before one long tool call is not flagged. `status --json` also gives `in_tool` (tool, detail, running_s).
+
+**Delegated tabs.** A session started by `/delegate` carries its supervisor's session key in `AGENT_TOWER_PARENT`
+(`delegate.sh` reads it with `agent-tower whoami`), and the hooks record it once as `delegated_by`. `status --json`
+gives each session `delegated_by` and `delegated` (the tabs it started: key, name, kind `delegated`, status, state,
+nav_pane), kept apart from `children` (its subagents). The browser terminal groups those tabs after their
+supervisor's tab. Tabs not started by `/delegate` are not linked (cross-session messages name a session, not a key).
+
+### Signals (⚑)
+
+These are hints that a session needs a look. They are heuristics, not judgements. They appear in the `attention` column and the detail panel, and the `attention` filter shows only flagged sessions.
+
+| signal | when |
+|---|---|
+| `loop` | the same tool + input appears 4 or more times in the last 12 calls |
+| `failing` | 3 or more tool failures in a row |
+| `no-progress` | still running tools, but no completed task, registration or report for 30 min |
+| `conflict` | the agent says *working* but has been idle for 5+ min, or reported completed/blocked/waiting and kept running tools |
+| `unregistered` | no objective 3 min into a session that has had a prompt |
+| `orphan` | a subagent is still active after its parent ended |
+| `waiting-child` / `children` | the parent is waiting on subagents, or has subagents running |
+| `needs-input` | a permission prompt or dialog is open |
+
+There is deliberately no "% complete". Nothing gives a defensible basis for one.
+
+### Training runs (MLflow-style)
+
+Runs show as `◷` rows under the session that launched them:
+
+```
+ ◷ training   4m      └ ◷ M12 ranker-col    8/20 ███░░░░░   val_ndcg10 0.2569 (best 0.2569) vs 0.2405  ▁▂▄▅▆▇▇█  ETA 1h01 · 5m/ep
+ ⚠ stalled    46m     └ ◷ E70-ranker-multi  3/12 ██░░░░░░   val_ndcg10 0.2220 (best 0.2220)            ▁▄█       ⚑ no new epoch for 46m
+```
+
+Select a run to see its progress, ETA, score to beat, link, and every metric's latest value, best value with its epoch, and trend line. The events tab (`e`) lists every reported point.
+
+**Training logs are picked up automatically.** The dashboard tails `~/training-logs/log_train_*.txt` (set `log_glob` in `~/.config/agent-tower/config.toml`) every 15 s (or run `agent-tower scan-logs`). It needs no changes to the training code and costs no tokens:
+
+- **Run id:** the log tag.
+- **Name and link:** the `View run E65c … at: <url>` line.
+- **Epochs and metrics:** each `epoch N:` line gives `val_ndcg10` (prod50 pools, falling back to the older single NDCG), plus harness/warm/cold, `loss` and `val_loss`.
+- **Timing:** taken from the `[Ns]` stamps.
+- **Finished:** when the `best val NDCG@10` line appears.
+- **Failed:** a traceback, once the log has gone quiet for 10 min.
+- **Owning session and total epochs:** from the tool call that mentioned the tag and its `--epochs N`.
+
+Other log formats can be added as `[[log_watch]]` entries in config.toml. See `logwatch.py` for the fields, and set `log_watch = []` to turn tailing off.
+
+You can also report directly. There are two ways. Both attach the run to the Claude session they run under. A run reported by a watcher subagent is shown under that watcher's parent session.
+
+- **From an agent** (for example the run watcher): the MCP tool
+  `run_progress(run_id, epoch, total_epochs, metrics={...}, primary_metric, target, link, status, note)`.
+- **From any script, no LLM:** the CLI. It always exits 0, so training never dies because of the tower.
+  ```bash
+  agent-tower run M12 --epoch 3/20 -m val_ndcg10=0.212 -m loss=1.83 --primary val_ndcg10 --target 0.2405 --link "$URL"
+  agent-tower run M12 --status finished            # or failed --note "OOM at epoch 7"
+  agent-tower runs                                 # list runs
+  ```
+  Python helper that adds no dependency (for example in `mlflow_logs.py`):
+  ```python
+  import shutil, subprocess
+  def tower(run_id, epoch=None, total=None, **metrics):
+      exe = shutil.which("agent-tower")
+      if not exe:
+          return
+      cmd = [exe, "run", run_id] + (["--epoch", f"{epoch}/{total or ''}".rstrip("/")] if epoch is not None else [])
+      cmd += [a for k, v in metrics.items() for a in ("-m", f"{k}={v}")]
+      subprocess.run(cmd, capture_output=True, timeout=10)
+  ```
+
+**How the numbers are worked out:**
+
+- **Best:** higher is better, except for metrics whose name contains loss, error, rmse, mae or perplexity. Override with `--lower-is-better` or `higher_is_better`.
+- **Primary metric:** the first `val_*` metric unless you set one.
+- **Seconds per epoch:** the median time between epoch changes. ETA is that times the epochs left.
+- **Stalled:** no new epoch for max(10 min, 2× the usual epoch time), with no updates either.
+- **Lost:** no updates at all for 3 hours. It counts as ended.
+
+Epoch out of total is the one percentage the tower shows, because it has a real basis.
+
+### Forced status reports
+
+Agents often skip the end-of-turn report: before enforcement, only 25–35% of user turns ended with one. So the `Stop` hook is synchronous. When a turn that you started ends without any report (MCP or CLI), it blocks the stop **once**, and Claude makes one `agent_status_update` call before stopping.
+
+- **Never asked:** subagents, automatic wake-up turns (task notifications, hand-backs), and the follow-up stop (Claude Code's `stop_hook_active` loop guard).
+- **Cost:** one small extra model call, about 5 seconds, only on turns that forgot.
+- **Setting:** `enforce_updates` in config.toml.
+  - `"work"` (default): only turns that used at least `enforce_min_tools` (1) tool, or ran longer than `enforce_min_s` (120 s). Pure Q&A turns don't change the task, and the detail panel shows the agent's "last said" line for free.
+  - `"always"`: every user turn.
+  - `"off"`: never.
+- **Tracking:** each nudge is logged as an `enforce_update` event.
+
+### How the objective survives
+
+- **Every turn:** the `UserPromptSubmit` hook adds a one-line `[agent-tower] Original objective: …` note.
+- **After compaction or resume:** `SessionStart` re-adds the full block: objective, revisions, last task and open blockers.
+- **Storage:** the objective lives in SQLite, not in the conversation. It can only be changed through `objective_change`, which records a revision.
+
+## Notifications
+
+Every hook-observed request for the user is stored in the `notifications` table: an open permission prompt or
+question (`permission`, `question`, closed when it is answered), a finished turn (`turn_done`, with the agent's last
+question or first line, unread until the user has the tab open or answers), and pushes an agent sends itself
+(`ping`). The browser bar's dots, bold tabs and tab lines come from it, so they work without any agent reporting.
+`agent-tower inbox [--unread]` lists them; a push records what it did in the row it was about (`push`).
+
+Agents can ping your phone and desktop with Web Push, through the browser terminal.
+
+- **Turn it on per device:** long-press a tab → **🔔 Turn on notifications on this device**, then **Send a test
+  notification**. The page must be https (Tailscale Serve) or localhost. On iPhone, add it to the Home Screen first
+  and open it from there.
+- **Tell an agent when:** `/pingme` (the [pingme skill](skills/pingme/SKILL.md)) with nothing after it pings when the
+  session needs input or finishes a turn. `/pingme when the run ends`, `/pingme when val nDCG passes 0.21`,
+  `/pingme off` and `/pingme list` also work.
+- **Hand work to a new tab:** `/delegate <what>` (the [delegate skill](skills/delegate/SKILL.md)) writes a brief, starts a
+  new Claude session in its own tmux window with it, and keeps the current session as supervisor: it relays your
+  decisions to the tab, checks the tab's proof and reports back. Agents open a tab only when you ask for one or say yes
+  to their offer; otherwise they use a standard subagent.
+- **Hand the user a command:** the [user-run skill](skills/user-run/SKILL.md) opens a split beside the agent with
+  the command typed but not run (logins, sudo, MFA). Until the agent closes it, the tab shows needs input with the
+  step: `press Enter: <cmd>`, `running: …`, `done (exit N): tell Claude`.
+- **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
+  the agent. The skill also has agents send and update their step list on work with 3 or more steps.
+- **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
+  still open after 30 s), `done` (turn finished, no reply within 60 s), `blocked` (blocker, or status blocked or
+  failed), `run` (a reported training run ended). Rules belong to a session, or to every session (`--everyone`), and
+  expire after 24 h unless told otherwise. Hooks never send anything themselves: they start a detached
+  `agent-tower push check` so a slow push service can't hold up a session.
+- **Anything else** (a metric threshold, a merged PR) the agent watches itself and sends with `notify_user` /
+  `agent-tower notify "<message>"`.
+- Tapping a notification opens that agent's tab. Pushes are rate-limited per session (one per kind per minute, no
+  repeated text within 10 minutes, 30 an hour overall). `agent-tower push devices`, `push test` and `push log` help
+  with debugging. The VAPID key is `<home>/vapid.pem` and devices are kept in the database. Payloads are encrypted end
+  to end (RFC 8291), so the push service only sees ciphertext.
+
+## Images in a pane
+
+`agent-tower image FILE.png` draws a PNG in the tmux pane it runs in: a sign-in QR code, a chart, a screenshot.
+
+```sh
+agent-tower image --check && agent-tower image qr.png        # print it; scrolls with the text like any output
+agent-tower image --hold --caption "Scan to sign in" qr.png &  # in a script: on screen until killed, redrawn on resize
+pid=$!; …; kill $pid
+```
+
+- It fills the pane's width (`--cols N` for less) and fits under the caption without scrolling. Pixels stay square
+  and sharp (nearest-neighbour), so a ~95-module QR code fits an 86-column side pane and a phone reads it.
+- `--check` exits 0 when a client looking at this pane can draw images, 3 when none can; printing also exits 3 then.
+  Use it to offer another way (a page in Chrome, a link). Clients that can't draw see a `SIXEL IMAGE (WxH)`
+  placeholder.
+- tmux drops a pane's images when the pane changes size (zoom, a resized browser window, a phone looking at the
+  same tab). A program that waits while it shows one runs it with `--hold`, which clears the pane and draws it again
+  after every resize. Tab switches, redraws and scrolling keep it.
+
+How it works: the browser terminal's page turns on ttyd's `enableSixel` (xterm.js's ImageAddon), tmux (3.4+,
+built with sixel) keeps the image in the pane and draws it for every client whose terminal answered its device query
+with sixel, and `browser/pixel-size.py` gives ttyd's tty the pixel size tmux needs (ttyd sets only columns and rows,
+and without a pixel size tmux draws the placeholder). Standard library only; PNGs up to 8 bits per sample (16 is
+cut to 8), not interlaced.
+
+### Sign-in panel: `agent-tower qr`
+
+`agent-tower qr URL` draws a sign-in panel in the pane: a caption, the QR code of URL as an image (a phone scans it;
+a QR made of text characters does not work for long URLs, they wrap), then two short links ("Open in the tower
+browser", "Open in another browser"; a long URL behind each, so nothing gets cut when copied). Pure Python, no
+dependencies (`qrcode.py` is the encoder). The image is sized so the text under it fits the pane.
+
+```sh
+agent-tower qr https://github.com/login/device --code ABCD-1234 --caption "GitHub sign-in"
+agent-tower qr "$url" --local-url "$url_for_localhost" --hold &   # a script waiting for a sign-in
+qr=$!; …; kill $qr
+agent-tower qr --copy "$url"                                       # the clipboard of the user's device
+```
+
+- `--code CODE` shows a one-time code in bold; the QR code still opens URL. `--local-url` is the link for the
+  tower's own 🌐 Chrome, for a URL that redirects to localhost (such a link only works there); the other link is
+  always URL.
+- `--hold` keeps the panel on screen until killed: redrawn after every resize and when someone switches to the tab.
+  It reads no input, so a script that reads the terminal itself (a pasted code) keeps stdin and copies with
+  `agent-tower qr --copy TEXT` (OSC 52 through tmux, which the browser terminal turns into a clipboard write).
+  `--hint TEXT` and `--footer TEXT` add lines under the links.
+- `--keys` (a script that does not read the terminal): the panel reads `/dev/tty` itself, `c` + Enter copies the
+  code (or the link without a code), `l` + Enter the link.
+- Exit 3 when no client of the tmux session can draw images (checked over every client of the session, not only the
+  ones looking now): show your own link or page instead.
+
+## Cron jobs
+
+Scheduled jobs that start an agent at a set time, on this tower with its sign-ins and Chrome (Claude Code's own
+`/loop` dies with its tab; `/schedule` runs in the cloud).
+
+**Every run is a normal agent session and costs tokens like one.** Add only jobs you want, and keep their prompts
+short and specific.
+
+- **Jobs** live in `~/.config/agent-tower/jobs.toml` (`AGENT_TOWER_JOBS` overrides it). The file is read again when
+  it changes, and a bad entry is reported without stopping the others:
+
+  ```toml
+  [[job]]
+  name = "morning board"
+  when = "0 8 * * 1-5"            # minute hour day-of-month month day-of-week, the tower's local time
+  folder = "~/work"
+  prompt = "/board-upkeep audit"   # mode "open" (the default): a new tab runs claude "<prompt>" in folder
+
+  [[job]]
+  name = "prod errors"
+  when = "0 */4 * * *"
+  session = "<claude session id>"  # mode "resume": typed into that session's tab once it is idle, or
+  prompt = "Any new prod errors?"  # `claude --resume <id> "<prompt>"` in a new tab when its tab is closed
+  paused = false
+  ```
+
+  `when` takes `*`, lists, ranges, steps, names (`mon-fri`, `jan`), day of week 0-7 (7 is Sunday) and `@hourly`,
+  `@daily`, `@weekly`, `@monthly`, `@yearly`. If both day of month and day of week are restricted, the job runs
+  when either matches, as in Vixie cron.
+- **Tabs:** a job's tab is named "⏰ <job name>" (cut to 48 characters, the ⏰ kept), so scheduled tabs stand out.
+- **Rules:** a run is skipped while the job's previous run still works (its tab's agent is mid-turn, or a resume prompt
+  still waits for the session to go idle). Runs missed while the tower was down are not made up. Each run (started,
+  typed, skipped, failed) goes into `<home>/cron.log`.
+- **Where it runs:** the scheduler runs inside the Tower home pane, so it comes back with the dashboard after a restart.
+  Job tabs open at the end of that tmux session, in the background. One scheduler per tower: a lock in the Tower's
+  home decides which, and another home pane takes over if that one stops. On a tower without a home pane,
+  `agent-tower cron` runs the scheduler on its own, with a status view.
+- **Tower control:** in the browser terminal, the logo tab opens **Tower control**, a page (not a terminal) in
+  sub-tabs: **Overview** (what needs you, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
+  runs, sessions without a tab), **Cron**, **Changes** (skills and other changes of the last 14 days, by source), **Repos** (the workspace
+  checkouts) and **System** (`agent-tower system`). It reads `agent-tower home --json` and `system --json --offline`;
+  the release and sign-in checks themselves stay with the terminal home pane, which refreshes them. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the
+  tower then runs master and follows it), shows its last line, and the page reloads itself when the update restarts
+  the window bar.
+
+  The **Cron** sub-tab has a table of the jobs (schedule in words and as cron, what each runs, next run, last
+  run and result, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
+  **Edit** and **+ New job**. The form shows the next three runs as you type the schedule. Below the table are the
+  problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
+  when a run failed in the last day, `jobs.toml` has a bad entry, or no scheduler runs. The terminal home pane's
+  SCHEDULED section shows the next runs and recent failures.
+
+  **Subscriptions** (Overview, and rows in the System tab): your Claude plan and how much of its 5-hour and
+  weekly limits is used, and the same for Codex. Nothing is fetched and no token is sent: Claude Code hands the limits
+  to its status line, and `agent-tower install` sets `agent-tower statusline` as the status line if you have none
+  (yours is kept; then Claude shows the plan only). Codex's numbers come from its own session logs. They are as fresh
+  as the last turn of each.
+- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`;
+  `session="this"` resumes the calling session, e.g. "every morning at 8, check the board here"). From a shell:
+  `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next` (`run` runs at once inside tmux; `queue` hands the run
+  to the scheduler).
+  These tools rewrite `jobs.toml` and keep only its header comment.
+
+## Configuration
+
+`~/.config/agent-tower/config.toml` (all optional):
+
+```toml
+stale_after_s = 900
+quiet_after_s = 180
+hide_ended_after_s = 600
+tower_hide_windows = ["supervisor"]   # sessions in these tmux windows are left out of the dashboard
+workspaces = ["~/research_projects"]   # folders kept apart: a dashboard started inside one shows only it; `agent-tower ui --all` shows all
+refresh_s = 1.0
+# signal thresholds
+loop_window = 12
+loop_repeats = 4
+fail_streak = 3
+no_progress_s = 1800
+conflict_idle_s = 300
+unregistered_s = 180
+report_stale_after_s = 600
+in_tool_max_s = 3600
+# reopen lost tabs when the dashboard starts after a tmux restart (default: Docker image only; host installs use restore/)
+reopen_after_restart = true
+reopen_max_age_s = 259200   # skip the reopen if the last list of open tabs is older than this
+```
+
+Env overrides: `AGENT_TOWER_HOME` (data dir, default `~/.local/share/agent-tower`) and `AGENT_TOWER_DB`.
+
+## Supervisor
+
+A separate Claude session in its own tmux window can watch all the others. Its brief is [`SUPERVISOR.md`](SUPERVISOR.md), and it reads the tower through `agent-tower status --json`. In any Claude session, `/tower-supervisor` loads it. That skill lives in `skills/tower-supervisor/`, and `agent-tower install` symlinks it into `~/.claude/skills`. To start one in its own window:
+
+```bash
+tmux new-window -n supervisor -c /path/to/agent-tower \
+  'claude "/tower-supervisor"'
+```
+
+## Diagnostics
+
+```bash
+agent-tower doctor            # paths, schema, hook count, MCP registration, hook latency
+agent-tower status            # plain-text snapshot
+agent-tower events -n 50      # recent events (add --session <id>)
+agent-tower backup            # online SQLite backup into $AGENT_TOWER_HOME/backups (keeps 7; the dashboard also does this daily)
+tail -f ~/.local/share/agent-tower/tower.log
+```
+
+Raw hook payloads are stored in `events.payload`, so you can debug schema surprises with `sqlite3 ~/.local/share/agent-tower/tower.db`.
+
+### Troubleshooting
+
+- **A session is missing.** It started before the install, or it hasn't fired a hook yet. Send it any prompt. Check `agent-tower doctor`.
+- **MCP tools say "has not seen this session".** No hook has fired for that session yet. Pass `agent_key=<session_id>`.
+- **Everything shows as dead.** The dashboard can't see the `claude` processes. Run it as the same user, on the same box.
+
+## Development
+
+```bash
+uv sync
+uv run pytest -q
+AGENT_TOWER_HOME=/tmp/tower-demo uv run python scripts/demo_seed.py && AGENT_TOWER_HOME=/tmp/tower-demo uv run agent-tower
+```
+
+Code layout:
+
+- `src/agent_tower/store.py`: event ingestion, projections and the MCP operations.
+- `view.py`: status rules.
+- `signals.py`: the ⚑ heuristics.
+- `tui.py`: the dashboard.
+- `hook.py`: the hook entry point.
+- `mcp_server.py`, `installer.py`, `cli.py`.
+
+Schema migrations live in `db.py` (`PRAGMA user_version`).
+
+## Roadmap
+
+- **Done:** Milestone 1 (infrastructure and dashboard) and Milestone 2 (objective protocol, signals, parent/child supervision).
+- **Done since:** file-change tracking (Edit/Write/NotebookEdit, shown as FILES CHANGED in the detail panel) and configurable signal thresholds. See [ACCEPTANCE.md](ACCEPTANCE.md) for the MVP checks.
+
+
+## The bird
+
+The bird appears in terminals at least 100 columns wide, and beside the title of Tower control in the browser
+terminal (the logo tab), where it acts out the tab bar: it looks up when a tab needs you, dips while tabs work (faster
+with more of them) and dozes otherwise. The browser gets the same frames from `agent-tower bird --json`.
+
+The mascot in the detail pane is drawn from PNG sprite sheets in `src/agent_tower/assets/`. Frames are 20x16 px, exported at scale 1, and any grid layout works. The tower reloads a sheet within a second of it being saved. Transparent pixels show a dark grey a shade lighter than the tower background. By default each pixel is drawn as a solid square (40x16 cells), which renders cleanly in any terminal; `bird_scale = 1` in config.toml uses half-block characters (20x8 cells), which look rough in terminals that leave gaps between lines.
+
+| File | What it shows |
+|---|---|
+| `bird_dip.png` | the dip cycle played while sessions work. Frame 0 is the upright rest and is held longer. Any number of frames. |
+| `bird_needs.png` | 1–2 frames, alternated when something needs you |
+| `bird_idle.png` | 1+ frames, looped slowly when everything is idle (z's are added) |
+
+To edit them in Piskel, import a sheet as a sprite sheet with frame size 20x16, repaint it, then export a PNG sprite sheet at scale 1 to the same file name. `python -m agent_tower.bird export [DIR]` regenerates the starter sheets. If no `bird_dip.png` exists, the bird falls back to the rotated sprite in code.

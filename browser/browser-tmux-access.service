@@ -1,0 +1,16 @@
+[Unit]
+Description=Tailscale identity check for the browser terminal
+# Wants, not Requires: with Requires, every restart of the terminal or the window bar (each deploy) also
+# restarted this proxy, and its stop waited on open streams, so the page was down for up to 90 s each time.
+Wants=browser-tmux-terminal.service browser-tmux-window-bar.service
+After=browser-tmux-terminal.service browser-tmux-window-bar.service
+
+[Service]
+ExecStart=%h/.local/share/browser-tmux/caddy run --config %h/.local/share/browser-tmux/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=2
+# Live connections (terminal, Chrome stream) never finish on their own: don't wait for them.
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

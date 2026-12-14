@@ -1,0 +1,39 @@
+# The container's front door, on port $TOWER_PORT. entrypoint.sh writes the sign-in rule to auth.caddy
+# (a password by default; nothing when TOWER_AUTH=none, for a port published on 127.0.0.1 only).
+{
+	admin off
+	auto_https off
+	grace_period 2s
+}
+
+:{$TOWER_PORT} {
+	import {$TOWER_STATE}/auth.caddy
+	header Cache-Control "no-store"
+	header X-Frame-Options "DENY"
+	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+	# Web tabs (browser/web-tabs.js): /apps/<port>/… goes to a server on 127.0.0.1:<port>, port 1000 or above, for
+	# the owner only like everything here. The path is kept, so the server must run under that base path. Only these
+	# pages may be framed, and only by this page; everything else keeps X-Frame-Options DENY.
+	@app path_regexp app ^/apps/([1-9][0-9]{3,4})/
+	handle @app {
+		header X-Frame-Options "SAMEORIGIN"
+		reverse_proxy 127.0.0.1:{re.app.1} {
+			flush_interval -1
+		}
+	}
+	# Chrome's DevTools endpoint, for the browser tabs. Chrome only accepts a local Host.
+	handle_path /cdp/* {
+		reverse_proxy 127.0.0.1:9222 {
+			header_up Host 127.0.0.1:9222
+		}
+	}
+	handle @toolbar {
+		reverse_proxy unix/{$TOWER_STATE}/window-bar.sock {
+			flush_interval -1
+		}
+	}
+	# ttyd checks that Origin matches Host; Caddy passes the browser's Host through unchanged.
+	handle {
+		reverse_proxy unix/{$TOWER_STATE}/terminal.sock
+	}
+}

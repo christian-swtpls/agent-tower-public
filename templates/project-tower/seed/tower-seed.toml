@@ -1,0 +1,21 @@
+# What this tower sets up. Repos and skill repos are cloned with the user's own GitHub login.
+claude_md = "CLAUDE.md"
+memory = "memory"
+
+# [git]                       # optional commit identity (most projects leave this to each person)
+# name = ""
+# email = ""
+
+[[repos]]
+repo = "OWNER/REPO"           # cloned to ~/work/REPO; add one [[repos]] block per repo (dir = "..." to rename)
+# ref = "main"                # optional branch or tag
+# skills = ".claude/skills"   # optional: link this repo's own skills too (glob allowed)
+
+# [[skills]]                  # optional: a repo of Claude skills, linked for Claude and Codex
+# repo = "OWNER/claude-skills"
+# path = "skills"             # optional glob, e.g. "plugins/*/skills"
+
+# [[plugins]]                 # optional: a Claude plugin marketplace
+# marketplace = "OWNER/claude-plugins"
+# install = ["*"]             # or a list of plugin names
+# auto_update = true

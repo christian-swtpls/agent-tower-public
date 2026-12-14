@@ -1,0 +1,18 @@
+#!/bin/bash
+# Claude Code hook (SessionStart, UserPromptSubmit, SessionEnd): remembers which Claude conversation runs in which tmux pane.
+# Writes ~/.local/state/tmux-claude/<pane id> = "<session_id>\t<cwd>\t<flags>". Never blocks Claude: always exits 0.
+[ -n "$TMUX_PANE" ] || exit 0
+D=~/.local/state/tmux-claude; mkdir -p "$D"
+J=$(cat); ev=$(jq -r '.hook_event_name // empty' <<<"$J"); sid=$(jq -r '.session_id // empty' <<<"$J"); cwd=$(jq -r '.cwd // empty' <<<"$J")
+f="$D/${TMUX_PANE#%}"
+# the Claude process: our parent, or its parent if a shell sits in between
+C=$PPID; [ "$(ps -o comm= -p $C)" = claude ] || C=$(ps -o ppid= -p $C | tr -d " ")
+[ "$(tmux display -p -t "$TMUX_PANE" '#S' 2>/dev/null)" = rc ] && exit 0   # Remote Control sessions restart by themselves
+# headless runs (claude -p / --print, Remote Control children) are not interactive panes
+tr '\0' '\n' </proc/$C/cmdline 2>/dev/null | grep -qxE -- '-p|--print' && exit 0
+if [ "$ev" = SessionEnd ]; then rm -f "$f"; exit 0; fi
+[ -n "$sid" ] || exit 0
+# keep the flags that matter for a restart (model / permission mode)
+flags=$(tr '\0' '\n' </proc/$C/cmdline 2>/dev/null | awk 'k{print; k=0; next} /^--(model|permission-mode)$/{print; k=1} /^--dangerously-skip-permissions$/{print}' | tr '\n' ' ')
+printf '%s\t%s\t%s\n' "$sid" "$cwd" "$flags" > "$f"
+exit 0

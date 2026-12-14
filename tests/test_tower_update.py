@@ -1,0 +1,196 @@
+"""docker/tower_update.py: live tree layout, which services restart, image-only changes, stale live code."""
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def tu(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("tower_update", ROOT / "docker" / "tower_update.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    base = tmp_path / "home/.local/share/agent-tower"
+    image = tmp_path / "opt/agent-tower"
+    image_browser = tmp_path / "opt/browser-tmux"
+    home = tmp_path / "home"
+    for name, value in (("HOME", home), ("BASE", base), ("CODE", base / "code"), ("LIVE", base / "live"),
+                        ("REF_FILE", base / "live-ref"), ("FOLLOW_FILE", home / ".config/agent-tower/tower-follow"),
+                        ("AUTO_STAMP", base / "auto-checked"),
+                        ("IMAGE", image), ("IMAGE_BROWSER", image_browser), ("STATE", tmp_path / "state")):
+        monkeypatch.setattr(module, name, value)
+    # Every path the module writes must point into tmp_path: a missed one (FOLLOW_FILE was) pins the real tower
+    # to whatever tag a test switched to, and its hourly update then follows that pin.
+    real = [name for name, value in vars(module).items() if isinstance(value, Path) and not value.is_relative_to(tmp_path)]
+    assert not real, f"tower_update paths outside tmp_path in tests: {real}"
+    # The image: the repo as it was built, laid out like /opt.
+    (image / "src/src/agent_tower").mkdir(parents=True)
+    (image / "src/src/agent_tower/app.py").write_text("v1")
+    (image / "src/pyproject.toml").write_text("deps")
+    (image / "src/uv.lock").write_text("lock")
+    (image / "docker").mkdir()
+    for name, text in (("entrypoint.sh", "e"), ("run-forever.sh", "r"), ("svc.sh", "s"), ("tool-shim.sh", "t"),
+                       ("agent-wrapper.sh", "w"), ("Caddyfile", "c1"), ("tower_seed.py", "seed1"),
+                       ("tower_update.py", "up1"), ("tower-link", "l"), ("first-run.md", "f")):
+        (image / "docker" / name).write_text(text)
+    (image / "COMMIT").write_text("v0.4-abc")
+    image_browser.mkdir(parents=True)
+    for name, text in (("window_bar.py", "wb1"), ("window-bar.html", "h1"), ("attach-session.sh", "a1"),
+                       ("terminal.html", "ttyd")):
+        (image_browser / name).write_text(text)
+    # The checkout: same as the image to start with.
+    code = base / "code"
+    (code / "src/agent_tower").mkdir(parents=True)
+    (code / "src/agent_tower/app.py").write_text("v1")
+    (code / "browser/tests").mkdir(parents=True)
+    for name, text in (("window_bar.py", "wb1"), ("window-bar.html", "h1"), ("attach-session.sh", "a1")):
+        (code / "browser" / name).write_text(text)
+    (code / "docker").mkdir()
+    for name in ("entrypoint.sh", "run-forever.sh", "svc.sh", "tool-shim.sh", "agent-wrapper.sh", "Caddyfile",
+                 "tower_seed.py", "tower_update.py", "tower-link", "first-run.md"):
+        (code / "docker" / name).write_text((image / "docker" / name).read_text())
+    (code / "docker/tmux.conf").write_text(Path("/etc/tmux.conf").read_text() if Path("/etc/tmux.conf").exists() else "")
+    (code / "pyproject.toml").write_text("deps")
+    (code / "uv.lock").write_text("lock")
+    restarted = []
+    monkeypatch.setattr(module, "restart", restarted.append)
+    monkeypatch.setattr(module, "checkout", lambda ref: "abc1234")
+    module.restarted = restarted
+    module.tmux_conf_exists = Path("/etc/tmux.conf").exists()
+    return module
+
+
+def test_no_change_restarts_nothing(tu):
+    if not tu.tmux_conf_exists:
+        pytest.skip("needs /etc/tmux.conf to compare against")
+    assert tu.main(["v0.4"]) == 0
+    assert tu.restarted == []
+    live = tu.LIVE
+    assert (live / "browser/terminal.html").read_text() == "ttyd"      # ttyd's page comes from the image
+    assert not (live / "browser/tests").exists()
+    assert (live / "image-id").read_text() == "v0.4-abc"
+    assert tu.REF_FILE.read_text().strip() == "v0.4"
+
+
+def test_only_changed_services_restart(tu, monkeypatch):
+    monkeypatch.setattr(tu, "image_mismatches", lambda: [])
+    code = tu.CODE
+    (code / "browser/window-bar.html").write_text("h2")
+    (code / "src/agent_tower/app.py").write_text("v2")
+    assert tu.main(["v0.5"]) == 0
+    assert tu.restarted == ["window-bar", "tower"]
+    tu.restarted.clear()
+    (code / "docker/Caddyfile").write_text("c2")
+    (code / "browser/attach-session.sh").write_text("a2")
+    assert tu.main(["v0.6"]) == 0
+    assert tu.restarted == ["terminal", "caddy"]
+    tu.restarted.clear()
+    assert tu.main(["--rollback"]) == 0
+    assert not tu.LIVE.exists()
+    assert sorted(tu.restarted) == ["caddy", "terminal", "tower", "window-bar"]
+
+
+def test_image_only_change_switches_nothing(tu):
+    (tu.CODE / "uv.lock").write_text("new deps")
+    assert tu.main(["v0.9"]) == 1
+    assert not tu.LIVE.exists() and tu.restarted == []
+    assert "uv.lock" in tu.image_mismatches()
+
+
+def test_drop_stale_live_code(tu, monkeypatch):
+    monkeypatch.setattr(tu, "image_mismatches", lambda: [])
+    assert tu.main(["v0.5"]) == 0
+    assert tu.main(["--drop-stale"]) == 0 and tu.LIVE.exists()        # same image: kept
+    (tu.IMAGE / "COMMIT").write_text("v0.6-def")                        # container started on a newer image
+    assert tu.main(["--drop-stale"]) == 0 and not tu.LIVE.exists()
+
+
+def test_shell_scripts_parse():
+    for name in ("svc.sh", "tool-shim.sh", "agent-wrapper.sh", "entrypoint.sh"):
+        subprocess.run(["bash", "-n", str(ROOT / "docker" / name)], check=True)
+
+
+@pytest.fixture
+def auto(tu, tmp_path, monkeypatch):
+    """tower-update --auto with the network and the switch stubbed out."""
+    monkeypatch.delenv("TOWER_REF", raising=False)
+    monkeypatch.setattr(tu, "FOLLOW_FILE", tmp_path / "tower-follow")
+    monkeypatch.setattr(tu, "AUTO_STAMP", tmp_path / "auto-checked")
+    tu.switched = []
+    monkeypatch.setattr(tu, "switch", lambda ref: tu.switched.append(ref) or 0)
+    monkeypatch.setattr(tu, "resolve", lambda ref: ("refs/tags/v0.5.0", "def456"))
+    return tu
+
+
+def test_auto_follows_latest_by_default_and_hourly(auto):
+    assert auto.auto(now=1000) == 0 and auto.switched == ["latest"]
+    auto.auto(now=1000 + 60)                         # within the hour: no new check
+    assert auto.switched == ["latest"]
+
+
+def test_auto_skips_when_already_running_it(auto):
+    auto.LIVE.mkdir(parents=True)
+    (auto.LIVE / "commit").write_text("def456\n")
+    auto.auto()
+    assert auto.switched == []
+
+
+def test_auto_image_commit_counts_as_running(auto, monkeypatch):
+    monkeypatch.setattr(auto, "resolve", lambda ref: ("refs/tags/v0.4", "abc"))   # image COMMIT is v0.4-abc
+    auto.auto()
+    assert auto.switched == []
+
+
+def test_follow_off_and_tower_ref_win(auto, monkeypatch):
+    auto.follow("off")
+    auto.auto()
+    assert auto.switched == []
+    auto.follow("v0.9.1")
+    auto.auto()
+    assert auto.switched == ["v0.9.1"]
+    monkeypatch.setenv("TOWER_REF", "v0.4")         # the entrypoint's own hourly loop follows TOWER_REF
+    auto.AUTO_STAMP.unlink()
+    auto.auto()
+    assert auto.switched == ["v0.9.1"]
+
+
+def test_latest_release_picks_highest_version(tu, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = lambda *a: subprocess.run(("git", "-C", str(repo), *a), check=True, capture_output=True)
+    run("init", "-q")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+    for tag in ("v0.7.9", "v0.7.10", "v0.10.0-rc1", "v0.8", "latest-ish"):
+        run("tag", tag)
+    monkeypatch.setattr(tu, "CODE", repo)
+    assert tu.latest_release() == "v0.7.10"
+
+
+def test_manual_switch_and_rollback_are_not_undone(auto, monkeypatch):
+    monkeypatch.setattr(auto, "rollback", lambda: 0)
+    auto.main(["v0.4.2"])                            # a tag chosen by hand pins the tower
+    assert auto.FOLLOW_FILE.read_text().strip() == "v0.4.2"
+    auto.main(["--rollback"])
+    assert auto.followed() is None                   # rollback: automatic updates off
+    auto.switched.clear()
+    auto.auto()
+    assert auto.switched == []
+    auto.main(["latest"])                            # and back to following releases
+    assert auto.followed() == "latest"
+
+
+def test_live_copy_records_the_version_latest_resolved_to(tu, monkeypatch):
+    monkeypatch.setattr(tu, "image_mismatches", lambda: [])
+    run = lambda *a: subprocess.run(("git", "-C", str(tu.CODE), *a), check=True, capture_output=True)
+    run("init", "-q")
+    run("add", "-A")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x")
+    run("tag", "v0.7.11")
+    assert tu.main(["latest"]) == 0
+    assert (tu.LIVE / "version").read_text().strip() == "v0.7.11"   # not "latest", which is only what it follows
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "y")
+    assert tu.main(["master"]) == 0                                   # a branch: no tag, so the commit
+    assert (tu.LIVE / "version").read_text().strip() == run("rev-parse", "--short", "HEAD").stdout.decode().strip()

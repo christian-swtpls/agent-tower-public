@@ -1,0 +1,19 @@
+# <Project> tower: the agent-tower image plus this project's seed. Start with:
+#   cp .env.example .env    # set TOWER_PASSWORD
+#   docker compose up -d    # then open http://localhost:8081 (user "tower")
+services:
+  tower:
+    image: ${TOWER_IMAGE:-ghcr.io/OWNER/agent-tower:v0.2}   # pin a release; change OWNER
+    restart: unless-stopped
+    shm_size: 1gb
+    security_opt: ["no-new-privileges:true"]
+    env_file: .env
+    environment:
+      TOWER_SEED: /opt/seed          # this folder's seed/; or a GitHub seed: org/repo[:path][@ref]
+    ports: ["127.0.0.1:${TOWER_PORT:-8081}:8080"]
+    volumes:
+      - tower-home:/home/user        # logins, memory, sessions, repos: kept across updates
+      - ./seed:/opt/seed:ro
+
+volumes:
+  tower-home:

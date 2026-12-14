@@ -1,0 +1,13 @@
+[Unit]
+Description=Touch window bar for the private browser terminal
+
+[Service]
+# The desktop session the Chrome tab streams and sends input to (ffmpeg, xdotool).
+Environment=DISPLAY=${BROWSER_TMUX_DISPLAY} XAUTHORITY=${BROWSER_TMUX_XAUTHORITY}
+ExecStartPre=/usr/bin/rm -f %h/.local/share/browser-tmux/window-bar.sock
+ExecStart=/usr/bin/python3 %h/.local/share/browser-tmux/window_bar.py %h/.local/share/browser-tmux/window-bar.sock ${BROWSER_TMUX_SESSION} https://${BROWSER_TMUX_HOST}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

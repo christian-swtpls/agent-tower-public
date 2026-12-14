@@ -1,0 +1,34 @@
+#!/bin/bash
+# tmux-resurrect post-save hook: turn the pane-id map into a position map (session:window.pane) for the restore.
+D=~/.local/state/tmux-claude; mkdir -p "$D"; out="$D/last.tsv"; tmp="$out.tmp"; : > "$tmp"
+for f in "$D"/[0-9]*; do
+  [ -f "$f" ] || continue; p="%$(basename "$f")"
+  pos=$(tmux display -p -t "$p" '#S:#I.#P' 2>/dev/null) || { rm -f "$f"; continue; }   # pane gone
+  pos=$(sed -E 's/__[a-z0-9]+:/:/' <<<"$pos")   # a browser tab's view -> its real session
+  pid=$(tmux display -p -t "$p" '#{pane_pid}')
+  pgrep -P "$pid" -x claude >/dev/null || [ "$(ps -o comm= -p "$pid")" = claude ] || { rm -f "$f"; continue; }  # Claude no longer running there
+  printf '%s\t%s\n' "$pos" "$(cat "$f")" >> "$tmp"
+done
+mv "$tmp" "$out"
+
+# Codex panes: the Tower knows which thread runs in which pane (its Codex hooks), so ask it.
+# Writes <session:window.pane>\t<thread id>\t<cwd>\t<flags> to last-codex.tsv.
+out="$D/last-codex.tsv"; tmp="$out.tmp"; : > "$tmp"
+status=$(~/.local/bin/agent-tower status --json 2>/dev/null) || status='{"sessions":[]}'
+tmux list-panes -a -F '#{pane_id}	#{pane_current_command}	#S:#I.#P	#{pane_pid}	#{pane_current_path}' |
+while IFS=$'\t' read -r pane cmd pos ppid path; do
+  [ "$cmd" = codex ] || continue
+  sid=$(jq -r --arg p "$pane" '[.sessions[] | select(.nav_pane == $p or .tmux_pane == $p) | .key][0] // empty' <<<"$status")
+  [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || continue
+  cwd=$(jq -r --arg p "$pane" '[.sessions[] | select(.nav_pane == $p or .tmux_pane == $p) | .project][0] // empty' <<<"$status")
+  # the codex process started in this pane: keep the flags that matter for a restart
+  child=$(pgrep -P "$ppid" | head -1)
+  flags=$(tr '\0' '\n' </proc/$child/cmdline 2>/dev/null | awk '
+    k { print; k=0; next }
+    /^(-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval)$/ { print; k=1; next }
+    /^(--dangerously-bypass-approvals-and-sandbox|--yolo|--search)$/ { print }' | tr '\n' ' ')
+  pos=$(sed -E 's/__[a-z0-9]+:/:/' <<<"$pos")   # a browser tab's view -> its real session
+  printf '%s\t%s\t%s\t%s\n' "$pos" "$sid" "${cwd:-$path}" "$flags" >> "$tmp"
+done
+sort -u -o "$tmp" "$tmp"   # a pane is listed once per view of its session
+mv "$tmp" "$out"

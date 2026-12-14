@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""phone: use Android phones and emulators (anywhere: cloud, a Mac, a real device) over adb from the tower.
+
+A phone is an adb address the tower can reach, described in ~/.config/phones/<name>.conf (KEY=VALUE):
+    DESC="what it is"
+    ADB=host:5555                  # a single device: adb connect host:port        } one of
+    ADB_SERVER=host:5037           # a remote adb server (e.g. a Mac with emulators) }
+    SERIAL=emulator-5554           # with ADB_SERVER: which device on that server
+    OWNER=name                     # optional: personal phone (informational until the tower knows its users)
+    POOL=1                         # optional: shared phone; RESET runs when a lease ends
+    UP="cmd"  DOWN="cmd"  RESET="cmd"   # optional shell hooks: start/stop the machine, reset app data
+
+Only one driver at a time: `phone use <name>` takes a lease for this tmux pane (a person's terminal or a Claude
+session). Others see who holds it. A lease ends with `phone release`, when its pane closes, or after 2 h without adb
+use. While you hold a lease, plain `adb` talks to that phone (the adb wrapper asks `phone exec-adb`).
+
+    phone list | use <name> [--force] | release [<name>] [--force] | status | up <name> | down <name>
+    phone setup      once per tower: puts `phone` and the adb wrapper in ~/.local/bin, finds or downloads adb
+
+Each connected phone also gets its own tab in the tower's browser page (browser/devices.py).
+"""
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+CONF = HOME / ".config" / "phones"
+STATE = HOME / ".local" / "share" / "phones"
+LEASES = STATE / "leases"
+PLATFORM_TOOLS = "https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+
+
+def real_adb():
+    """The real adb (never the wrapper in ~/.local/bin): $TOWER_ADB, a downloaded one, or the image's."""
+    for candidate in (os.environ.get("TOWER_ADB"), STATE / "adb-real", STATE / "platform-tools" / "adb",
+                      "/usr/bin/adb"):
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    die("no adb: run `phone setup`")
+TMUX = "/usr/bin/tmux"
+LEASE_IDLE_S = 2 * 3600
+PUBLIC_OK = os.environ.get("PHONE_ALLOW_PUBLIC") == "1"
+
+
+def die(msg, code=1):
+    print(f"phone: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load(name):
+    path = CONF / f"{name}.conf"
+    if not path.exists():
+        die(f"no phone '{name}' (have: {', '.join(names()) or 'none'}; add {CONF}/{name}.conf)")
+    p = {"NAME": name}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            parts = shlex.split(value, comments=True)
+            p[key.strip()] = parts[0] if len(parts) == 1 else " ".join(parts)
+    if not (p.get("ADB") or p.get("ADB_SERVER")):
+        die(f"{path}: needs ADB=host:port or ADB_SERVER=host:port")
+    check_private(p)
+    return p
+
+
+def names():
+    return sorted(f.stem for f in CONF.glob("*.conf")) if CONF.is_dir() else []
+
+
+def check_private(p):
+    """adb has no real authentication: never talk to it over the public internet."""
+    import ipaddress
+    import socket
+    host = (p.get("ADB") or p.get("ADB_SERVER")).rsplit(":", 1)[0]
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(host, None)}
+    except OSError:
+        return   # not resolvable now (machine off): checked again when used
+    for a in addrs:
+        ip = ipaddress.ip_address(a)
+        tailscale = ip in ipaddress.ip_network("100.64.0.0/10")
+        if not (ip.is_private or ip.is_loopback or tailscale) and not PUBLIC_OK:
+            die(f"{p['NAME']}: {host} is a public address ({a}); adb must stay on a private network "
+                "(Tailscale, VPC, tunnel). PHONE_ALLOW_PUBLIC=1 overrides.")
+
+
+def me():
+    """(id, label) of the caller: its tmux pane, else the process tree."""
+    pane = os.environ.get("TMUX_PANE")
+    if pane:
+        try:
+            label = subprocess.run([TMUX, "display", "-p", "-t", pane, "#{session_name}:#{window_index} #{window_name}"],
+                                   capture_output=True, text=True, timeout=3).stdout.strip()
+        except Exception:
+            label = ""
+        return pane, label or pane
+    return f"pid:{os.getppid()}", f"process {os.getppid()} (no tmux pane)"
+
+
+def live_panes():
+    try:
+        out = subprocess.run([TMUX, "list-panes", "-a", "-F", "#{pane_id}"], capture_output=True, text=True, timeout=3)
+        return set(out.stdout.split()) if out.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def lease(name):
+    """The current lease of a phone, or None if free (expired leases count as free)."""
+    f = LEASES / name
+    try:
+        data = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+    if time.time() - f.stat().st_mtime > LEASE_IDLE_S:
+        return None
+    holder = data.get("holder", "")
+    panes = live_panes()
+    if holder.startswith("%") and panes is not None and holder not in panes:
+        return None
+    if holder.startswith("pid:") and not Path(f"/proc/{holder[4:]}").exists():
+        return None
+    return data
+
+
+def my_phone():
+    who, _ = me()
+    for name in names():
+        held = lease(name)
+        if held and held.get("holder") == who:
+            return name
+    return None
+
+
+def adb_env(p):
+    env = dict(os.environ)
+    if p.get("ADB_SERVER"):
+        env["ADB_SERVER_SOCKET"] = "tcp:" + p["ADB_SERVER"]
+        serial = p.get("SERIAL", "")
+    else:
+        env.pop("ADB_SERVER_SOCKET", None)
+        serial = p["ADB"]
+    if serial:
+        env["ANDROID_SERIAL"] = serial
+    return env, serial
+
+
+def adb(p, *args, timeout=15):
+    env, _ = adb_env(p)
+    try:
+        return subprocess.run([real_adb(), *args], env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", "timeout")
+
+
+def reachable(p):
+    if p.get("ADB"):
+        adb(p, "connect", p["ADB"], timeout=10)
+    return adb(p, "get-state", timeout=10).stdout.strip() == "device"
+
+
+def booted(p):
+    return adb(p, "shell", "getprop", "sys.boot_completed").stdout.strip() == "1"
+
+
+def hook(p, key):
+    cmd = p.get(key)
+    if not cmd:
+        return False
+    print(f"phone: {p['NAME']}: running {key}: {cmd}")
+    if subprocess.run(cmd, shell=True).returncode != 0:
+        die(f"{key} hook failed")
+    return True
+
+
+def wait(p, what, check, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if check(p):
+            return True
+        time.sleep(3)
+    die(f"{p['NAME']}: not {what} after {seconds}s")
+
+
+def cmd_list(_args):
+    if not names():
+        print(f"no phones yet: add one as {CONF}/<name>.conf (see `phone --help`)")
+        return
+    mine = my_phone()
+    for name in names():
+        p = load(name)
+        held = lease(name)
+        where = p.get("ADB") or f"{p['ADB_SERVER']} / {p.get('SERIAL', '?')}"
+        state = "online" if reachable(p) else "offline" + (" (has UP hook)" if p.get("UP") else "")
+        kind = f"owner {p['OWNER']}" if p.get("OWNER") else ("pool" if p.get("POOL") == "1" else "")
+        who = "YOU" if name == mine else (f"in use by {held['label']} since {held['since']}" if held else "free")
+        print(f"{name:14} {state:24} {who}")
+        print(f"{'':14} {p.get('DESC', '')}  [{where}]{'  ' + kind if kind else ''}")
+
+
+def cmd_use(args):
+    if not args:
+        die("usage: phone use <name> [--force]")
+    name, force = args[0], "--force" in args
+    p = load(name)
+    who, label = me()
+    LEASES.mkdir(parents=True, exist_ok=True)
+    with open(LEASES / f".{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held = lease(name)
+        if held and held.get("holder") != who:
+            if not force:
+                die(f"{name} is in use by {held['label']} since {held['since']}. "
+                    "Ask them, or take it over with --force (they lose it).")
+            print(f"phone: taking {name} over from {held['label']}")
+        current = my_phone()
+        if current and current != name:
+            release(current, quiet=False)
+        (LEASES / name).write_text(json.dumps({"holder": who, "label": label, "since": time.strftime("%Y-%m-%d %H:%M")}))
+    if p.get("OWNER"):
+        print(f"phone: note: {name} is {p['OWNER']}'s personal phone")
+    if not reachable(p):
+        if not hook(p, "UP"):
+            release(name)
+            die(f"{name} is offline and has no UP hook to start it")
+        wait(p, "reachable", reachable, 300)
+    wait(p, "booted", booted, 180)
+    _, serial = adb_env(p)
+    print(f"phone: {name} is yours ({label}). Plain `adb` now talks to {serial}. `phone release` when done.")
+
+
+def release(name, quiet=True, force=False):
+    who, _ = me()
+    held = lease(name)
+    if held and held.get("holder") != who and not force:
+        die(f"{name} is held by {held['label']}, not you (--force to release it anyway)")
+    (LEASES / name).unlink(missing_ok=True)
+    p = load(name)
+    if p.get("POOL") == "1":
+        hook(p, "RESET")
+    if not quiet:
+        print(f"phone: released {name}")
+
+
+def cmd_release(args):
+    force = "--force" in args
+    rest = [a for a in args if a != "--force"]
+    name = rest[0] if rest else my_phone()
+    if not name:
+        die("you hold no phone")
+    release(name, quiet=False, force=force)
+
+
+def cmd_status(_args):
+    name = my_phone()
+    if not name:
+        print("you hold no phone (`phone list`, then `phone use <name>`)")
+        return
+    p = load(name)
+    _, serial = adb_env(p)
+    props = {k: adb(p, "shell", "getprop", k).stdout.strip() for k in
+             ("ro.product.model", "ro.build.version.release", "sys.boot_completed")}
+    print(f"{name}: {serial}, {props['ro.product.model']} Android {props['ro.build.version.release']}, "
+          f"booted={props['sys.boot_completed'] == '1'}")
+
+
+def cmd_up(args):
+    p = load(args[0]) if args else die("usage: phone up <name>")
+    hook(p, "UP") or die(f"{args[0]} has no UP hook")
+
+
+def cmd_down(args):
+    name = args[0] if args else die("usage: phone down <name>")
+    held = lease(name)
+    who, _ = me()
+    if held and held.get("holder") != who and "--force" not in args:
+        die(f"{name} is in use by {held['label']}; not stopping it (--force)")
+    p = load(name)
+    hook(p, "DOWN") or die(f"{name} has no DOWN hook")
+    (LEASES / name).unlink(missing_ok=True)
+
+
+PASSTHROUGH = {"version", "help", "--version", "--help", "keygen"}
+REMOTE_SERVER_BLOCKED = {"kill-server", "start-server", "reconnect", "disconnect", "connect", "-a", "nodaemon"}
+
+
+def cmd_exec_adb(args):
+    """Run the real adb against the caller's leased phone (used by the adb wrapper)."""
+    first = next((a for a in args if not a.startswith("-")), "")
+    if first in PASSTHROUGH or not args:
+        os.execv(real_adb(), [real_adb(), *args])
+    name = my_phone()
+    if not name:
+        free = [n for n in names() if not lease(n)]
+        die("you hold no phone. `phone list` shows them; `phone use <name>` takes one"
+            + (f" (free: {', '.join(free)})" if free else ""), 2)
+    p = load(name)
+    if p.get("ADB_SERVER") and REMOTE_SERVER_BLOCKED & set(args):
+        die(f"{name} uses a shared adb server ({p['ADB_SERVER']}): '{' '.join(args)}' would affect everyone on it", 2)
+    os.utime(LEASES / name)   # using the phone keeps the lease alive
+    env, _ = adb_env(p)
+    os.execve(real_adb(), [real_adb(), *args], env)
+
+
+def cmd_setup(_args):
+    """Put `phone` and the adb wrapper on PATH; make sure a real adb exists (download Google's if needed)."""
+    import platform
+    import shutil
+    import tempfile
+    import urllib.request
+    import zipfile
+    here = Path(__file__).resolve().parent
+    STATE.mkdir(parents=True, exist_ok=True)
+    LEASES.mkdir(parents=True, exist_ok=True)
+    CONF.mkdir(parents=True, exist_ok=True)
+    found = next((c for c in (os.environ.get("TOWER_ADB"), STATE / "adb-real", STATE / "platform-tools" / "adb",
+                              "/usr/bin/adb") if c and Path(c).is_file()), None)
+    if not found:
+        if platform.machine() not in ("x86_64", "AMD64"):
+            die("no adb, and Google ships Linux platform-tools only for x86_64: install the `adb` package")
+        print(f"phone: downloading Android platform-tools from {PLATFORM_TOOLS}")
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "platform-tools.zip"
+            urllib.request.urlretrieve(PLATFORM_TOOLS, archive)
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(tmp)
+            shutil.rmtree(STATE / "platform-tools", ignore_errors=True)
+            shutil.move(str(Path(tmp) / "platform-tools"), STATE / "platform-tools")
+        (STATE / "platform-tools" / "adb").chmod(0o755)
+        found = STATE / "platform-tools" / "adb"
+    bin_dir = HOME / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("phone", "adb"):
+        link = bin_dir / name
+        if link.exists() and not link.is_symlink():
+            print(f"phone: {link} exists and is not ours; left alone")
+            continue
+        link.unlink(missing_ok=True)
+        link.symlink_to(here / name)
+    example = here.parent / "phone.conf.example"
+    if not names() and example.exists():
+        print(f"phone: no phones yet. Describe one in {CONF}/<name>.conf, e.g.:\n\n{example.read_text()}")
+    print(f"phone: ready (adb: {found}). `phone list` shows the phones; each online one also has a tab.")
+
+
+COMMANDS = {"list": cmd_list, "ls": cmd_list, "use": cmd_use, "release": cmd_release, "status": cmd_status,
+            "up": cmd_up, "down": cmd_down, "exec-adb": cmd_exec_adb, "setup": cmd_setup}
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        sys.exit(0)
+    fn = COMMANDS.get(sys.argv[1]) or die(f"unknown command {sys.argv[1]} (see phone --help)")
+    fn(sys.argv[2:])

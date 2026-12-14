@@ -1,0 +1,19 @@
+[Unit]
+Description=Shared Chrome for browser tabs and agents (DevTools on 127.0.0.1:9222)
+
+[Service]
+# A visible window on the desktop session (BROWSER_TMUX_DISPLAY), using the desktop's signed-in profile
+# moved to chrome-google: Chrome refuses remote debugging on its default profile folder. The desktop
+# variables let Chrome unlock the profile's keyring, so saved passwords and cookies decrypt.
+Environment=DISPLAY=${BROWSER_TMUX_DISPLAY} XAUTHORITY=${BROWSER_TMUX_XAUTHORITY}
+Environment=XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=${BROWSER_TMUX_DESKTOP} DESKTOP_SESSION=${BROWSER_TMUX_DESKTOP_SESSION}
+# The DevTools port listens on localhost only; the browser page reaches it through Caddy (owner-only),
+# and agents use it via chrome-devtools-mcp --browserUrl.
+ExecStart=/usr/bin/google-chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+  --remote-allow-origins=https://${BROWSER_TMUX_HOST} --user-data-dir=%h/.local/share/browser-tmux/chrome-google \
+  --password-store=gnome-libsecret --no-first-run --no-default-browser-check
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

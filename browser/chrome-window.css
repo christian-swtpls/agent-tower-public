@@ -1,0 +1,147 @@
+/* The shared Chrome window, streamed from the desktop session. */
+.phone-tabs button.phone-chrome-tab { border-style: dashed; }
+.phone-tabs button.phone-chrome-tab.phone-chrome-active { background: #9fd3ff; border: 1px solid #9fd3ff; color: #10202e; }
+/* While Chrome is showing, the active tmux tab looks like any other tab. */
+.chrome-mode .phone-tabs button[aria-current]:not(.phone-chrome-tab) { background: #272c34; border-color: #3c424c; color: inherit; }
+.chrome-mode #terminal-container { display: none !important; }
+.chrome-mode .phone-terminal-keyboard { display: none; }
+
+.chrome-view {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+  background: #0f1115;
+}
+.chrome-view[hidden] { display: none; }
+.chrome-screen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Receives typing for Chrome; on screen but invisible so phones open their keyboard. */
+.chrome-keys {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  font-size: 16px; /* stops iOS zooming on focus */
+}
+.chrome-message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #aeb6c2;
+  font: 14px system-ui, sans-serif;
+  pointer-events: none;
+}
+.chrome-message[hidden] { display: none; }
+/* Phone controls: touch / trackpad mode and the keyboard, bottom right over the picture. */
+.chrome-controls {
+  position: absolute; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); display: flex; gap: 8px; z-index: 2;
+}
+.chrome-controls button {
+  min-height: 40px; padding: 0 12px; border: 1px solid #3c424c; border-radius: 20px;
+  background: #181b20e6; color: #eaedf2; font: 600 14px system-ui, sans-serif; cursor: pointer;
+}
+.chrome-controls .chrome-mode-toggle[aria-pressed="true"] { border-color: #9fd3ff; color: #9fd3ff; }
+@media (hover: hover) and (pointer: fine) { .chrome-controls { display: none; } }
+/* The trackpad cursor, drawn here so it moves without waiting for the stream. */
+.chrome-cursor {
+  position: absolute; left: 0; top: 0; width: 20px; height: 28px; pointer-events: none; z-index: 1;
+  margin: -1.5px 0 0 -1.5px;   /* the arrow's tip sits on the cursor position */
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='28' viewBox='0 0 20 28'%3E%3Cpath d='M1.5 1.5v21l5.2-5 3.6 8.3 3.4-1.5-3.5-8.2h7.3z' fill='%23fff' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat;
+  filter: drop-shadow(0 1px 1px #0008);
+}
+.chrome-cursor[hidden] { display: none; }
+
+/* Chrome beside the terminal: tab bar across the top, terminal left, divider, Chrome right. */
+.phone-tabs button.phone-chrome-split-toggle { flex: none; min-width: 36px; padding: 0 8px; font-size: 17px; line-height: 1; }
+.phone-tabs button.phone-chrome-split-toggle[aria-pressed="true"] { border-color: #9fd3ff; color: #9fd3ff; }
+.phone-tabs button.phone-chrome-tab.phone-chrome-split:not(.phone-chrome-active) { border-color: #9fd3ff; }
+@media (max-width: 699px) { .phone-tabs button.phone-chrome-split-toggle { display: none; } }
+body.phone-terminal.chrome-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6px var(--chrome-split-width, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr);
+}
+body.chrome-split > * { grid-column: 1 / -1; }
+body.chrome-split > #terminal-container { grid-row: 2; grid-column: 1; }
+body.chrome-split > .chrome-split-divider { grid-row: 2; grid-column: 2; }
+body.chrome-split > .chrome-view { grid-row: 2; grid-column: 3; }
+/* The 🌐 Chrome tab itself still shows Chrome alone. */
+body.chrome-split.chrome-mode > .chrome-view { grid-column: 1 / -1; }
+body.chrome-split.chrome-mode > .chrome-split-divider { display: none; }
+.chrome-split-divider {
+  cursor: col-resize; touch-action: none; background: #272c34;
+  border-left: 1px solid #353a43; border-right: 1px solid #353a43;
+}
+.chrome-split-divider:hover, .chrome-split-dragging .chrome-split-divider { background: #9fd3ff; }
+.chrome-split-divider[hidden] { display: none; }
+.chrome-split-dragging, .chrome-split-dragging * { cursor: col-resize !important; user-select: none; }
+.chrome-split-dragging .chrome-view { pointer-events: none; }
+
+/* More than one Chrome window: "⧉N" in the 🌐 tab opens a list of them. */
+.phone-chrome-windows {
+  display: inline-block; margin-left: 8px; padding: 3px 7px; border-radius: 6px; vertical-align: 1px;
+  background: color-mix(in srgb, currentColor 12%, transparent); font: 600 12px system-ui, sans-serif;
+  line-height: 1.2; cursor: pointer;
+}
+.phone-chrome-windows[hidden] { display: none; }
+.phone-chrome-windows:hover, .phone-chrome-windows[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+.phone-chrome-windows.chrome-windows-new { animation: chrome-windows-flash 1.2s ease-out 2; }
+@keyframes chrome-windows-flash { 0%, 60% { background: #9fd3ff; color: #101317; } 100% { background: transparent; } }
+.chrome-windows-menu {
+  position: fixed; z-index: 50; margin: 0; padding: 4px; list-style: none;
+  width: max-content; max-width: min(420px, calc(100vw - 16px)); background: #181b20f2;
+  border: 1px solid #3c424c; border-radius: 10px; box-shadow: 0 6px 20px #0008;
+}
+.chrome-windows-menu[hidden] { display: none; }
+.chrome-windows-menu { overflow-y: auto; min-width: 260px; }
+.chrome-windows-menu .chrome-menu-heading {
+  display: flex; align-items: center; gap: 4px; padding: 8px 6px 2px 10px; color: #9aa3b0;
+  font: 600 11px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em;
+}
+.chrome-windows-menu .chrome-menu-heading span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chrome-windows-menu .chrome-menu-heading:first-child { padding-top: 4px; }
+.chrome-windows-menu button.chrome-menu-action {
+  width: auto; flex: none; padding: 2px 8px; color: #9aa3b0; font-size: 13px; text-transform: none;
+}
+.chrome-windows-menu button.chrome-menu-action:hover { color: #eaedf2; }
+.chrome-windows-menu button.chrome-menu-tab { padding-left: 18px; }
+.chrome-windows-menu button {
+  display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none;
+  color: #eaedf2; font: 500 13px system-ui, sans-serif; text-align: left; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chrome-windows-menu button:hover, .chrome-windows-menu button:focus-visible { background: #2a2f37; }
+.chrome-windows-menu { max-width: min(460px, calc(100vw - 16px)); }
+.chrome-windows-menu .chrome-menu-window, .chrome-windows-menu .chrome-menu-row {
+  display: flex; align-items: center; gap: 2px; min-width: 0;
+}
+.chrome-windows-menu .chrome-menu-window { margin-top: 4px; }
+.chrome-windows-menu .chrome-menu-window:first-child { margin-top: 0; }
+.chrome-windows-menu button.chrome-menu-window-name { flex: 1; min-width: 0; font-weight: 600; }
+.chrome-windows-menu .chrome-menu-row button.chrome-menu-tab { flex: 1; min-width: 0; }
+.chrome-windows-menu .chrome-menu-owner {
+  flex: none; max-width: 140px; width: auto; padding: 2px 6px; border-radius: 4px; background: #262b33;
+  color: #9aa3b0; font: 500 11px system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chrome-windows-menu button.chrome-menu-owner:hover { color: #eaedf2; background: #343a44; }
+.chrome-windows-menu button.chrome-menu-close { padding: 2px 8px; }
+.chrome-windows-menu button.chrome-menu-close:hover { color: #ff8a80; }

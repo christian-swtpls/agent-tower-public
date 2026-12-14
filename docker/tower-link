@@ -1,0 +1,26 @@
+#!/bin/sh
+# tower-link <url>: the tower's BROWSER. Opens the link as a new tab in the tower's own Chromium (the 🌐 Chrome tab),
+# where every sign-in happens: logins that redirect to localhost (gcloud) only complete there. Also prints the link.
+# Run from an agent's tmux pane (directly, or as BROWSER when Claude Code opens a link itself), it also notes which
+# pane and session opened the tab, so the 🌐 menu lists the tab under that agent (browser/tab_owners.py).
+[ -n "$1" ] || { echo "usage: tower-link <url>" >&2; exit 2; }
+# Encoded: /json/new decodes its query and keeps only the part before the first "&", which cut every sign-in URL
+# (gcloud got "Missing required parameter: scope" or redirect_uri_mismatch).
+url=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1" 2>/dev/null) || url=$1
+reply=$(curl -fsS -X PUT "http://127.0.0.1:9222/json/new?$url" 2>/dev/null)
+if [ -n "$reply" ]; then
+  printf '\n  Opened in the 🌐 Chrome tab: %s\n\n' "$1" >&2
+  id=$(printf '%s\n' "$reply" | sed -n 's/^ *"id": *"\([0-9A-F]\{32\}\)".*/\1/p' | head -n 1)
+  log=$HOME/.local/share/browser-tmux/link-owners.jsonl   # next to tab-owners.json (window_bar.py)
+  session=$(printf '%s' "${CLAUDE_CODE_SESSION_ID:-}" | tr -cd 'A-Za-z0-9-')
+  pane=$(printf '%s' "${TMUX_PANE:-}" | tr -cd '%0-9')
+  if [ -n "$id" ] && [ -n "$pane" ] && [ -d "$(dirname "$log")" ]; then
+    printf '{"id": "%s", "pane": "%s", "session": "%s", "ts": %s}\n' "$id" "$pane" "$session" "$(date +%s)" >> "$log"
+    # Keep the log short: closed tabs never come back, so only recent lines matter.
+    if [ "$(wc -l < "$log")" -gt 400 ]; then
+      tail -n 200 "$log" > "$log.tmp.$$" && mv "$log.tmp.$$" "$log"
+    fi
+  fi
+else
+  printf '\n  Open this in the 🌐 Chrome tab: %s\n\n' "$1" >&2
+fi

@@ -1,0 +1,141 @@
+# Browser terminal
+
+Your tmux session in a browser, built for phones as well as desktops. Next to the terminal it shows a live, clickable view of a shared Chrome that your coding agents (Claude Code, Codex) drive, so you can watch them browse and take over at any time.
+
+## What you get
+
+**Tabs for tmux windows**
+- One tab per window; tap to switch, drag a tab to reorder it.
+- A session dropdown at the left switches the page to another tmux session of the same workspace: folders listed under `workspaces` in Agent Tower's config (e.g. a second identity's `~/research_projects`) are kept apart, so a session started in one sees only that workspace's sessions, waiting dots, Resume list and Tower. Each browser tab keeps its own session in the URL (`?arg=<session>`).
+- Long-press a tab (or right-click, or hold the mouse half a second) for its menu: rename, new tab (Claude, Codex, OpenCode, Shell or Browser, with a session name; Resume a past session; Tower goes to the session's dashboard tab, opening one if it has none), split side by side or top/bottom, unsplit, close. Single-key shortcuts work while the menu is open.
+- A split tab (2+ panes) shows a small ✕ in the top-right corner of every pane (click or tap). A shell pane closes at once; a pane running Claude or Codex asks first. The page places the buttons from `GET /tmux-windows?layout=<window id>` (tmux's pane geometry) and the terminal's cell size; `close-pane` is a tab action that runs `tmux kill-pane`.
+- Each agent tab shows its model and how full its context window is ("Opus 5.5 | 16%"), read from the newest turn in the session's transcript (Codex reports its own window size).
+- For Claude or Codex, the new-tab field takes a name or a prompt. A few words are the tab's name. Anything longer, or more than one line, is a prompt: the agent starts working on it, and Haiku (`claude -p`, with hooks and MCP off) names the tab within a couple of seconds. Shift+Enter adds a line.
+- Sandbox boxes: each entry in `~/.config/agent-tower/boxes.toml` (start from [examples/boxes.toml](../examples/boxes.toml)) shows up under a **📦 Sandboxes** button in the new-tab form (the list opens when you press it). A box runs an agent in its own Docker container. It takes a name or a prompt, like Claude. The file is re-read every time the form opens. A box whose image or env file is missing shows greyed out, and its tooltip says why. The tab shows "📦 <label>" under its name while the container runs (tmux window option `@box`). Closing the tab removes the container (containers carry the label `agent-tower.tab=<window id>`).
+
+  ```toml
+  [agent]                      # id: lowercase, used in container names
+  label    = "My agent"           # button text (default: the id)
+  image    = "my-agent:dev" # required
+  env_file = "~/.config/my-agent/agent.env"
+  volumes  = ["my-agent-npm:/home/user/.npm",          # docker -v specs; ~ expands on the host side
+              "my-agent-claude:/home/user/.claude/projects"]
+  workdir  = "~"                                         # inside the box
+  command  = "claude --dangerously-skip-permissions"     # the default; codex or any other command works too
+  ```
+
+  The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
+- On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab, `R` rename, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
+- Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state, one
+  of five:
+
+  | Dot | State |
+  |---|---|
+  | yellow (red after 15 min) | needs you: a permission prompt or question is open, a pane set `@needs_you`, or the agent reported a blocker and sits idle |
+  | blue | working: generating, in a tool, or background shells / subagents that resume by themselves (the tooltip says which) |
+  | grey ring | idle: the turn finished, waiting for your next message |
+  | grey | stale: says working, but no events for 15 min |
+  | grey square | dead: the agent process is gone |
+
+  The **top bar** is attention only: yellow / red when you are needed, white (and a **bold** name) when a turn
+  finished since you last had the tab open. Nothing animates. The line under the name is the `@needs_you` text,
+  else the open prompt, else the blocker, else the agent's last question (or the first line of its answer); the
+  model and context use move to the tooltip then. Renaming a tab from its menu locks the name, so agents'
+  `agent_set_tab` leaves it alone.
+- A badge after the name counts what runs now: ⚙ tool calls still running plus background shells, 🤖 subagents.
+- **Tab groups**, like Chrome's: tabs a session started with `/delegate` sit right after their supervisor's tab, in
+  its colour, joined by a coloured bar along their bottom edge (nested delegations follow their own supervisor). The
+  chip on the supervisor's tab (‹) folds the group into it ("+3"); a folded tab that needs you, works or finished a
+  turn puts its dot on the chip, and the tab you are on always stays visible. Folding is kept per browser. Only the
+  order shown changes: tmux keeps its window numbers, so a group's numbers can jump (5, 9, 11, 12), and
+  Ctrl+Alt+1–9 count the tabs you see. Dragging a tab out of a group moves its tmux window but it still shows with
+  its group.
+- **Tower control:** the logo tab opens a page instead of a terminal (`tower-control.js`), in sub-tabs: Overview (what needs you, tower, sign-ins, Claude and Codex subscription usage, sessions without a tab), [Cron](../README.md#cron-jobs) (add, edit, run now, pause, the run log), Changes, Repos and System. **Terminal home pane** goes to the old home pane. A red dot on the logo means a cron run failed, `jobs.toml` has a bad entry or no scheduler runs.
+- The yellow dot turns red after 15 minutes. Hidden tabs show as a count at the bar's edge, other sessions as a dot in the dropdown, and the page title carries the total. This needs [Agent Tower](../README.md).
+- On a phone, swiping in any tab scrolls the pane under your finger. Hold a finger still for half a second, then drag, to select text; letting go copies it. A window named `tower` or `Agent Tower` also keeps the keyboard hidden until you tap ⌨.
+
+**Terminal**
+- Switching tabs puts the cursor in the terminal.
+- A small meter at the right of the tab bar shows the machine's CPU and RAM use (yellow from 75 %, red from 90 %); hover it for load average and GB.
+- Copying a selection inside the terminal (tmux or Claude Code) reaches your device's clipboard.
+- Pasting an image uploads it and pastes its file path, which Claude Code and Codex attach as an image.
+- Pasting an image into the new tab's "Name or prompt" box (Claude or Codex) puts its file path into the prompt, so the agent starts with the image.
+- Speech input in that box: press 🎤 and speak (on a computer also: hold Space at the end of the box, or hold the mouse on it for half a second); you can type in between; tap 🎤 or the box to stop, or press Enter to open the tab with what you said. On a phone a long press on the box stays the phone's own (select, paste). Not in Resume, whose box searches as you type. It uses the browser's own speech recognition (Chrome: Google's, Safari: Apple's; free, no key; the audio goes to that company, not through the Tower). Browsers without it (Firefox) show no 🎤; on a phone the keyboard's mic key works too.
+
+**Web tabs**
+
+- A tab can show a local web app, such as JupyterLab, MLflow or a dashboard, as a real page in a frame instead of
+  the terminal. It runs at full speed, unlike the streamed 🌐 Chrome tab. New tab → **Jupyter** starts JupyterLab in
+  that tab's folder (in a uv project with the project's packages) and shows it once it answers.
+- Jupyter tabs come with real-time collaboration and `jupyter-mcp-tools`, and opening one points Claude Code's
+  user-scope `jupyter` MCP server (jupyter-mcp-server) at it, so agents edit and run cells in the same live notebook
+  you see, instead of writing the file under you (autosave would undo that). The newest Jupyter tab wins; a running
+  session picks it up with `/mcp`. A `jupyter` MCP server you set up for something else is left alone. Jupyter opens
+  in the dark theme unless you chose another one.
+- Any server can do it: run it on a local port under the base path `/apps/<port>/` and mark its tab with
+  `tmux set-option -w -t "$TMUX_PANE" @web /apps/<port>/`. The front door (`Caddyfile`, `docker/Caddyfile`)
+  proxies `/apps/<port>/` to `127.0.0.1:<port>` (port 1000 or above) behind the same sign-in as everything else,
+  and only those pages may be framed, and only by this page. Keep the app's own auth (Jupyter: its token, which the
+  frame's first load signs in with), since other programs on the machine can reach the port directly.
+- The tab menu's **Show terminal** (V) swaps to the terminal running the server, and back. The tab keeps running the
+  server, so closing it stops the app. Each tab's page keeps its state while you switch tabs. Ctrl+Alt shortcuts
+  still work while the page has focus.
+
+**🌐 Chrome tab**
+- A live picture of the shared Chrome's window, with Chrome's own tabs, address bar and dialogs: passkeys, password autofill, permission prompts.
+- Clicks, scrolling and typing go to Chrome. On a phone, tap to click and drag to scroll. Cmd+C copies Chrome's selection to your device, and Cmd+V types your clipboard into Chrome.
+- Agents use the same Chrome through the `chrome-devtools` MCP server, so their pages appear in this window.
+- **Chrome's windows and tabs, and who opened them.** The chip on the 🌐 tab (⧉N with more than one Chrome window, else ▾) lists each Chrome window (● the one in front) with the tabs it holds. Each tab is labelled with who opened it: an agent's tmux tab (click the label to go there) or "you". Click a tab to bring it to the front, or a window to raise it. ✕ closes one tab; on a window it closes the window and all its tabs (asking first with several tabs, and on Chrome's last window). A window without tabs, such as Chrome's profile picker, is named as such and can be closed too. Agent tabs show 🌐N for the pages they opened; a tab's menu (long-press or right-click) lists those pages, to show or close one, or close all. Owners come from three signals, surest first: `tower-link` (every session's `BROWSER`, so it also catches links Claude Code opens itself, such as artifact previews) records the tab it opened with its pane and session in `link-owners.jsonl`; a popup takes the owner of the page that opened it; otherwise a page that appears while one session's `chrome-devtools` call runs belongs to that session (overlapping agents: the URL decides, else "not sure"). Pages open before the window-bar service started stay unknown. Owners are kept in `~/.local/share/browser-tmux/tab-owners.json`. Which window a tab is in comes from DevTools (`browser/cdp.py`), matched to the X window of the same place and size.
+- **House rules for agents' tabs** (tabs you opened are never touched):
+  - **Closed with their tmux tab,** however it goes away: from the menu, the agent exiting, `exit`, a killed window.
+  - **At most 3 per session** (`BROWSER_TMUX_AGENT_TAB_CAP` in `browser-tmux.env`, 0 = off): opening a 4th closes that session's oldest.
+  - **Closed when the work ends:** once the session ended (exit, `/clear`) or has not used Chrome for 4 h (`BROWSER_TMUX_AGENT_TAB_IDLE_H`, 0 = never). Pages `tower-link` opened for you, such as sign-ins, are exempt from the cap and this rule.
+  - **Own tabs only:** a synchronous hook (`agent-tower hook --chrome-guard`) refuses `navigate_page` and `close_page` on a tab the user or another session opened, with the reason. It maps the tool's `pageId` to a Chrome tab through the session's latest page list, and lets the call through whenever it can't tell.
+- **Links that only work here open in the shared Chrome.** A click on a terminal link normally opens it in the browser showing the page (the laptop or phone). A link to `localhost`/`127.0.0.1`, or a sign-in whose `redirect_uri` points there (e.g. `gcloud auth login` → `localhost:8085`), would fail there, so it opens in the shared Chrome and the 🌐 tab comes to the front. Other links open as before. OSC 8 hyperlinks (short text, long URL) work too: `attach-session.sh` turns on tmux's `hyperlinks` feature, and they open without xterm's confirmation prompt (http/https only).
+- **A pane can ask for you (`@needs_you`).** For waits the hooks can't see (a sign-in in progress, a command staged for you, a script asking for confirmation), any program can set `tmux set-option -p @needs_you "paste the code in the browser"` on its pane and unset it with `tmux set-option -pu @needs_you`. Meanwhile the tab is marked as needing input, with `⏳ <text>` under its name.
+
+**📱 Device tabs (Android)**
+- Every Android device the tower's adb can reach gets its own tab: a live picture of its screen. Tap, long-press, drag to swipe, scroll with the mouse wheel, ◁ ○ ▢ for Back, Home and Recents, and a text field that types on the device (plain ASCII; Enter sends, Enter on an empty field presses Enter).
+- Which devices: those on the tower's own adb server (in a container that means `adb connect host:port` ones: a cloud emulator, a phone with wireless debugging) and phones in `~/.config/phones/<name>.conf` behind another machine's adb server (`ADB_SERVER=host:port`, e.g. a Mac running emulators; only its configured `SERIAL` is shown). The `phone` command and the `android-phone` skill (`skills/android-phone`) describe, lease and release them; a tab shows who holds the lease.
+- The picture comes from the device (`devices.py`): `screenrecord` streams H.264 over adb, which also works through a remote adb server, and ffmpeg turns it into JPEG frames pulled like the Chrome tab's. After a change or a tap, once the screen has been quiet for 0.6 s, one real screenshot shows its exact resting state (the stream alone stops one frame short). Devices whose screenrecord fails fall back to screenshots. Input goes through one long-lived `adb shell` per device.
+- adb: `$TOWER_ADB`, `~/.local/share/phones/` (`phone setup` downloads Google's platform-tools there on x86_64), or the image's `/usr/bin/adb`.
+
+## How it fits together
+
+| Piece | Role |
+|---|---|
+| `browser-tmux-terminal.service` | ttyd serves the terminal; `attach-session.sh` attaches to the session named in the URL. |
+| `browser-tmux-window-bar.service` | `window_bar.py` serves the page (ttyd's page plus `window-bar.*`, `chrome-window.*` and `device-tabs.*`), changes tmux windows, streams the desktop (`desktop.py`: ffmpeg x11grab, xdotool input) and Android devices (`devices.py`: adb screenrecord and input). |
+| `browser-tmux-chrome.service` | One visible Chrome on the desktop session with DevTools on `127.0.0.1:9222`. |
+| `browser-tmux-access.service` | Caddy on a Unix socket: lets in only the configured Tailscale login, and routes `/cdp/` to Chrome's DevTools. |
+| `agent-rules.md` | Tells Claude Code and Codex to use the shared Chrome; `install.sh` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. |
+
+## Install
+
+You need Linux with systemd user services, tmux, Python 3, Google Chrome, a desktop session (for example Amazon DCV or any X11 desktop), and Tailscale. For the agent setup you also need Node.js (`npx`).
+
+1. Put the [ttyd](https://github.com/tsl0922/ttyd) and [Caddy](https://caddyserver.com) binaries in `~/.local/share/browser-tmux/`.
+2. Run `./install.sh` once. It creates `~/.local/share/browser-tmux/browser-tmux.env` from `browser-tmux.env.example` and stops.
+3. Fill in that file: your tmux session, Tailscale host name and login, and the desktop display Chrome should use. It stays private: it is outside the repo, with mode 600.
+4. Run `./install.sh --apt` (the flag installs ffmpeg, xdotool and xclip). Add `--adopt-chrome-profile` to give the shared Chrome your desktop's signed-in profile, with its saved passwords, passkeys and logins; quit the desktop Chrome first.
+5. Serve it on your tailnet: `tailscale serve --bg unix:$HOME/.local/share/browser-tmux/access.sock`, then open the HTTPS URL it prints.
+
+Enable tmux mouse mode for the session, so clicks and touches reach the panes. To see agents in the tab bar, install Agent Tower and run `agent-tower ui` in a window named `tower`.
+
+Rerun `./install.sh` after pulling changes. It copies what changed and restarts only the affected services. It never restarts Chrome itself, because that closes your windows; it tells you when Chrome needs a restart. `--no-agents` skips the Claude Code and Codex setup.
+
+## Security
+
+- Only the Tailscale login in `BROWSER_TMUX_OWNER` gets in. Caddy checks the identity Tailscale Serve supplies, so keep `access.sock` local and use Serve only within your tailnet.
+- The page gives that login a writable terminal and full control of the shared Chrome.
+- Chrome's DevTools port accepts only connections from this machine, and only from the `https://$BROWSER_TMUX_HOST` page (`--remote-allow-origins`). Any local process can still drive the browser, logged-in sessions included.
+- Pasted images are kept in `~/.local/share/browser-tmux/pastes/` for 7 days.
+- The page also gives that login full control of every device in a 📱 tab. adb itself has no real authentication: keep devices on a private network (Tailscale, a VPC, a tunnel); `phone` refuses public addresses.
+
+## Notes
+
+- Chrome refuses remote debugging on its default profile folder, so `--adopt-chrome-profile` moves `~/.config/google-chrome` to `~/.local/share/browser-tmux/chrome-google` and links it back. Opening Chrome on the desktop then opens a window in the shared Chrome.
+- Chrome finds its keyring (and so can decrypt saved passwords and cookies) through the desktop variables in the env file.
+- `terminal.html` is ttyd's own page. Delete it and rerun `install.sh` after updating ttyd.
+- The Chrome tab captures the largest visible Chrome window at 12 frames a second, about 1 MB/s, only while the tab is open.

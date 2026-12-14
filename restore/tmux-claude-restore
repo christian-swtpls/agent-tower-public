@@ -1,0 +1,24 @@
+#!/bin/bash
+# tmux-resurrect post-restore hook: reopen each pane's Claude or Codex conversation.
+D=~/.local/state/tmux-claude
+# Browser tabs' views (<session>__<id>) come back from the save without a client: drop them.
+tmux list-sessions -F '#S' | grep -E '__[a-z0-9]+$' | while read -r view; do tmux kill-session -t "=$view"; done
+restore() {   # <command template> < tsv
+while IFS=$'\t' read -r pos sid cwd flags; do
+  [ -n "$sid" ] || continue
+  tmux display -p -t "$pos" '#{pane_current_command}' 2>/dev/null | grep -qE '^(bash|zsh|sh)$' || continue  # only into an idle shell
+  tmux send-keys -t "$pos" "cd $(printf %q "$cwd") && $(printf "$1" "$flags" "$sid")" Enter
+done
+}
+[ -s "$D/last.tsv" ] && restore 'claude %s--resume %s' < "$D/last.tsv"
+[ -s "$D/last-codex.tsv" ] && restore 'codex resume %s%s' < "$D/last-codex.tsv"
+# The Tower dashboard tab comes back as a shell (resurrect does not restart programs): start it again.
+tmux list-panes -a -F '#{pane_id}	#{window_name}	#{pane_current_command}' |
+while IFS=$'\t' read -r pane name cmd; do
+  [[ "${name,,}" =~ ^(agent\ )?tower$ && "$cmd" =~ ^(bash|zsh|sh)$ ]] && tmux send-keys -t "$pane" "agent-tower" Enter
+done
+# At boot tmux-boot.service starts the server with a placeholder session so the restore can run; drop it now.
+if tmux has-session -t =boot-restore 2>/dev/null && [ "$(tmux list-sessions | wc -l)" -gt 1 ]; then
+  tmux kill-session -t =boot-restore
+fi
+exit 0

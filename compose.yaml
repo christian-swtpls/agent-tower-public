@@ -1,0 +1,43 @@
+# agent-tower in Docker: one tower per account (profile), each with its own port, logins, memory, sessions
+# and Chrome. They share nothing. Start with:
+#   cp docker/tower.env.example docker/work.env   # and fill it in (chmod 600)
+#   docker compose up -d
+# then open http://localhost:8081 (user "tower"). Add a profile by copying the service block below.
+x-tower: &tower
+  image: ${TOWER_IMAGE:-agent-tower:latest}   # or a published one, e.g. ghcr.io/<owner>/agent-tower:v0.2
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  restart: unless-stopped
+  init: false            # the image runs tini itself
+  shm_size: 1gb          # Chrome
+  security_opt:
+    - no-new-privileges:true
+  networks: [tower-net]
+
+services:
+  work:
+    <<: *tower
+    hostname: work
+    env_file: docker/work.env
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: ["work-home:/home/user"]
+
+  # research:
+  #   <<: *tower
+  #   hostname: research
+  #   env_file: docker/research.env
+  #   ports: ["127.0.0.1:8082:8080"]
+  #   volumes: ["research-home:/home/user"]
+
+# Its own network, so a host firewall rule can single the towers out. On an EC2 host, keep them away from the
+# instance role:  iptables -I DOCKER-USER -s 172.30.0.0/24 -d 169.254.169.254 -j REJECT
+networks:
+  tower-net:
+    name: tower-net
+    ipam:
+      config: [{subnet: 172.30.0.0/24}]
+
+volumes:
+  work-home:
+  # research-home:

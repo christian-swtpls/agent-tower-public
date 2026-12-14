@@ -1,0 +1,50 @@
+{
+	admin off
+	auto_https off
+	# Long-lived streams would hold a stop or reload open; cut them after 2 s.
+	grace_period 2s
+}
+
+http://:80 {
+	bind unix/${HOME}/.local/share/browser-tmux/access.sock
+	@owner header Tailscale-User-Login "${BROWSER_TMUX_OWNER}"
+	header Cache-Control "no-store"
+	header X-Frame-Options "DENY"
+	handle @owner {
+		@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+		# Web tabs (browser/web-tabs.js): /apps/<port>/… goes to a server on 127.0.0.1:<port>, port 1000 or above, for
+		# the owner only like everything here. The path is kept, so the server must run under that base path. Only these
+		# pages may be framed, and only by this page; everything else keeps X-Frame-Options DENY.
+		@app path_regexp app ^/apps/([1-9][0-9]{3,4})/
+		handle @app {
+			header X-Frame-Options "SAMEORIGIN"
+			reverse_proxy 127.0.0.1:{re.app.1} {
+				flush_interval -1
+				header_up -Tailscale-*
+			}
+		}
+		# Shared Chrome's DevTools endpoint, for the browser tabs. Chrome only accepts a local Host.
+		handle_path /cdp/* {
+			reverse_proxy 127.0.0.1:9222 {
+				header_up Host 127.0.0.1:9222
+				header_up -Tailscale-*
+			}
+		}
+		handle @toolbar {
+			reverse_proxy unix/${HOME}/.local/share/browser-tmux/window-bar.sock {
+				# The desktop stream is a never-ending response; pass frames on as they come.
+				flush_interval -1
+				header_up -Tailscale-*
+			}
+		}
+		handle {
+			reverse_proxy unix/${HOME}/.local/share/browser-tmux/terminal.sock {
+				header_up Host ${BROWSER_TMUX_HOST}
+				header_up -Tailscale-*
+			}
+		}
+	}
+	handle {
+		respond "Connect with your authorized Tailscale account." 403
+	}
+}

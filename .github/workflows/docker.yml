@@ -1,0 +1,166 @@
+name: docker
+
+# Build the tower image and smoke-test it: sign-in, tabs, a new tab, Chrome's DevTools and the Chrome stream.
+# A green push to master is released: the next patch tag (v0.7.1 -> v0.7.2) is pushed and the image published
+# for it, unless the commit message says [no release]. A hand-pushed version tag (v0.8.0, ...) is published too.
+# See docs/releasing.md.
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    paths: [docker/**, browser/**, src/**, compose.yaml, .dockerignore, .github/workflows/docker.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: agent-tower:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # One index + one manifest per platform per release; no attestation manifests cluttering the package.
+          provenance: false
+      - name: Start
+        run: |
+          docker run -d --name tower -p 127.0.0.1:8081:8080 --shm-size 1g \
+            --security-opt no-new-privileges:true -e TOWER_PASSWORD=smoke agent-tower:test
+          for i in $(seq 60); do
+            curl -s -o /dev/null -u tower:smoke http://localhost:8081/ && break
+            sleep 1
+          done
+          docker logs tower
+      - name: Smoke test
+        run: |
+          set -x
+          base=http://localhost:8081
+          auth=(-u tower:smoke)
+          # Signed out: refused.
+          test "$(curl -s -o /dev/null -w '%{http_code}' $base/)" = 401
+          # The page, with the window bar.
+          curl -fsS "${auth[@]}" $base/ | grep -q 'data-agent="sandboxes"'
+          # tmux tabs: the Tower and a shell.
+          curl -fsS "${auth[@]}" "$base/tmux-windows?session=main" | tee windows.json
+          grep -q '"tower"' windows.json
+          first=$(jq -r '[.. | objects | select(has("id")) | .id][0]' windows.json)
+          # A new shell tab. Origin must name the Host the page was served from.
+          curl -fsS "${auth[@]}" -X POST -H 'Content-Type: application/json' -H "Origin: $base" \
+            -d "{\"session\":\"main\",\"action\":\"new\",\"window\":\"$first\",\"agent\":\"shell\"}" $base/tmux-windows
+          # A foreign Origin is refused.
+          test "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" -X POST -H 'Content-Type: application/json' \
+            -H 'Origin: http://evil.example' -d '{}' $base/tmux-windows)" = 403
+          test "$(docker exec tower tmux list-windows -t main | wc -l)" = 3
+          # Chrome: DevTools through Caddy, and a frame of its screen.
+          curl -fsS "${auth[@]}" $base/cdp/json/version | grep -q '"Browser"'
+          for i in $(seq 20); do
+            curl -fsS "${auth[@]}" -o frame.jpg "$base/desktop/frame" && break
+            sleep 1
+          done
+          test "$(head -c 2 frame.jpg | od -An -tx1 | tr -d ' ')" = ffd8
+          # Tower: hooks, MCP and database in place.
+          docker exec tower agent-tower doctor
+          # Hot rollout plumbing: services run through svc.sh with pid files; claude/codex go through the wrapper.
+          docker exec tower tower-update --status
+          # amd64 runs Google Chrome (account sign-in and sync work), not Debian's Chromium.
+          docker exec tower tower-browser --version | grep -q "Google Chrome"
+          test "$(docker exec tower sh -c 'command -v claude')" = /opt/agent-tower/bin/claude
+          docker exec tower claude --version
+          old=$(docker exec tower cat /home/user/.local/share/browser-tmux/window-bar.pid)
+          docker exec tower sh -c 'kill $(cat ~/.local/share/browser-tmux/window-bar.pid)'
+          for i in $(seq 20); do
+            new=$(docker exec tower cat /home/user/.local/share/browser-tmux/window-bar.pid)
+            [ "$new" != "$old" ] && curl -fsS "${auth[@]}" "$base/tmux-windows?session=main" >/dev/null && break
+            sleep 1
+          done
+          test "$new" != "$old"
+          # CLIs agents log in with.
+          docker exec tower sh -c 'gh --version | head -1 && gcloud --version | head -1 && aws --version'
+      - name: Keep the Chrome frame
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-frame
+          path: frame.jpg
+          if-no-files-found: ignore
+      - name: Logs
+        if: always()
+        run: docker logs tower 2>&1 | tail -100
+
+  # Tag the next patch version. A tag pushed with GITHUB_TOKEN starts no workflow, so publish runs in this run.
+  release:
+    needs: smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(github.event.head_commit.message, '[no release]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Two quick merges must not compute the same tag.
+    concurrency: { group: release, cancel-in-progress: false }
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag the next patch version
+        id: tag
+        run: |
+          git fetch -q --force --tags origin
+          if git tag --points-at HEAD | grep -q '^v'; then
+            echo "HEAD is already released as $(git tag --points-at HEAD | grep '^v' | head -1)"
+            exit 0
+          fi
+          latest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | head -1)
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          tag="v${major:-0}.${minor:-0}.$(( ${patch:-0} + 1 ))"
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Released $tag (after $latest)" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [smoke, release]
+    # always(): on a tag push the release job is skipped, which would otherwise skip this job too.
+    if: >-
+      always() && needs.smoke.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || needs.release.outputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.release.outputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            TOWER_COMMIT=${{ env.TAG }}-${{ github.sha }}
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # One index + one manifest per platform per release; no attestation manifests cluttering the package.
+          provenance: false

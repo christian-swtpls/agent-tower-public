@@ -1,0 +1,3 @@
+#!/bin/sh
+# adb wrapper (installed as ~/.local/bin/adb by `phone setup`): plain `adb` talks to the phone this pane leased.
+exec phone exec-adb "$@"

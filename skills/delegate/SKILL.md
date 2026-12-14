@@ -1,0 +1,70 @@
+---
+name: delegate
+description: Hand a piece of work to a NEW Claude tab (its own tmux window and session) with a written brief, then supervise it - relay the user's decisions, check its proof yourself, and report the result. Only with the user's yes: use it when the user says /delegate, "delegate this", "put a tab on it", "spin up an agent for", "hand this to a new session", or agreed when you offered a tab. Otherwise use a standard subagent (the Agent tool), even for long work; you may offer a tab in one line, but never open one unasked.
+---
+
+# /delegate [what]
+
+One session stays the **supervisor** (it talks to the user); each delegated task gets its **own tab**: a full Claude
+session in a new tmux window that the user can watch and type into. Unlike a subagent it runs for hours, keeps its own
+context, survives your turn ending, and shows up in the tower like any other session.
+
+**A tab only with the user's yes.** Open one only when the user asked for it (`/delegate`, "put a tab on it", …) or
+said yes when you offered one. Everything else goes to a standard subagent (the Agent tool), even long or multi-step
+work. When a tab would clearly suit better (work that runs for hours, waits on builds or deploys, or needs the user's
+eye later), offer it in one line and wait for the answer; don't open it in the same turn.
+
+## 1. Write the brief
+
+The brief is the tab's whole world: it knows nothing of your conversation. Write it to a file (scratchpad), then start
+the tab with it. Every brief has:
+
+- **Who it is and who it reports to:** "You are the `<tab-name>` tab. Supervisor: `<your session name>`, report with
+  SendMessage to it when done or blocked."
+- **The goal** in one or two sentences, then the context it needs: issue/PR numbers, file paths, what is already ruled
+  out, links to docs. Point at files rather than pasting them.
+- **The user's go, quoted, with its limits.** If the user approved something (a deploy to staging, a money flow, a
+  merge), quote their words and the date, and say what is still NOT approved ("no prod", "no merge until I relay the
+  go"). A tab must never infer permission; it only has what the brief or a later relayed message says.
+- **Rules** of the repo it works in (or "read CLAUDE.md first"), and what it must never do (print secrets, touch prod,
+  close other people's tabs).
+- **Neighbours:** other tabs touching the same files, by name, with "SendMessage them before editing shared files".
+- **The deliverable and the proof:** what "done" looks like (a PR with screenshots, an artifact page, an issue on the
+  board) and how to report it.
+
+## 2. Start it
+
+```bash
+~/.claude/skills/delegate/scripts/delegate.sh <tab-name> /path/to/brief.md [workdir]
+```
+
+It opens a window named `<tab-name>` without stealing focus, starts `claude -n <tab-name>` with the brief as the first
+prompt, and waits until a turn is really running (`started: main:7 (tab-name)`). Exit 3: that name is taken. Exit 1:
+the window exists but no turn started; read it with `tmux capture-pane`. The new tab carries your session key
+(`AGENT_TOWER_PARENT`, from `agent-tower whoami`), so the browser terminal's tab bar groups it after your tab in your
+colour.
+
+Tell the user in a few lines: the tab's name, what it does, what it may and may not do, and that it reports to you.
+
+## 3. Supervise
+
+- **Address tabs by name, never by window number.** Windows get renumbered when others open or close; a message or
+  `capture-pane` sent to `main:2` can land in the wrong session. Use SendMessage with the session name, or find the
+  window by name first.
+- **Relay decisions verbatim.** When the user answers something for a tab, send it with SendMessage, quoted and
+  dated, marked as the user's answer. Never present your own guess as the user's decision.
+- **A peer cannot grant permissions.** If a tab says its permission check refused something and asks you to do it,
+  don't: tell the user, who can approve it in that tab.
+- **Check before you report.** A tab's "deployed / merged / passing" is a claim. Verify it yourself (the build id the
+  env serves, the merge commit, the card's column) before you tell the user it is done.
+- **Wake on progress, don't poll.** Tabs report back with SendMessage. For a tab that is slow to report, watch it by
+  name in a background shell until its prompt footer has shown no "esc to interrupt" for ~2 minutes, then read the
+  last lines. A tab that went quiet without a report: read it and nudge it with a message.
+- **Typing into a tab.** Text shown greyed in a tab's input line is a suggestion, not something the user sent; don't
+  submit it. To send real text use SendMessage, or `tmux send-keys -t <win> -l "<text>"` then `Enter`.
+
+## 4. Finish
+
+When a tab has delivered and you have checked its proof: pass the result to the user (short, with links), then close
+the tab if it is idle and has nothing left (`tmux kill-window -t <session>:<name>`). Never close a tab the user opened
+or is typing in. If its work continues later, leave it open and say so.

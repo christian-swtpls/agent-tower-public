@@ -1,0 +1,19 @@
+# Sandbox tab types for the browser terminal's new-tab form: one [id] table per box.
+# image is required; command defaults to "claude --dangerously-skip-permissions", workdir to ~.
+
+[agent]
+label    = "My agent"
+image    = "my-agent:dev"
+env_file = "~/.config/my-agent/agent.env"
+volumes  = ["my-agent-npm:/home/user/.npm",
+            "my-agent-claude:/home/user/.claude/projects"]
+workdir  = "~"
+command  = "claude --dangerously-skip-permissions"
+
+# A box with a repo mounted in (copy to ~/.config/agent-tower/boxes.toml and adjust):
+# [project]
+# label   = "project"
+# image   = "project-agent:dev"
+# volumes = ["~/code/project:/work"]
+# workdir = "/work"
+# command = "codex"

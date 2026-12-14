@@ -1,0 +1,14 @@
+[Unit]
+Description=Start tmux at boot so tmux-continuum restores the saved sessions (no login needed)
+
+[Service]
+Type=forking
+# A placeholder session keeps the server up while continuum restores; tmux-claude-restore removes it.
+ExecStart=/usr/bin/tmux new-session -d -s boot-restore
+# Save the layout before shutdown, then stop the server.
+ExecStop=%h/.tmux/plugins/tmux-resurrect/scripts/save.sh
+ExecStop=/usr/bin/tmux kill-server
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

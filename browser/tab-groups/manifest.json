@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Tower tab groups",
+  "version": "1.0",
+  "description": "Groups the shared Chrome's tabs by the browser terminal tab whose agent opened them. Driven by the browser terminal (window_bar.py, tab_groups.py); does nothing on its own.",
+  "permissions": ["tabGroups", "tabs", "debugger", "alarms", "storage"],
+  "background": {"service_worker": "tower-tab-groups.js"}
+}
