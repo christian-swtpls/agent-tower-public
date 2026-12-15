@@ -130,23 +130,31 @@ def _transcripts(home: Path):
 def _scan_file(conn, tool: str, path: Path, session: str, agent: str, known: dict[str, int]) -> bool:
     if path.stat().st_size <= known.get(str(path), 0):
         return False
-    conn.execute("BEGIN IMMEDIATE")   # the offset is read under the lock: two scans never count the same lines
+    read = "SELECT offset, state FROM token_scans WHERE source=?"
+    found = conn.execute(read, (str(path),)).fetchone()
+    offset, state = (found[0], json.loads(found[1])) if found else (0, {})
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        lines = handle.readlines()
+    if lines and not lines[-1].endswith(b"\n"):
+        lines.pop()   # still being written: next time
+    if not lines:
+        return False
+    rows = (_claude_lines if tool == "claude" else _codex_lines)(lines, state)
+    # Parsed before the lock: every session's hooks write to this database, so it is held only for the few rows.
+    conn.execute("BEGIN IMMEDIATE")
     try:
-        found = conn.execute("SELECT offset, state FROM token_scans WHERE source=?", (str(path),)).fetchone()
-        offset, state = (found[0], json.loads(found[1])) if found else (0, {})
-        with path.open("rb") as handle:
-            handle.seek(offset)
-            lines = handle.readlines()
-        if lines and not lines[-1].endswith(b"\n"):
-            lines.pop()   # still being written: next time
-        _add(conn, tool, session, agent, (_claude_lines if tool == "claude" else _codex_lines)(lines, state))
-        conn.execute("INSERT OR REPLACE INTO token_scans(source, offset, state) VALUES (?,?,?)",
-                     (str(path), offset + sum(map(len, lines)), json.dumps(state)))
+        now = conn.execute(read, (str(path),)).fetchone()
+        mine = (now[0] if now else 0) == offset   # else another scan counted these lines meanwhile
+        if mine:
+            _add(conn, tool, session, agent, rows)
+            conn.execute("INSERT OR REPLACE INTO token_scans(source, offset, state) VALUES (?,?,?)",
+                         (str(path), offset + sum(map(len, lines)), json.dumps(state)))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
         raise
-    return bool(lines)
+    return mine
 
 
 # ------------------------------------------------------------------ opencode ----
@@ -156,15 +164,17 @@ def opencode_db(home: Path) -> Path:
 
 
 def opencode_sessions(home: Path) -> list[dict]:
-    """Its sessions, newest first: id, parent_id, directory, title, updated (seconds)."""
+    """Its sessions, newest first: id, parent_id, directory, title, updated (seconds), archived."""
     path = opencode_db(home)
     if not path.exists():
         return []
     try:
         with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
-            return [dict(id=i, parent_id=parent, directory=folder, title=title, updated=updated / 1000)
-                    for i, parent, folder, title, updated in db.execute(
-                        "SELECT id, parent_id, directory, title, time_updated FROM session ORDER BY time_updated DESC")]
+            return [dict(id=i, parent_id=parent, directory=folder, title=title, updated=updated / 1000,
+                         archived=bool(archived))
+                    for i, parent, folder, title, updated, archived in db.execute(
+                        "SELECT id, parent_id, directory, title, time_updated, time_archived FROM session "
+                        "ORDER BY time_updated DESC")]
     except sqlite3.Error:
         return []
 

@@ -136,8 +136,12 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
             "id": r["session_id"], "tool": tool, "at": r["last_activity_at"], "tab": tab and tab["name"],
             "window": tab and tab["window"], "name": r["title"] or prompt[:60],
             "body": prompt[:200] if r["title"] else ""}   # what it was about: a closed one's last words may be a hook's
-    for s in tokens.opencode_sessions(home)[:limit]:   # also those from before the Tower's opencode plugin
-        if not s["parent_id"] and s["id"] not in found:
+    opencode = tokens.opencode_sessions(home)   # also those from before the Tower's opencode plugin
+    for s in opencode:
+        if s["archived"] and not (found.get(s["id"]) or {}).get("tab"):
+            found.pop(s["id"], None)            # archived: the Resume list has it no more
+    for s in [s for s in opencode if not s["parent_id"] and not s["archived"]][:limit]:
+        if s["id"] not in found:
             found[s["id"]] = {"id": s["id"], "tool": "opencode", "at": s["updated"], "tab": None, "window": None,
                               "name": s["title"], "body": ""}
     rows = sorted(found.values(), key=lambda r: -r["at"])[:limit]
