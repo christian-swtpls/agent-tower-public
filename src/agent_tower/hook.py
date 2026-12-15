@@ -112,6 +112,13 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
         elif key and ev == "PostToolUse" and not codex and ctx.get("approved_steps") and ctx.get("plan_mode_pane"):
             from . import plan
             text = plan.nudge(ctx["approved_steps"])
+        if opencode and ev == "SessionStart":
+            from . import opencode_context
+            try:
+                about = opencode_context.build(payload.get("cwd"), ctx["tmux_pane"])
+                text = f"{about}\n\n{text}" if text else about
+            except Exception:
+                log.exception("opencode session context failed")
         if text:
             out = {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}
             sys.stdout.write(json.dumps(out))

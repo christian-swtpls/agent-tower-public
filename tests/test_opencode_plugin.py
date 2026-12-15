@@ -224,3 +224,55 @@ console.log(JSON.stringify({ calls, titled }))
     assert out["titled"] == [{"path": {"id": "ses_r"}, "body": {"title": "fix the feed"}}]
     assert out["calls"][0] == ["show-options", "-pqv", "-t", "%9", "@opencode_title"]
     assert ["set-option", "-pu", "-t", "%9", "@opencode_title"] in out["calls"]
+
+
+def node(js):
+    r = subprocess.run([NODE, "--input-type=module", "-e",
+                        f"import {{ AgentTower }} from {json.dumps(PLUGIN.as_uri())}\n"
+                        "const { createTower, applyConfig } = AgentTower.internals\n" + js],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_someone_elses_chrome_tab_is_refused_and_a_broken_guard_is_not_in_the_way():
+    out = node("""
+const asked = [], results = []
+let answer = JSON.stringify({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "not yours" } })
+const tower = createTower({ run: async () => "", guard: async (p) => { asked.push(p.tool_name); return answer },
+  directory: "/w", env: {} })
+const call = async (tool) => {
+  try { await tower["tool.execute.before"]({ tool, sessionID: "ses_r", callID: "c" }, { args: { pageId: 1 } }); results.push("ok") }
+  catch (e) { results.push(e.message) }
+}
+await call("chrome-devtools_close_page")
+await call("chrome-devtools_new_page")
+answer = "garbage"
+await call("chrome-devtools_navigate_page")
+console.log(JSON.stringify({ asked, results }))
+""")
+    assert out["results"] == ["not yours", "ok", "ok"]
+    assert out["asked"] == ["mcp__chrome-devtools__close_page", "mcp__chrome-devtools__navigate_page"]
+
+
+def test_a_resumed_session_reports_its_folder():
+    out = node("""
+const sent = []
+const tower = createTower({ run: async (p) => { sent.push(p); return "" }, directory: "/work/repo", env: {} })
+await tower["chat.message"]({ sessionID: "ses_r" }, { message: { role: "user" }, parts: [] })
+console.log(JSON.stringify(sent))
+""")
+    assert [(p["hook_event_name"], p["cwd"]) for p in out] == [("SessionStart", "/work/repo"), ("UserPromptSubmit", "/work/repo")]
+
+
+def test_claude_only_skills_are_hidden_unless_the_user_set_them():
+    out = node("""
+const a = {}, b = { permission: { skill: { docs: "allow" }, external_directory: "ask", bash: "ask" } }, c = { permission: "ask" }
+for (const x of [a, b, c]) applyConfig(x, "/h")
+console.log(JSON.stringify([a, b, c]))
+""")
+    memory = "/h/.claude/projects/*/memory/*"
+    assert out[0]["permission"]["skill"]["chrome-browser"] == "deny" and "user-run" not in out[0]["permission"]["skill"]
+    assert out[1]["permission"]["skill"]["docs"] == "allow" and out[1]["permission"]["bash"] == "ask"
+    assert out[1]["permission"]["external_directory"] == {"*": "ask", memory: "allow"}
+    assert out[2]["permission"]["*"] == "ask"

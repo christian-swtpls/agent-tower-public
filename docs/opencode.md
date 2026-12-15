@@ -66,14 +66,14 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 | Reopen after a restart | Snapshotted like Claude and Codex (`ses_…` ids), reopened with `opencode -s <id>`; a running `opencode -s <id>` is not opened twice. |
 | Token stats and cost | `tokens.py` sums `opencode.db`; a model only opencode knows is priced from its catalog (`prices.py`), so free models show $0.00, not "?". |
 | Rename (agent_set_tab, the tab's Rename) | The Tower can't type `/rename` into opencode, so it sets the pane option `@opencode_title`; the plugin checks it every 2 s, titles the current session through opencode's API and clears it. Works mid-turn and idle. |
+| What a session knows | The hook answers `SessionStart` with `opencode_context.py`'s text, which the plugin puts in the system prompt: where it runs (tmux pane, `user-run` is the "interactive shell", `side-plan` the "side pane"), the guides above the repo (opencode stops at the repo's root) and Claude's memory indexes (the repo's and the workspace's). Skills come from `~/.claude/skills`; claude.ai skills whose tools opencode lacks are hidden (`CLAUDE_ONLY_SKILLS`; a `permission.skill` entry of the user's wins). |
+| Chrome guard | `tool.execute.before` asks `agent-tower hook --chrome-guard` and refuses navigating or closing a tab someone else opened. |
 
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
 - **Images pasted into the new-tab prompt** stay Claude/Codex only (opencode's handling of an image path in a
   `--prompt` is unchecked).
-- **Chrome guard.** The synchronous check that keeps agents off the user's Chrome tabs (`hook --chrome-guard`) is a
-  Claude hook; the plugin could refuse from `tool.execute.before` by throwing, but doesn't yet.
 - **Turn reports aren't enforced.** Claude's `Stop` hook can ask once more for a missing status report; a plugin
   can't, so opencode only gets the rules and the per-turn reminder.
 - **Allow on a narrow terminal.** On a phone-width tab opencode lays the dialog's options out on separate rows; the
