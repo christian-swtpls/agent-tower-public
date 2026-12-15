@@ -465,7 +465,6 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tabs button.phone-tab-cron.phone-tab-cron.phone-tab-cron:not(.phone-tab-group-root) { width: calc(100% - 16px); margin-left: 16px; }
 /* A cron tab on its own is no group: it looks like any other tab. */
 .tabs-side .phone-tabs button.phone-tab-cron.phone-tab-group-root.phone-tab-group-end:not(:has(.phone-tab-group-chip), [aria-current]) { border-color: #3c424c; background: #272c34; }
-.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-group-end.phone-tab-cron { margin-bottom: 8px; }
 .tabs-side .phone-tabs button.phone-tab-cron > span:first-child { text-align: left; font-size: 12px; }
 .tabs-side .phone-tabs button.phone-tab-cron > span:first-child::before { display: inline; margin-right: 6px; font-size: 13px; }
 .tabs-side .phone-tabs button.phone-tab-cron :is(.phone-tab-dot, .phone-tab-group-chip) { position: relative; inset: auto; margin-left: 6px; }
