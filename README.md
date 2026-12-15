@@ -121,7 +121,9 @@ that arrived since you last had the tab open are marked ●. It refreshes every 
 session or subagent, hour and model), because Claude Code deletes its transcripts after 30 days. The home pane counts
 every 5 minutes. `agent-tower tokens` prints it by session, `--by day` or `--by model` (`--days 0` = everything), and
 `--csv` writes every row for analysis. Tower control's **Tokens** card draws it: a bar per live session, columns per day and the biggest
-closed sessions of the last 7, 30 or 90 days (`--json`). "New input" is uncached input plus cache writes; cache reads are listed apart.
+closed sessions of the last 7, 30 or 90 days (`--json`). Uncached input, cache writes, cache reads and output are counted apart, and weighted by
+**estimated cost**: what the tokens would cost at the providers' API list prices (`src/agent_tower/prices.py`, per model). On a
+subscription that is not money spent, but it makes sessions and models comparable. A model without a known price shows "?", never $0; add it there.
 
 The dashboard below reads what agents report. Reporting is off unless `reporting = true` in
 `~/.config/agent-tower/config.toml`; with it off, agents get only a short rules block (name your tab with
@@ -457,7 +459,7 @@ short and specific.
   home decides which, and another home pane takes over if that one stops. On a tower without a home pane,
   `agent-tower cron` runs the scheduler on its own, with a status view.
 - **Tower control:** in the browser terminal, the logo tab opens **Tower control**, a page (not a terminal) in
-  sub-tabs: **Overview** (what needs you, filled up to ten rows with recent sessions and their token use, tokens per live session, day and closed session, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
+  sub-tabs: **Overview** (what needs you, filled up to ten rows with recent sessions and their estimated cost, tokens and estimated cost per live session, day and closed session, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
   runs, sessions without a tab), **Cron**, **Changes** (skills and other changes of the last 14 days, by source), **Repos** (the workspace
   checkouts) and **System** (`agent-tower system`). It reads `agent-tower home --json`, `tokens --json` and `system --json --offline`;
   the release and sign-in checks themselves stay with the terminal home pane, which refreshes them. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the

@@ -12,6 +12,9 @@ SCAN_EVERY_S (`agent-tower tokens` scans first too). One `token_usage` row per s
   with one message id and the same usage, so it counts once. Subagents have their own files under <session>/subagents/.
 - Codex: ~/.codex/sessions/**/rollout-*.jsonl; token_count events carry running totals, so the growth counts.
 - opencode: opencode.db; a session that changed is summed up again from its messages. Child sessions are subagents.
+
+Every total also carries `cost`, what its tokens would cost at API list prices (prices.py), and orders by it: that is
+what makes cached and new tokens, and different models, comparable.
 """
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from .prices import PARTS, cost
 
 SCAN_EVERY_S = 300
 COUNTS = ("replies", "input", "cache_write", "cache_write_1h", "cache_read", "output", "thinking")
@@ -255,15 +260,43 @@ def start_background(cfg, home: Path) -> threading.Thread:
     return thread
 
 
+def _total() -> dict:
+    return {**dict.fromkeys(COUNTS, 0), "cost": dict.fromkeys(PARTS, 0.0), "unpriced": 0}
+
+
+def totals(rows, key) -> dict:
+    """key(row) -> its counts, `cost` (USD per part) and `unpriced`: the tokens of models without a known price, which
+    are missing in `cost`. `rows` are token_usage rows: the price depends on the model, so it is summed here, not in SQL."""
+    found: dict = defaultdict(_total)
+    for row in rows:
+        total = found[key(row)]
+        for c in COUNTS:
+            total[c] += row[c]
+        usd = cost(row["model"], row)
+        if usd is None:
+            total["unpriced"] += sum(row[c] for c in PARTS)
+        else:
+            for part in PARTS:
+                total["cost"][part] += usd[part]
+    return dict(found)
+
+
+def usd(total: dict) -> float:
+    return sum(total["cost"].values())
+
+
+def _size(total: dict) -> tuple:
+    """Biggest first: by cost; without a known price, by what is not a cache read."""
+    return usd(total), total["input"] + total["cache_write"] + total["output"]
+
+
 def by_session(conn, ids) -> dict[str, dict]:
     """Session id -> its totals, subagents included."""
     ids = list(ids)
     if not ids:
         return {}
-    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
-    return {row["session_id"]: {c: row[c] for c in COUNTS} for row in conn.execute(
-        f"SELECT session_id, {sums} FROM token_usage WHERE session_id IN ({','.join('?' * len(ids))}) "
-        "GROUP BY session_id", ids)}
+    return totals(conn.execute(f"SELECT * FROM token_usage WHERE session_id IN ({','.join('?' * len(ids))})", ids),
+                  lambda r: r["session_id"])
 
 
 def _names(conn, home: Path) -> dict[str, tuple[str, str]]:
@@ -297,45 +330,48 @@ def live_sessions(conn) -> list[dict]:
 
 def stats(conn, home: Path, now: float | None = None) -> dict:
     """Tower control's Tokens card: the live sessions' totals, one row per day, and for each range the closed
-    sessions that used most. Ordered by new input + output: cache reads would drown everything else."""
+    sessions that cost most. `unpriced` names the models without a known price."""
     now = now or time.time()
     live = live_sessions(conn)
     used = by_session(conn, [s["id"] for s in live])
-    zero = dict.fromkeys(COUNTS, 0)
-    live = [{**s, **used.get(s["id"], zero)} for s in live]
+    live = sorted(({**s, **used.get(s["id"], _total())} for s in live), key=_size, reverse=True)
 
-    def size(row) -> int:
-        return row["input"] + row["cache_write"] + row["output"]
-    live.sort(key=size, reverse=True)
-
-    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
     today = date.fromtimestamp(now)
 
     def since(days: int) -> float:   # whole local days, today included
         return datetime.combine(today - timedelta(days=days - 1), datetime.min.time()).timestamp()
-    by_day = {r["day"]: r for r in conn.execute(
-        f"SELECT date(hour, 'unixepoch', 'localtime') AS day, COUNT(DISTINCT session_id) AS sessions, {sums} "
-        "FROM token_usage WHERE hour>=? GROUP BY day", (since(max(STATS_DAYS)),))}
+    rows = conn.execute("SELECT *, date(hour, 'unixepoch', 'localtime') AS day FROM token_usage WHERE hour>=?",
+                        (since(max(STATS_DAYS)),)).fetchall()
+    by_day, sessions = totals(rows, lambda r: r["day"]), defaultdict(set)
+    for r in rows:
+        sessions[r["day"]].add(r["session_id"])
     days = []
     for back in range(max(STATS_DAYS) - 1, -1, -1):
         day = (today - timedelta(days=back)).isoformat()
-        row = by_day.get(day)
-        days.append({"day": day, "sessions": row["sessions"] if row else 0,
-                     **({c: row[c] for c in COUNTS} if row else zero)})
+        days.append({"day": day, "sessions": len(sessions[day]), **by_day.get(day, _total())})
 
     open_ids, names, closed = {s["id"] for s in live}, _names(conn, home), {}
+    last = {r["session_id"]: (r["tool"], r["hour"]) for r in sorted(rows, key=lambda r: r["hour"])}
     for n in STATS_DAYS:
-        rows = conn.execute(f"SELECT session_id, tool, MAX(hour) AS at, {sums} FROM token_usage WHERE hour>=? "
-                            "GROUP BY session_id ORDER BY SUM(input + cache_write + output) DESC LIMIT ?",
-                            (since(n), 10 + len(open_ids)))
-        closed[str(n)] = [{"id": r["session_id"], "tool": r["tool"], "at": r["at"],
-                           "name": names.get(r["session_id"], ("", ""))[0] or r["session_id"][:12],
-                           **{c: r[c] for c in COUNTS}} for r in rows if r["session_id"] not in open_ids][:10]
-    return {"live": live, "days": days, "closed": closed, "every_s": SCAN_EVERY_S}
+        found = totals((r for r in rows if r["hour"] >= since(n) and r["session_id"] not in open_ids),
+                       lambda r: r["session_id"])
+        biggest = sorted(found.items(), key=lambda item: _size(item[1]), reverse=True)[:10]
+        closed[str(n)] = [{"id": sid, "tool": last[sid][0], "at": last[sid][1],
+                           "name": names.get(sid, ("", ""))[0] or sid[:12], **total} for sid, total in biggest]
+    unpriced = sorted({r["model"] for r in rows if cost(r["model"], r) is None})
+    return {"live": live, "days": days, "closed": closed, "unpriced": unpriced, "every_s": SCAN_EVERY_S}
 
 
 def short(n: int) -> str:
     return f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1000 else str(n)
+
+
+def cost_text(total: dict) -> str:
+    """'$24.92'; '$1.10+?' when part of it has no known price, '?' when nothing has."""
+    known = usd(total)
+    if total["unpriced"]:
+        return f"${known:,.2f}+?" if known else "?"
+    return f"${known:,.2f}"
 
 
 def report(conn, home: Path, by: str = "session", days: float = 7, as_csv: bool = False, limit: int = 30,
@@ -346,22 +382,25 @@ def report(conn, home: Path, by: str = "session", days: float = 7, as_csv: bool 
     names = _names(conn, home)
     if as_csv:
         writer = csv.writer(out)
-        writer.writerow(["hour", "tool", "session_id", "subagent_id", "session", "folder", "model", *COUNTS])
+        writer.writerow(["hour", "tool", "session_id", "subagent_id", "session", "folder", "model", *COUNTS, "est_cost_usd"])
         for r in conn.execute("SELECT * FROM token_usage WHERE hour>=? ORDER BY hour, session_id, agent_id", (since,)):
             writer.writerow([datetime.fromtimestamp(r["hour"]).astimezone().isoformat(), r["tool"], r["session_id"],
-                             r["agent_id"], *names.get(r["session_id"], ("", "")), r["model"], *(r[c] for c in COUNTS)])
+                             r["agent_id"], *names.get(r["session_id"], ("", "")), r["model"], *(r[c] for c in COUNTS),
+                             "" if (parts := cost(r["model"], r)) is None else round(sum(parts.values()), 6)])
         return
-    key = {"session": "session_id", "model": "model", "day": "date(hour, 'unixepoch', 'localtime')"}[by]
-    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
-    order = "k DESC" if by == "day" else "SUM(output) DESC"
-    rows = conn.execute(f"SELECT {key} AS k, tool, {sums} FROM token_usage WHERE hour>=? GROUP BY k ORDER BY {order}",
-                        (since,)).fetchall()
-    print(f"{'new input':>10} {'cache read':>10} {'output':>8} {'replies':>8}  {by}", file=out)
-    for r in rows[:limit]:
-        label = r["k"]
-        if by == "session":
-            label = f"{r['tool']:8} {names.get(r['k'], ('', ''))[0] or r['k'][:12]}"[:80]
-        print(f"{short(r['input'] + r['cache_write']):>10} {short(r['cache_read']):>10} {short(r['output']):>8} "
-              f"{r['replies']:>8}  {label}", file=out)
-    if len(rows) > limit:
-        print(f"+ {len(rows) - limit} more (-n {len(rows)})", file=out)
+    rows = conn.execute("SELECT *, date(hour, 'unixepoch', 'localtime') AS day FROM token_usage WHERE hour>=? "
+                        "ORDER BY hour", (since,)).fetchall()
+    column = {"session": "session_id", "model": "model", "day": "day"}[by]
+    tools = {r["session_id"]: r["tool"] for r in rows}
+    found = sorted(totals(rows, lambda r: r[column]).items(), reverse=True,
+                   key=lambda item: item[0] if by == "day" else _size(item[1]))
+    print(f"{'est. cost':>10} {'input':>8} {'cache write':>11} {'cache read':>10} {'output':>8} {'replies':>8}  {by}",
+          file=out)
+    for k, total in found[:limit]:
+        label = f"{tools[k]:8} {names.get(k, ('', ''))[0] or k[:12]}"[:80] if by == "session" else k
+        print(f"{cost_text(total):>10} {short(total['input']):>8} {short(total['cache_write']):>11} "
+              f"{short(total['cache_read']):>10} {short(total['output']):>8} {total['replies']:>8}  {label}", file=out)
+    if len(found) > limit:
+        print(f"+ {len(found) - limit} more (-n {len(found)})", file=out)
+    print("Estimated cost: at API list prices, not money spent. ? = tokens of a model without a known price "
+          "(prices.py).", file=out)
