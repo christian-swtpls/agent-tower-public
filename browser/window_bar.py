@@ -1046,16 +1046,23 @@ def jupyter_command(folder, port, token):
 
 JUPYTER_EXTRAS = ("jupyter-collaboration", "jupyter-mcp-tools", "ipykernel")
 JUPYTER_THEME = Path.home() / ".jupyter/lab/user-settings/@jupyterlab/apputils-extension/themes.jupyterlab-settings"
+JUPYTER_NOTEBOOK = Path.home() / ".jupyter/lab/user-settings/@jupyterlab/notebook-extension/tracker.jupyterlab-settings"
 # jupyter-mcp-server 2.2.6 imports httpx without declaring it.
 JUPYTER_MCP = ("uv", "tool", "run", "--with", "httpx", "jupyter-mcp-server@latest")
 
 
-def default_dark_theme():
-    """Jupyter opens dark, like the tower, unless the user already chose a theme."""
-    if JUPYTER_THEME.exists():
-        return
-    JUPYTER_THEME.parent.mkdir(parents=True, exist_ok=True)
-    JUPYTER_THEME.write_text('{\n    "theme": "JupyterLab Dark",\n    "adaptive-theme": false\n}\n')
+def default_jupyter_settings():
+    """Jupyter's defaults for a web tab, each written only if the user has no settings file of their own for it:
+    - dark, like the tower;
+    - every notebook cell rendered up front (windowingMode none). The default ("full") renders only the cells it
+      measures as visible, and a notebook opened in a frame that is hidden or still sizing measured none, so it
+      stayed on a bare "…" (and the web-tab loader waits for the first cell)."""
+    for path, text in ((JUPYTER_THEME, '{\n    "theme": "JupyterLab Dark",\n    "adaptive-theme": false\n}\n'),
+                       (JUPYTER_NOTEBOOK, '{\n    "windowingMode": "none"\n}\n')):
+        if path.exists():
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
 
 def register_jupyter_mcp(port, token):
@@ -1083,7 +1090,7 @@ def open_jupyter(session, address, name):
     folder = pane_path(address)
     port, token = free_port(), secrets.token_hex(16)
     try:
-        default_dark_theme()
+        default_jupyter_settings()
     except OSError:
         pass
     Thread(target=register_jupyter_mcp, args=(port, token), daemon=True).start()

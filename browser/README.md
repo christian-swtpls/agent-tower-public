@@ -70,12 +70,14 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 
 - A tab can show a local web app, such as JupyterLab, MLflow or a dashboard, as a real page in a frame instead of
   the terminal. It runs at full speed, unlike the streamed 🌐 Chrome tab. New tab → **Jupyter** starts JupyterLab in
-  that tab's folder (in a uv project with the project's packages) and shows it once it answers.
+  that tab's folder (in a uv project with the project's packages). A loader (spinner, step, seconds) covers the tab
+  until the page has started; for Jupyter, until the app is up and a notebook's first cell is on screen.
 - Jupyter tabs come with real-time collaboration and `jupyter-mcp-tools`, and opening one points Claude Code's
   user-scope `jupyter` MCP server (jupyter-mcp-server) at it, so agents edit and run cells in the same live notebook
   you see, instead of writing the file under you (autosave would undo that). The newest Jupyter tab wins; a running
   session picks it up with `/mcp`. A `jupyter` MCP server you set up for something else is left alone. Jupyter opens
-  in the dark theme unless you chose another one.
+  in the dark theme and renders every notebook cell up front (`windowingMode: none`; the default draws only the cells
+  it measures as visible, and a notebook opened in a hidden frame stayed on "…"), unless you chose otherwise.
 - Any server can do it: run it on a local port under the base path `/apps/<port>/` and mark its tab with
   `tmux set-option -w -t "$TMUX_PANE" @web /apps/<port>/`. The front door (`Caddyfile`, `docker/Caddyfile`)
   proxies `/apps/<port>/` to `127.0.0.1:<port>` (port 1000 or above) behind the same sign-in as everything else,
