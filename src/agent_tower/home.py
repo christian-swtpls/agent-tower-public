@@ -111,6 +111,40 @@ def needs_you(conn) -> list[dict]:
     return out
 
 
+RECENT = 10
+
+
+def _tool(row) -> str:
+    transcript = row["transcript_path"] or ""
+    if "/.codex" in transcript or "/sessions/rollout-" in transcript:
+        return "codex"
+    return "opencode" if row["session_id"].startswith("ses_") else "claude"
+
+
+def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
+    """The sessions you worked in last, newest first, with their tab while it is open and their token totals.
+    Left out: headless runs (no tab), sessions without a prompt, and closed ones whose transcript is gone."""
+    from . import tokens
+    found = {}
+    for r in conn.execute("SELECT * FROM agents WHERE kind='session' AND tmux_pane IS NOT NULL "
+                          "AND first_prompt IS NOT NULL ORDER BY last_activity_at DESC LIMIT ?", (limit * 3,)):
+        tab, tool = open_tab(conn, r["key"]), _tool(r)
+        if not tab and tool == "claude" and not Path(r["transcript_path"] or "/nowhere").exists():
+            continue
+        prompt = " ".join(r["first_prompt"].split())
+        found[r["session_id"]] = {
+            "id": r["session_id"], "tool": tool, "at": r["last_activity_at"], "tab": tab and tab["name"],
+            "window": tab and tab["window"], "name": r["title"] or prompt[:60],
+            "body": prompt[:200] if r["title"] else ""}   # what it was about: a closed one's last words may be a hook's
+    for s in tokens.opencode_sessions(home)[:limit]:   # also those from before the Tower's opencode plugin
+        if not s["parent_id"] and s["id"] not in found:
+            found[s["id"]] = {"id": s["id"], "tool": "opencode", "at": s["updated"], "tab": None, "window": None,
+                              "name": s["title"], "body": ""}
+    rows = sorted(found.values(), key=lambda r: -r["at"])[:limit]
+    used = tokens.by_session(conn, [r["id"] for r in rows])
+    return [{**r, "tokens": used.get(r["id"])} for r in rows]
+
+
 def source_of(p: sysinfo.Paths, root: Path) -> str:
     """Where a skill or change comes from: the team seed, the tower's own code, or the repo's folder name."""
     root = root.resolve()
@@ -228,9 +262,8 @@ def no_tab(conn, cfg) -> list[dict]:
         if v.row["kind"] != "session" or v.status in ("completed", "failed"):
             continue
         if v.status == "dead" or not v.row["tmux_pane"]:
-            transcript = v.row["transcript_path"] or ""
             rows.append({"name": view.agent_name(v), "status": v.status, "age": v.age, "id": v.row["session_id"],
-                         "tool": "codex" if "/.codex" in transcript or "/sessions/rollout-" in transcript else "claude"})
+                         "tool": _tool(v.row)})
     return rows
 
 
@@ -368,6 +401,7 @@ def as_json(cfg, now: float | None = None) -> dict:
     part("needs_you", lambda: [{"tab": n["tab"], "window": n["window"], "kind": n["kind"], "body": n["body"],
                                 "created_at": n["created_at"], "session": n["session_key"]}
                                for n in (needs_you(conn) if conn else [])][:30])
+    part("recent", lambda: recent_sessions(conn, p.home) if conn else [])
     part("no_tab", lambda: [{**r, "age": round(r["age"] or 0)} for r in (no_tab(conn, cfg) if conn else [])])
     part("skills", lambda: skill_changes(p, now))
     part("changes", lambda: other_changes(p, now))
@@ -414,6 +448,8 @@ def run(cfg) -> int:
     reopen.reopen_once(cfg)   # tabs lost to a container restart come back once
     from .cron import start_background
     start_background(cfg)   # cron jobs (cron.py): one scheduler per tower, the first home pane holds it
+    from . import tokens
+    tokens.start_background(cfg, p.home)   # token use per session, before the agents delete their transcripts
     seen_path = Path(cfg.home) / SEEN_FILE
     try:
         seen = float(json.loads(seen_path.read_text())["seen_at"])

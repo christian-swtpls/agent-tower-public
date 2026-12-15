@@ -1,5 +1,5 @@
 // Tower control: the logo (home) tab shows this page instead of a terminal, in sub-tabs.
-//   Overview  what needs you, the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
+//   Overview  what needs you, filled up with recent sessions and their token use, the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
 //   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): table, add/edit form with the next runs as
 //             you type, a read-only Peek at a job's session (its tab's screen, or its last turns once the tab is
 //             closed: `agent-tower cron peek`), problems in jobs.toml, the run log
@@ -376,10 +376,32 @@
   }
 
   // ---- Overview: what needs you, sessions without a tab, the tower, sign-ins, cron ----------------------
+  const OVERVIEW_ROWS = 10   // what needs you, filled up with recent sessions
+  function tokenCount(n) {
+    return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n)
+  }
+  function tokenText(used) {
+    if (!used) return null
+    const fresh = used.input + used.cache_write
+    return h('span', { class: 'tc-tokens', title: `Tokens, subagents included: ${fresh.toLocaleString()} new input, `
+      + `${used.cache_read.toLocaleString()} read from the cache, ${used.output.toLocaleString()} output, `
+      + `in ${used.replies.toLocaleString()} replies` }, `${tokenCount(fresh)} in · ${tokenCount(used.output)} out`)
+  }
+  function recentRow(s) {
+    const tab = s.window && goToTab(s.tab, s.window)
+    return h('li', {},
+      h('span', { class: 'tc-kind' }, s.tool),
+      h('span', { class: 'tc-li-main' }, tab || h('b', {}, s.name), ' ',
+        h('span', { class: 'tc-muted' }, (s.body || '').slice(0, 160))),
+      h('span', { class: 'tc-age' }, ago(s.at), tokenText(s.tokens)),
+      tab ? null : button('Resume', () => resumeSession(s), 'tc-small', 'Resume it in a new tab'))
+  }
   function overviewSection() {
     const home = info.home
     if (!home) return h('div', {}, pending('home'))
     const notes = home.needs_you ?? []
+    const asking = new Set(notes.map(n => n.session))
+    const recent = (home.recent ?? []).filter(s => !asking.has(s.id)).slice(0, Math.max(0, OVERVIEW_ROWS - notes.length))
     const tower = home.tower
     const jobs = data?.jobs ?? []
     const upcoming = jobs.filter(j => !j.paused && j.next_run).sort((a, b) => a.next_run.localeCompare(b.next_run))
@@ -393,7 +415,9 @@
           h('span', { class: 'tc-li-main' }, goToTab(n.tab, n.window) || h('b', {}, n.tab), ' ',
             h('span', { class: 'tc-muted' }, (n.body || '').slice(0, 160))),
           h('span', { class: 'tc-age' }, ago(n.created_at))))) : null,
-        notes.length > 12 ? h('p', { class: 'tc-muted' }, `+ ${notes.length - 12} more`) : null),
+        notes.length > 12 ? h('p', { class: 'tc-muted' }, `+ ${notes.length - 12} more`) : null,
+        recent.length ? [h('h3', { class: 'tc-subhead' }, 'Recent sessions'),
+          h('ul', { class: 'tc-list tc-recent' }, recent.map(recentRow))] : null),
       h('div', { class: 'tc-stack' },
       card('Tower', null, h('dl', { class: 'tc-dl' },
         h('dt', {}, 'Code'), h('dd', {}, tower?.ref || 'unknown',
