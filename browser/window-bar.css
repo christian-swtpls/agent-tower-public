@@ -141,11 +141,11 @@ body.phone-terminal {
 .phone-tab-menu .phone-tab-agent-keys { margin: 0 0 8px; font-size: 12px; opacity: .65; }
 @media (hover: none) { .phone-tab-menu .phone-tab-agent-keys { display: none; } }
 .phone-tab-menu .phone-tab-agents [aria-pressed="true"] { border-color: #cfed94; background: #343d2b; }
-.phone-tab-menu .phone-tab-models { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; }
+.phone-tab-menu .phone-tab-models { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 8px; }
 .phone-tab-menu .phone-tab-models[hidden] { display: none; }
-.phone-tab-menu .phone-tab-models button { display: flex; align-items: center; gap: 6px; width: auto; min-height: 34px; padding: 4px 8px; font-size: 13px; }
+.phone-tab-menu .phone-tab-models button { display: flex; align-items: center; gap: 4px; width: auto; min-height: 34px; padding: 4px 6px; font-size: 13px; }
 .phone-tab-menu .phone-tab-models span { overflow-wrap: anywhere; }
-.phone-tab-menu .phone-tab-models kbd { min-width: 1.4em; padding: 0 4px; font-size: 11px; }
+.phone-tab-menu .phone-tab-models kbd { min-width: 0; padding: 0 5px; font-size: 11px; }
 .phone-tab-menu .phone-tab-models [aria-pressed="true"] { border-color: #cfed94; background: #343d2b; }
 .phone-tab-menu button:disabled { opacity: .38; cursor: default; }
 .phone-tab-menu :is(button,input,textarea):focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
