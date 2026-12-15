@@ -26,6 +26,10 @@ peek at a job's session (its tab's screen, or its transcript's last turns once t
 Rules: a run is skipped while the job's previous run still works; runs missed while the tower was down are not
 caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home.
 
+Reports: at the end of a run the agent posts one line with `cron_jobs(action="report", name=…, status=ok|warn|fail,
+message=…)` (`report()`). The latest report is kept in the job's state (`report`: status, message, at) and shows under
+"Last run" in Tower control. A warn or fail report raises the Cron alert like a failed run until an ok report clears it.
+
 Cron expressions are parsed here (no dependency): `*`, lists, ranges, steps, names (jan-dec, sun-sat), day of week
 0-7 with 7 = Sunday, and @hourly/@daily/@weekly/@monthly/@yearly. As in Vixie cron, a job whose day of month and
 day of week are both restricted runs when either matches.
@@ -67,6 +71,8 @@ STARTUP_GRACE_S = 45      # a tab just opened counts as working while the agent 
 TYPED_GRACE_S = 10        # a prompt just typed into a running agent: until its screen shows it working
 DELIVER_TIMEOUT_S = 3600  # a resume prompt waits at most this long for the session to become idle
 TICK_S = 15
+REPORT_STATUSES = ("ok", "warn", "fail")
+REPORT_MAX = 200          # characters of a report's message
 
 Tmux = Callable[..., str]
 
@@ -364,7 +370,7 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
     return {"ok": True, "job": describe(job)}
 
 
-def save_job(job: dict, path: Path | None = None) -> dict:
+def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> dict:
     """Add a job, or replace `old_name` (an edit, possibly renamed) with it. Nothing is written if it is invalid."""
     if not isinstance(job, dict):
         return {"ok": False, "error": "job must be an object"}
@@ -380,10 +386,12 @@ def save_job(job: dict, path: Path | None = None) -> dict:
                   paused=bool(job.get("paused")), path=path)
     if out["ok"] and old and old != name:
         remove_job(old, path)
+        if home:
+            rename_state(home, old, name)
     return out
 
 
-def remove_job(name: str, path: Path | None = None) -> dict:
+def remove_job(name: str, path: Path | None = None, home: Path | None = None) -> dict:
     path = path or jobs_path()
     with _locked(path.with_suffix(".lock")):
         raws = read_raw(path)
@@ -391,6 +399,8 @@ def remove_job(name: str, path: Path | None = None) -> dict:
         if len(kept) == len(raws):
             return {"ok": False, "error": f"no job named {name!r}"}
         write_raw(kept, path)
+    if home:
+        drop_report(home, name)   # a job added later under this name starts without the old alert
     return {"ok": True, "removed": name}
 
 
@@ -420,7 +430,27 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         out["session"] = job.session
     if state:
         out.update({k: state[k] for k in ("last_run", "result", "skipped_at", "skipped") if k in state})
+        rep = clean_report(state.get("report"))
+        if rep:
+            out["report"] = rep
     return out
+
+
+def _num(x) -> float:
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else 0.0
+
+
+def clean_report(rep) -> dict | None:
+    """A stored report as the views use it, or None if there is none or it is unreadable (state edited by hand)."""
+    if not isinstance(rep, dict) or rep.get("status") not in REPORT_STATUSES:
+        return None
+    return {"status": rep["status"], "message": str(rep.get("message") or ""), "at": _num(rep.get("at"))}
+
+
+def report_alert(state: dict) -> bool:
+    """The job's latest report is warn or fail (cleared by the next ok report)."""
+    rep = clean_report((state or {}).get("report"))
+    return bool(rep) and rep["status"] in ("warn", "fail")
 
 
 # ------------------------------------------------------------------ state and log ----
@@ -433,6 +463,35 @@ def read_state(home: Path) -> dict:
         return {}
 
 
+def _write_state(home: Path, state: dict) -> None:
+    tmp = home / (STATE_FILE + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, home / STATE_FILE)
+
+
+def rename_state(home: Path, old: str, new: str) -> None:
+    """A renamed job keeps its last run and report (the Edit form's rename)."""
+    home = Path(home)
+    if not (home / STATE_FILE).exists():
+        return
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = read_state(home)
+        if old in state:
+            state[new] = state.pop(old)
+            _write_state(home, state)
+
+
+def drop_report(home: Path, name: str) -> None:
+    home = Path(home)
+    if not (home / STATE_FILE).exists():
+        return
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = read_state(home)
+        if isinstance(state.get(name), dict) and "report" in state[name]:
+            del state[name]["report"]
+            _write_state(home, state)
+
+
 def update_state(home: Path, name: str, **fields) -> dict:
     """Merge `fields` into the job's state under a file lock (the scheduler and `cron run` both write it)."""
     home = Path(home)
@@ -440,9 +499,7 @@ def update_state(home: Path, name: str, **fields) -> dict:
         state = read_state(home)
         entry = {**state.get(name, {}), **fields}
         state[name] = entry
-        tmp = home / (STATE_FILE + ".tmp")
-        tmp.write_text(json.dumps(state, indent=1))
-        os.replace(tmp, home / STATE_FILE)
+        _write_state(home, state)
     return entry
 
 
@@ -568,6 +625,12 @@ def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str
     tmux("send-keys", "-t", pane, "-l", command)
     tmux("send-keys", "-t", pane, "Enter")
     return window, pane
+
+
+def with_report_hint(name: str, prompt: str) -> str:
+    """The job's prompt as a run gets it: with a last line that names the job and asks for a report at the end."""
+    return (f"{prompt.rstrip()}\n\n(Scheduled run of cron job {name!r}. When you are done, report the outcome in one "
+            f'line: cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="…").)')
 
 
 def prompt_arg(home: Path, job: str, prompt: str) -> str:
@@ -728,7 +791,8 @@ class Runner:
         folder = str(Path(job.folder).expanduser())
         if not Path(folder).is_dir():
             return self._done(job, f"failed ({why}): folder {job.folder} does not exist", now, pane=None, window=None)
-        command = f"claude -n {shlex.quote(tab_name(job.name))} {prompt_arg(self.home, job.name, job.prompt)}"
+        command = (f"claude -n {shlex.quote(tab_name(job.name))} "
+                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
         return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
@@ -737,7 +801,7 @@ class Runner:
         record = find_session(self.db_path, job.session)
         pane = open_pane_of(record, self.tmux)
         if pane:
-            text = " ".join(job.prompt.split())   # typed into a live prompt: one line
+            text = " ".join(with_report_hint(job.name, job.prompt).split())   # typed into a live prompt: one line
             update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
                          pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
             write_log(self.home, job.name, f"waiting ({why}) for its open tab {pane} to be idle", now)
@@ -771,7 +835,7 @@ class Runner:
                               pane=None, window=None)
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
-        command = f"claude --resume {job.session} {prompt_arg(self.home, job.name, job.prompt)}"
+        command = f"claude --resume {job.session} {prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}"
         window, pane = open_tab(job.name, folder, command, self.tmux)
         return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
@@ -849,9 +913,19 @@ def summary(home: Path, now: datetime | None = None, path: Path | None = None) -
             upcoming.append((nxt, job.name))
     upcoming.sort()
     cutoff = now.timestamp() - 24 * 3600
-    failures = [(st.get("last_run") or 0, name, st.get("result", "")) for name, st in state.items()
-                if str(st.get("result", "")).startswith("failed") and (st.get("last_run") or 0) >= cutoff
-                and any(j.name == name for j in jobs)]
+    names = {j.name for j in jobs}
+    found = {}
+    for name, st in state.items():
+        if name not in names or not isinstance(st, dict):
+            continue
+        last = _num(st.get("last_run"))
+        if str(st.get("result", "")).startswith("failed") and last >= cutoff:
+            found[name] = (last, name, st.get("result", ""))
+        if report_alert(st):   # stays until an ok report clears it, however old; the newer of the two shows
+            rep = clean_report(st["report"])
+            if name not in found or rep["at"] >= found[name][0]:
+                found[name] = (rep["at"], name, f"{rep['status']}: {rep['message']}")
+    failures = list(found.values())
     return {"jobs": len(jobs), "paused": sum(j.paused for j in jobs), "upcoming": upcoming,
             "failures": sorted(failures, reverse=True), "problems": problems}
 
@@ -913,6 +987,25 @@ def request_run(home: Path, name: str, now: float | None = None) -> dict:
     return {"ok": True, "queued": name, **({} if alive else {"warning": "no scheduler runs: open the Tower home tab"})}
 
 
+def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
+           path: Path | None = None) -> dict:
+    """A run's one-line outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report").
+    Kept as the job's latest report; warn and fail raise the Cron alert until an ok report clears it."""
+    status = str(status or "").strip().lower()
+    if status not in REPORT_STATUSES:
+        return {"ok": False, "error": f"status must be one of {', '.join(REPORT_STATUSES)}, not {status!r}"}
+    names = [j.name for j in load_jobs(path)[0]]
+    if name not in names:
+        return {"ok": False, "error": f"no job named {name!r}; jobs: {', '.join(names) or 'none'}"}
+    text = " ".join(str(message or "").split())
+    if len(text) > REPORT_MAX:
+        text = text[:REPORT_MAX - 1] + "…"
+    entry = {"status": status, "message": text, "at": now or time.time()}
+    update_state(home, name, report=entry)
+    write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
+    return {"ok": True, "name": name, "report": entry}
+
+
 def scheduler_alive(home: Path, now: float | None = None) -> bool:
     beat = read_state(home).get(HEARTBEAT) or {}
     return _pid_alive(beat.get("pid")) and (now or time.time()) - float(beat.get("at") or 0) < 3 * TICK_S
@@ -955,8 +1048,9 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             record = find_session(db_path, job.session) if db_path else None
             item["session_title"] = (record or {}).get("title")
         out.append(item)
-    failed = sum(1 for item in out if str(item.get("result", "")).startswith("failed")
-                 and now - float(item.get("last_run") or 0) < 24 * 3600)
+    # Jobs that need a look: a run failed in the last day, or the latest report is warn or fail (until an ok one).
+    failed = sum(1 for item in out if (str(item.get("result", "")).startswith("failed")
+                                       and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
             "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home)}
 
@@ -1125,11 +1219,11 @@ def cli(cfg, args) -> int:
                       paused=args.paused)
     elif action == "save":
         try:
-            out = save_job(json.loads(sys.stdin.read()))
+            out = save_job(json.loads(sys.stdin.read()), home=cfg.home)
         except ValueError as e:
             out = {"ok": False, "error": f"not JSON: {e}"}
     elif action == "rm":
-        out = remove_job(args.name or "")
+        out = remove_job(args.name or "", home=cfg.home)
     elif action in ("pause", "unpause"):
         out = pause_job(args.name or "", action == "pause")
     elif action == "queue":

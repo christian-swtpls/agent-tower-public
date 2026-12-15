@@ -459,18 +459,26 @@ short and specific.
   the window bar.
 
   The **Cron** sub-tab has a table of the jobs (schedule in words and as cron, what each runs, next run, last
-  run and result, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
+  run and result, the run's latest report, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
   **Edit** and **+ New job**. The form shows the next three runs as you type the schedule. Below the table are the
   problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
-  when a run failed in the last day, `jobs.toml` has a bad entry, or no scheduler runs. The terminal home pane's
-  SCHEDULED section shows the next runs and recent failures.
+  when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
+  scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
+
+  **Run reports:** at the end of a scheduled run the agent posts one line,
+  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…")` (one line, cut at 200
+  characters). Every run's prompt gets a last line naming its job and asking for this report. Under the job's
+  "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
+  the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
+  the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
+  job's `report`; a rename keeps it, a removed job's report is dropped) and logged in `cron.log`. An unknown job name or another status is refused.
 
   **Subscriptions** (Overview, and rows in the System tab): your Claude plan and how much of its 5-hour and
   weekly limits is used, and the same for Codex. Nothing is fetched and no token is sent: Claude Code hands the limits
   to its status line, and `agent-tower install` sets `agent-tower statusline` as the status line if you have none
   (yours is kept; then Claude shows the plan only). Codex's numbers come from its own session logs. They are as fresh
   as the last turn of each.
-- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`;
+- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`;
   `session="this"` resumes the calling session, e.g. "every morning at 8, check the board here"). From a shell:
   `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next` (`run` runs at once inside tmux; `queue` hands the run
   to the scheduler).
