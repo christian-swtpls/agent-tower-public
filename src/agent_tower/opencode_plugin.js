@@ -17,15 +17,23 @@
 //   session.idle               -> Stop, or SubagentStop for a child session
 //   session.error (aborted)    -> Interrupt
 //   session.deleted, exit      -> SessionEnd
-// Context the hook prints (the Tower's reporting rules) goes into that session's system prompt.
+// Context the hook prints (where the session runs, guides, memory: opencode_context.py) goes into that session's
+// system prompt. Skills whose tools exist only in Claude's own apps are hidden, and navigating or closing a Chrome tab
+// someone else opened is refused (`agent-tower hook --chrome-guard`), as in Claude Code.
 // Renaming: the Tower cannot type /rename into opencode, so it leaves the wanted name on the tab's pane as the tmux
 // option @opencode_title (agent_set_tab, or the tab renamed in the browser); the plugin looks every few seconds,
 // titles the current session with it through opencode's API, and clears the option.
 
 import { spawn, spawnSync } from "node:child_process"
+import { homedir } from "node:os"
 
 const BIN = "__AGENT_TOWER_BIN__"
 const HOOK_ARGS = ["hook", "--opencode"]
+const GUARD_ARGS = ["hook", "--chrome-guard"]
+const GUARDED = ["mcp__chrome-devtools__navigate_page", "mcp__chrome-devtools__close_page"]
+// claude.ai skills synced into ~/.claude/skills that drive tools or connectors opencode does not have
+const CLAUDE_ONLY_SKILLS = ["built-in-browser", "chrome-browser", "computer-use", "docs", "google-workspace",
+  "import-memory", "morning"]
 const TIMEOUT_MS = 5000
 const DEFAULT_TITLE = /^New session - \d{4}-\d\d-\d\dT/
 const TITLE_OPTION = "@opencode_title"
@@ -66,12 +74,12 @@ function clip(text, n) {
 }
 
 // runHook(payload) -> stdout. Replaceable in tests.
-function makeRunner(bin = BIN, env = process.env) {
+function makeRunner(bin = BIN, env = process.env, args = HOOK_ARGS) {
   return (payload) => new Promise((resolve) => {
     let out = ""
     let child
     try {
-      child = spawn(bin, HOOK_ARGS, { env, stdio: ["pipe", "pipe", "ignore"] })
+      child = spawn(bin, args, { env, stdio: ["pipe", "pipe", "ignore"] })
     } catch {
       return resolve("")
     }
@@ -101,7 +109,21 @@ function runTmux(args) {
   })
 }
 
-function createTower({ run = makeRunner(), runSync, client, env = process.env, tmux = runTmux } = {}) {
+// Rules for this process, after the user's own config: what they set for a skill or folder stays.
+function applyConfig(config, home = homedir()) {
+  if (typeof config.permission === "string") config.permission = { "*": config.permission }
+  const permission = config.permission ??= {}
+  const rules = (name, added) => {
+    const own = typeof permission[name] === "string" ? { "*": permission[name] } : permission[name] ?? {}
+    permission[name] = { ...own, ...Object.fromEntries(Object.entries(added).filter(([key]) => !(key in own))) }
+  }
+  rules("skill", Object.fromEntries(CLAUDE_ONLY_SKILLS.map((name) => [name, "deny"])))
+  // The memory notes the session is pointed to lie outside its folder: no prompt for each one.
+  rules("external_directory", { [`${home}/.claude/projects/*/memory/*`]: "allow" })
+}
+
+function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, GUARD_ARGS), runSync, client,
+  directory, env = process.env, tmux = runTmux } = {}) {
   const parents = new Map()     // session id -> parent session id (subagents)
   const titles = new Map()      // session id -> title
   const dirs = new Map()        // session id -> directory
@@ -125,7 +147,7 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env, t
   function payload(event, sid, fields = {}) {
     const root = rootOf(sid)
     const p = { hook_event_name: event, session_id: root, ...fields }
-    const cwd = dirs.get(sid) ?? dirs.get(root)
+    const cwd = dirs.get(sid) ?? dirs.get(root) ?? directory
     if (cwd) p.cwd = cwd
     const title = titles.get(root)
     if (title && !DEFAULT_TITLE.test(title)) p.session_title = title
@@ -294,21 +316,31 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env, t
         await send("UserPromptSubmit", sid, { prompt }, "turn")
       } catch {}
     },
+    config: async (config) => { try { applyConfig(config) } catch {} },
     "tool.execute.before": async (input, output) => {
+      let refused
       try {
         if (!input?.sessionID) return
         if (!parents.get(input.sessionID)) ensureStarted(input.sessionID)
         send("PreToolUse", input.sessionID, {
           tool_name: toolName(input.tool), tool_input: toolInput(output?.args), tool_use_id: input.callID,
         })
+        if (GUARDED.includes(toolName(input.tool))) {
+          await queue   // the guard reads the session's latest page list from the Tower
+          const answer = JSON.parse((await guard(payload("PreToolUse", input.sessionID, {
+            tool_name: toolName(input.tool), tool_input: toolInput(output?.args) }))) || "{}").hookSpecificOutput
+          if (answer?.permissionDecision === "deny") refused = answer.permissionDecisionReason
+        }
       } catch {}
+      if (refused) throw new Error(refused)   // opencode hands this to the model as the call's error
     },
     "tool.execute.after": async (input, output) => {
       try {
         if (!input?.sessionID) return
         send("PostToolUse", input.sessionID, {
           tool_name: toolName(input.tool), tool_input: toolInput(input.args), tool_use_id: input.callID,
-          tool_response: clip(output?.output, 2000),
+          // Chrome's answers end with the page list the guard needs
+          tool_response: clip(output?.output, toolName(input.tool).startsWith("mcp__chrome-devtools__") ? 20000 : 2000),
         })
       } catch {}
     },
@@ -336,8 +368,9 @@ function defaultRunSync(p) {
 
 // opencode calls every exported function as a plugin, so this is the only export; tests reach the rest through it.
 export const AgentTower = async (input) => {
-  const { context, rootOf, flush, takeTitle, ...hooks } = createTower({ client: input?.client })
+  const { context, rootOf, flush, takeTitle, ...hooks } = createTower({ client: input?.client,
+    directory: input?.directory })
   if (process.env.TMUX_PANE) setInterval(() => { takeTitle() }, TITLE_POLL_MS).unref?.()
   return hooks
 }
-AgentTower.internals = { createTower, makeRunner, toolName, toolInput }
+AgentTower.internals = { createTower, makeRunner, toolName, toolInput, applyConfig }
