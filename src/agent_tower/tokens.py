@@ -24,7 +24,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 SCAN_EVERY_S = 300
@@ -274,6 +274,64 @@ def _names(conn, home: Path) -> dict[str, tuple[str, str]]:
         names[r["session_id"]] = (r["title"] or old[0] or " ".join((r["first_prompt"] or "").split())[:80],
                                   r["project_path"] or old[1])
     return names
+
+
+STATS_DAYS = (7, 30, 90)   # the ranges Tower control offers
+
+
+def live_sessions(conn) -> list[dict]:
+    """Sessions running in an open tab now: id, tool, name and the tab."""
+    from . import home, push, view
+    panes = set(push._tmux("list-panes", "-a", "-F", "#{pane_id}").split())
+    found = {}
+    for r in conn.execute("SELECT * FROM agents WHERE kind='session' AND ended_at IS NULL AND tmux_pane IS NOT NULL "
+                          "ORDER BY last_activity_at DESC"):
+        if r["tmux_pane"] not in panes or view.pid_alive(r["pid"]) is False or r["session_id"] in found:
+            continue
+        tab = home.open_tab(conn, r["key"])
+        if tab:
+            found[r["session_id"]] = {"id": r["session_id"], "tool": home._tool(r), "name": tab["name"],
+                                      "tab": tab["name"], "window": tab["window"]}
+    return list(found.values())
+
+
+def stats(conn, home: Path, now: float | None = None) -> dict:
+    """Tower control's Tokens card: the live sessions' totals, one row per day, and for each range the closed
+    sessions that used most. Ordered by new input + output: cache reads would drown everything else."""
+    now = now or time.time()
+    live = live_sessions(conn)
+    used = by_session(conn, [s["id"] for s in live])
+    zero = dict.fromkeys(COUNTS, 0)
+    live = [{**s, **used.get(s["id"], zero)} for s in live]
+
+    def size(row) -> int:
+        return row["input"] + row["cache_write"] + row["output"]
+    live.sort(key=size, reverse=True)
+
+    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
+    today = date.fromtimestamp(now)
+
+    def since(days: int) -> float:   # whole local days, today included
+        return datetime.combine(today - timedelta(days=days - 1), datetime.min.time()).timestamp()
+    by_day = {r["day"]: r for r in conn.execute(
+        f"SELECT date(hour, 'unixepoch', 'localtime') AS day, COUNT(DISTINCT session_id) AS sessions, {sums} "
+        "FROM token_usage WHERE hour>=? GROUP BY day", (since(max(STATS_DAYS)),))}
+    days = []
+    for back in range(max(STATS_DAYS) - 1, -1, -1):
+        day = (today - timedelta(days=back)).isoformat()
+        row = by_day.get(day)
+        days.append({"day": day, "sessions": row["sessions"] if row else 0,
+                     **({c: row[c] for c in COUNTS} if row else zero)})
+
+    open_ids, names, closed = {s["id"] for s in live}, _names(conn, home), {}
+    for n in STATS_DAYS:
+        rows = conn.execute(f"SELECT session_id, tool, MAX(hour) AS at, {sums} FROM token_usage WHERE hour>=? "
+                            "GROUP BY session_id ORDER BY SUM(input + cache_write + output) DESC LIMIT ?",
+                            (since(n), 10 + len(open_ids)))
+        closed[str(n)] = [{"id": r["session_id"], "tool": r["tool"], "at": r["at"],
+                           "name": names.get(r["session_id"], ("", ""))[0] or r["session_id"][:12],
+                           **{c: r[c] for c in COUNTS}} for r in rows if r["session_id"] not in open_ids][:10]
+    return {"live": live, "days": days, "closed": closed, "every_s": SCAN_EVERY_S}
 
 
 def short(n: int) -> str:

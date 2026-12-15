@@ -187,3 +187,59 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   .tc-recent .tc-age .tc-tokens { display: inline; }
   .tc-recent .tc-age .tc-tokens::before { content: " · "; }
 }
+
+/* Overview: the Tokens card. Blue = new input, orange = output (checked for colour blindness on #14171c) */
+.tower-control, .tc-tip { --tc-in: #338ced; --tc-out: #e76624; }
+.tc-key { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.tc-key-in, .tc-fill-in { background: var(--tc-in); }
+.tc-key-out, .tc-fill-out { background: var(--tc-out); }
+.tc-legend { display: inline-flex; align-items: center; gap: 6px; color: #9aa3b0; font-size: 12px; }
+.tc-legend .tc-key-out { margin-left: 8px; }
+.tc-tokens-card .tc-foot { margin: 12px 0 0; }
+.tc-tokens-card .tc-seg { align-self: center; }
+.tc-tokens-card .tc-seg button { padding: 4px 10px; font-size: 12px; }
+.tc-history { margin: 20px 0 10px; }
+.tc-history .tc-subhead { margin: 0; }
+.tc-bars { list-style: none; margin: 4px 0 18px; padding: 0; }
+.tc-bars li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 52px; align-items: center; gap: 12px;
+  padding: 4px 6px; margin: 0 -6px; border-radius: 6px; font-size: 13px; }
+.tc-bars li:hover { background: #1b1f26; }
+.tc-bar-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-bar-name .tc-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.tc-bar { display: flex; gap: 2px; height: 12px; }
+.tc-bar i { min-width: 1px; }
+.tc-bar i:last-child { border-radius: 0 4px 4px 0; }
+.tc-bar-value { text-align: right; font-variant-numeric: tabular-nums; }
+.tc-days { position: relative; height: 176px; margin-bottom: 18px; }
+.tc-grid-line { position: absolute; left: 0; right: 0; bottom: calc(22px + var(--at) * 140px); height: 0;
+  border-top: 1px solid #262b33; color: #9aa3b0; font-size: 11px; line-height: 14px; }
+.tc-cols { position: absolute; left: 44px; right: 0; bottom: 22px; height: 140px; display: flex; }
+.tc-col { position: relative; flex: 1; height: 100%; display: flex; justify-content: center; }
+.tc-col:hover { background: #ffffff0d; }
+.tc-col-stack { display: flex; flex-direction: column-reverse; gap: 2px; width: calc(100% - 4px); max-width: 24px; height: 100%; }
+.tc-days-dense .tc-col-stack { width: calc(100% - 2px); }
+.tc-col-stack i { flex: none; min-height: 1px; }
+.tc-col-stack i:last-child { border-radius: 4px 4px 0 0; }
+.tc-days-dense .tc-col-stack i:last-child { border-radius: 2px 2px 0 0; }
+.tc-col-day { position: absolute; top: calc(100% + 4px); right: 50%; transform: translateX(50%); white-space: nowrap;
+  color: #9aa3b0; font-size: 11px; line-height: 14px; }
+.tc-days-dense .tc-col:last-child .tc-col-day { right: 0; transform: none; }
+.tc-token-table { max-height: 400px; overflow: auto; margin: 4px 0 18px; padding-right: 12px; scrollbar-width: thin; scrollbar-color: #3c424c transparent; }
+.tc-token-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.tc-token-table th { color: #9aa3b0; font-size: 12px; font-weight: 600; }
+.tc-token-table th, .tc-token-table td { padding: 5px 0 5px 12px; border-bottom: 1px solid #1d2128; text-align: right; white-space: nowrap; }
+.tc-token-table th:first-child, .tc-token-table td:first-child { min-width: 96px; padding-left: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.tc-token-table .tc-link { text-align: left; }
+.tc-tip { position: fixed; z-index: 50; pointer-events: none; max-width: min(320px, calc(100vw - 16px)); padding: 8px 10px;
+  border: 1px solid #3c424c; border-radius: 8px; background: #1d2128; color: #e6e9ee; font: 12px/1.5 system-ui, sans-serif;
+  box-shadow: 0 4px 16px #0008; }
+.tc-tip[hidden] { display: none; }
+.tc-tip b { display: block; overflow-wrap: anywhere; }
+.tc-tip div { display: flex; align-items: center; gap: 6px; }
+.tc-tip span { flex: 1; color: #9aa3b0; margin-right: 14px; }
+.tc-tip strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) { .tc-bars li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 46px; gap: 8px; } }
+@media (max-width: 520px) {   /* no Replies column: the name needs the room */
+  .tc-token-table th:last-child, .tc-token-table td:last-child { display: none; }
+  .tc-token-table th, .tc-token-table td { padding-left: 8px; }
+}

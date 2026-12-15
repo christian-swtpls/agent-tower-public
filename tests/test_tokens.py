@@ -129,3 +129,39 @@ def test_recent_sessions(conn, tmp_path, monkeypatch):
     assert [(r["id"], r["tool"], r["window"]) for r in rows] == [
         ("open", "claude", "@4"), (SID, "claude", None), ("ses_root", "opencode", None)]
     assert rows[0]["tokens"] is None and rows[1]["tokens"]["output"] == 5 and rows[2]["name"] == "Fix it"
+
+
+def test_stats_split_live_from_closed_sessions_and_fill_empty_days(conn, tmp_path, monkeypatch):
+    from datetime import datetime
+    noon = datetime(2026, 12, 15, 12).timestamp()
+
+    def use(session, days_ago, out, cache_read=0):
+        tokens._add(conn, "claude", session, "", {(tokens._hour(noon - days_ago * 86400), "m"): {
+            "replies": 1, "input": 1, "cache_write": 2, "cache_read": cache_read, "output": out}})
+    use("live", 0, 10)
+    use("live", 40, 5)
+    use("small", 1, 20, cache_read=10**9)   # cache reads don't decide the order
+    use("big", 1, 50)
+    use("old", 40, 500)
+    use("older", 100, 900)
+    monkeypatch.setattr(tokens, "live_sessions", lambda _: [
+        {"id": "new", "tool": "claude", "name": "n", "tab": "n", "window": "@2"},
+        {"id": "live", "tool": "claude", "name": "l", "tab": "l", "window": "@1"}])
+    got = tokens.stats(conn, tmp_path, now=noon)
+    assert [(s["id"], s["output"]) for s in got["live"]] == [("live", 15), ("new", 0)]   # its whole life, any range
+    assert [s["id"] for s in got["closed"]["7"]] == ["big", "small"]
+    assert [s["id"] for s in got["closed"]["90"]] == ["old", "big", "small"]
+    assert len(got["days"]) == 90 and got["days"][-1]["day"] == "2026-12-15"
+    assert [(d["output"], d["sessions"]) for d in got["days"][-3:]] == [(0, 0), (70, 2), (10, 1)]
+
+
+def test_live_sessions_need_an_open_tab_and_a_running_process(conn, monkeypatch):
+    from agent_tower import push, view
+    for key, pane, pid, ended in (("a", "%1", 1, None), ("dead", "%2", 2, None), ("ended", "%3", 1, 9),
+                                  ("closed", "%9", 1, None)):
+        conn.execute("INSERT INTO agents(key, session_id, started_at, last_activity_at, tmux_pane, pid, ended_at) "
+                     "VALUES (?,?,1,1,?,?,?)", (key, key, pane, pid, ended))
+    monkeypatch.setattr(push, "_tmux", lambda *a: "%1\n%2\n%3")
+    monkeypatch.setattr(view, "pid_alive", lambda pid: pid == 1)
+    monkeypatch.setattr(home, "open_tab", lambda _, key: {"name": key, "window": "@1"})
+    assert [s["id"] for s in tokens.live_sessions(conn)] == ["a"]
