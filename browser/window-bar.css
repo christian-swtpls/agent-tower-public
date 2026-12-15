@@ -408,3 +408,63 @@ body.phone-terminal {
   .phone-pane-close { width: 28px; height: 28px; opacity: .8; }
   .phone-pane-close::after { content: ''; position: absolute; inset: -8px; }
 }
+
+/* Tabs at the left (wide screens, window-bar.html applyLayout): the bar is fixed there and the page is padded by its
+   width, so the terminal, Chrome (split too) and every other view lay themselves out as before in what is left. */
+.phone-tabs-layout {
+  flex: none; min-width: 36px; padding: 0 8px; border: 0; border-left: 1px solid #353a43; border-bottom: 1px solid #353a43;
+  background: none; color: #9aa3b0; font: 17px system-ui, sans-serif; cursor: pointer;
+}
+.phone-tabs-layout[hidden] { display: none; }
+.phone-tabs-layout:hover { color: #eaedf2; }
+.phone-tabs-layout:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box; padding-left: var(--side-width); }
+.tabs-side .phone-terminal-toolbar {
+  position: fixed; inset: 0 auto 0 0; z-index: 4; box-sizing: border-box; width: var(--side-width);
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
+}
+.tabs-side .phone-terminal-toolbar .phone-session-select { grid-area: 1 / 1 / 2 / -1; max-width: none; margin: 8px 8px 0; }
+.tabs-side .phone-terminal-toolbar .phone-tabs {
+  grid-area: 2 / 1 / 3 / -1; box-sizing: border-box; flex-direction: column; min-height: 0; padding: 8px; overflow: hidden auto;
+  overscroll-behavior: contain; border-bottom: 0;
+}
+.tabs-side .phone-terminal-toolbar .phone-tabs-offscreen { grid-area: 3 / 1 / 4 / -1; justify-self: center; margin: 4px; }
+/* CPU, RAM and disk and the layout button share the logo's row, over the bar: the tabs scroll under them. */
+.tabs-side .phone-terminal-load, .tabs-side .phone-tabs-layout {
+  z-index: 3; align-self: start; box-sizing: border-box; height: 53px; border: 0; background: #181b20;
+}
+.tabs-side .phone-terminal-load {
+  grid-area: 2 / 1; flex-direction: row; align-items: center; justify-content: space-evenly; gap: 6px;
+  margin-left: calc(8px + var(--home-width, 48px) + 4px); padding: 4px 0 0;
+}
+.tabs-side .phone-terminal-load span { width: min-content; white-space: normal; text-align: center; line-height: 1.3; }
+.tabs-side .phone-tabs-layout { grid-area: 2 / 2; min-width: 40px; padding: 4px 8px 0 0; }
+.tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
+.tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
+/* The state bar is a short upright mark inside the tab's left edge. */
+.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait, .phone-tab-unread) { position: relative; --tab-state: 0 0 #0000; }
+.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait, .phone-tab-unread):not(.phone-tab-home)::after {
+  content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: #ffffff;
+}
+.tabs-side .phone-tabs button.phone-tab-needs-input:not(.phone-tab-home)::after { background: #f5d547; }
+.tabs-side .phone-tabs button.phone-long-wait:not(.phone-tab-home)::after { background: #ff5c57; }
+/* A group: its other tabs are indented under the first one and hang on a line in the group's colour. */
+.tabs-side .phone-tabs button.phone-tab-grouped:not(.phone-tab-group-root) { width: calc(100% - 16px); margin-left: 16px; }
+.tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-grouped::before { display: none; }
+.tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-grouped:not(.phone-tab-group-root)::before {
+  display: block; inset: -7px auto -1px -10px; width: 2px; height: auto; border-radius: 0;
+}
+.tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-group-end:not(.phone-tab-group-root)::before { bottom: 50%; border-radius: 0 0 2px 2px; }
+/* Only the logo is pinned; a cron tab is one line here: the clock, the job's full name, its dot. */
+.tabs-side .phone-tabs button.phone-tab-home.phone-tab-home.phone-tab-home {
+  width: var(--home-width); flex: none; top: 0; left: auto; z-index: 2; min-height: 40px; --tab-cover: 0 0 0 5px #181b20, 0 -8px 0 5px #181b20;
+}
+.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-cron.phone-tab-cron { position: relative; left: auto; z-index: auto; width: 100%;
+  min-height: 34px; margin: 0; padding: 4px 10px; --tab-cover: initial; }
+.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-cron.phone-tab-cron:not(.phone-tab-group-root) { width: calc(100% - 16px); margin-left: 16px; }
+/* A cron tab on its own is no group: it looks like any other tab. */
+.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-group-root.phone-tab-group-end:not(:has(.phone-tab-group-chip), [aria-current]) { border-color: #3c424c; background: #272c34; }
+.tabs-side .phone-tabs button.phone-tab-cron > span:first-child { text-align: left; font-size: 12px; }
+.tabs-side .phone-tabs button.phone-tab-cron > span:first-child::before { display: inline; margin-right: 6px; font-size: 13px; }
+.tabs-side .phone-tabs button.phone-tab-cron :is(.phone-tab-dot, .phone-tab-group-chip) { position: relative; inset: auto; margin-left: 6px; }

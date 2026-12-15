@@ -236,7 +236,8 @@
   const MIN_PANE = 280
   const roomForSplit = window.matchMedia('(min-width: 700px)')
   function setSplitWidth(pixels) {
-    const room = document.body.clientWidth
+    // Without the tab list, when it stands at the left (window-bar.css, body.tabs-side).
+    const room = document.body.clientWidth - parseFloat(getComputedStyle(document.body).paddingLeft)
     if (!pixels || room < 2 * MIN_PANE) { document.body.style.removeProperty('--chrome-split-width'); return }
     const width = Math.round(Math.max(MIN_PANE, Math.min(room - MIN_PANE, pixels)))
     document.body.style.setProperty('--chrome-split-width', width + 'px')
@@ -415,9 +416,12 @@
   }
   function openPicker() {
     const rect = tab.getBoundingClientRect()
-    pickerMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 470)) + 'px'
-    pickerMenu.style.top = rect.bottom + 4 + 'px'
-    pickerMenu.style.maxHeight = Math.max(160, window.innerHeight - rect.bottom - 16) + 'px'
+    // Under the tab, or beside it when the tabs are listed at the left.
+    const side = document.body.classList.contains('tabs-side')
+    const top = side ? Math.max(8, Math.min(rect.top, window.innerHeight - 420)) : rect.bottom + 4
+    pickerMenu.style.left = side ? rect.right + 10 + 'px' : Math.max(8, Math.min(rect.left, window.innerWidth - 470)) + 'px'
+    pickerMenu.style.top = top + 'px'
+    pickerMenu.style.maxHeight = Math.max(160, window.innerHeight - top - 12) + 'px'
     pickerMenu.hidden = false
     windowsBadge.setAttribute('aria-expanded', 'true')
   }

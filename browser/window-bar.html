@@ -106,7 +106,36 @@
   const load = document.createElement('div')
   load.className = 'phone-terminal-load'
   load.setAttribute('role', 'status')
-  toolbar.append(sessionSelect, bar, offscreen, load, keyboard)
+  // Wide screens list the tabs at the left (window-bar.css, body.tabs-side) unless this browser chose the top.
+  const layout = document.createElement('button')
+  layout.type = 'button'
+  layout.className = 'phone-tabs-layout'
+  toolbar.append(sessionSelect, bar, offscreen, load, layout, keyboard)
+  const LAYOUT_KEY = 'tower-tabs-layout'
+  const wideScreen = window.matchMedia('(min-width: 1100px)')
+  let tabsOnTop = false
+  try { tabsOnTop = localStorage.getItem(LAYOUT_KEY) === 'top' } catch {}
+  const sideTabs = () => document.body.classList.contains('tabs-side')
+  function applyLayout() {
+    const side = wideScreen.matches && !tabsOnTop
+    const changed = side !== sideTabs()
+    document.body.classList.toggle('tabs-side', side)
+    layout.hidden = !wideScreen.matches
+    layout.textContent = side ? '⬒' : '◧'
+    layout.title = side ? 'Put the tabs on top' : 'List the tabs at the left'
+    layout.setAttribute('aria-label', layout.title)
+    if (changed) window.dispatchEvent(new Event('resize'))   // the terminal refits
+  }
+  applyLayout()
+  wideScreen.addEventListener('change', applyLayout)
+  layout.addEventListener('click', () => {
+    tabsOnTop = sideTabs()
+    try { localStorage.setItem(LAYOUT_KEY, tabsOnTop ? 'top' : 'side') } catch {}
+    applyLayout()
+    const active = windows.find(window => window.active)
+    if (active) revealTab(active.id)
+    focusTerminal()
+  })
 
   async function loadSystem() {
     try {
@@ -891,32 +920,41 @@
     })
   }
 
+  // A box along the bar: start and end are left/right with the tabs on top, top/bottom with the tabs at the left.
+  function along(element) {
+    const { left, right, top, bottom } = element.getBoundingClientRect()
+    return sideTabs() ? { start: top, end: bottom, near: left, far: right } : { start: left, end: right, near: top, far: bottom }
+  }
+
   function dropPosition() {
-    const bounds = bar.getBoundingClientRect()
-    if (drag.y < bounds.top - 18 || drag.y > bounds.bottom + 18) return undefined
+    const bounds = along(bar)
+    const [at, across] = sideTabs() ? [drag.y, drag.x] : [drag.x, drag.y]
+    if (across < bounds.near - 18 || across > bounds.far + 18) return undefined
     const remaining = shownWindows().filter(window => window.id !== drag.id)
     const next = remaining.find(window => {
-      const rect = buttons.get(window.id).getBoundingClientRect()
-      return drag.x < rect.left + rect.width / 2
+      const box = along(buttons.get(window.id))
+      return at < (box.start + box.end) / 2
     })
     const last = remaining[remaining.length - 1]
-    const left = next ? buttons.get(next.id).getBoundingClientRect().left - 3
-      : last ? buttons.get(last.id).getBoundingClientRect().right + 3 : bounds.left
-    return { before: next?.id ?? null, left: Math.max(bounds.left + 2, Math.min(bounds.right - 3, left)) }
+    const line = next ? along(buttons.get(next.id)).start - 3 : last ? along(buttons.get(last.id)).end + 3 : bounds.start
+    return { before: next?.id ?? null, line: Math.max(bounds.start + 2, Math.min(bounds.end - 3, line)) }
   }
 
   function drawDropPosition() {
     if (!drag) return
-    const bounds = bar.getBoundingClientRect()
+    const bounds = along(bar)
+    const side = sideTabs()
     const position = dropPosition()
     marker.hidden = !position
     if (position) {
       const edge = 30
-      if (drag.x < pinnedRight() + edge) bar.scrollLeft -= 8
-      else if (drag.x > bounds.right - edge) bar.scrollLeft += 8
-      marker.style.left = position.left + 'px'
-      marker.style.top = (bounds.top + 5) + 'px'
-      marker.style.height = (bounds.height - 10) + 'px'
+      const at = side ? drag.y : drag.x
+      const step = at < pinnedEnd() + edge ? -8 : at > bounds.end - edge ? 8 : 0
+      if (step) bar.scrollBy(side ? 0 : step, side ? step : 0)
+      const length = bounds.far - bounds.near - 10 + 'px'
+      Object.assign(marker.style, side
+        ? { left: bounds.near + 5 + 'px', top: position.line + 'px', width: length, height: '3px' }
+        : { left: position.line + 'px', top: bounds.near + 5 + 'px', width: '3px', height: length })
     }
     drag.frame = window.requestAnimationFrame(drawDropPosition)
   }
@@ -933,13 +971,13 @@
       if (!event.isPrimary || event.button !== 0 || switching || menu.open || drag) return
       event.preventDefault()
       grip.setPointerCapture(event.pointerId)
-      drag = { id, pointer: event.pointerId, startX: event.clientX, x: event.clientX, y: event.clientY, frame: 0 }
+      drag = { id, pointer: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, frame: 0 }
     })
     grip.addEventListener('pointermove', event => {
       if (drag?.pointer !== event.pointerId) return
       drag.x = event.clientX
       drag.y = event.clientY
-      if (!drag.frame && Math.abs(drag.x - drag.startX) >= 6) {
+      if (!drag.frame && Math.hypot(drag.x - drag.startX, drag.y - drag.startY) >= 6) {
         button.classList.add('phone-tab-moving')
         drawDropPosition()
       }
@@ -1147,30 +1185,29 @@
     const button = buttons.get(tab.id)
     return Boolean(button) && getComputedStyle(button).position === 'sticky'
   }
-  // Where the scrolling tabs start: the right edge of the last pinned tab (the bar's left edge without one).
-  function pinnedRight() {
-    return Math.max(bar.getBoundingClientRect().left, ...windows.filter(isPinned)
-      .map(tab => buttons.get(tab.id)?.getBoundingClientRect().right ?? 0))
+  // Where the scrolling tabs start: the end of the last pinned tab (the bar's own start without one).
+  function pinnedEnd() {
+    return Math.max(along(bar).start, ...windows.filter(isPinned).map(tab => along(buttons.get(tab.id)).end))
   }
   // Scroll a tab into the part of the bar the pinned tabs leave free; a pinned one is always in view.
   function revealTab(id, behavior = 'auto') {
     const tab = windows.find(window => window.id === id)
     if (!tab || isPinned(tab)) return
-    const left = pinnedRight() + 6
-    const bounds = bar.getBoundingClientRect()
-    const button = buttons.get(id)
-    bar.style.scrollPaddingLeft = left - bounds.left + 'px'
+    const start = pinnedEnd() + 6
+    const bounds = along(bar)
+    const box = along(buttons.get(id))
+    bar.style.scrollPadding = sideTabs() ? `${start - bounds.start}px 0 0` : `0 0 0 ${start - bounds.start}px`
     // A tab wider than the free part shows its start (its name), not its end.
-    const fits = button.getBoundingClientRect().width <= bounds.right - left
-    button.scrollIntoView({ block: 'nearest', inline: fits ? 'nearest' : 'start', behavior })
+    const fits = box.end - box.start <= bounds.end - start
+    buttons.get(id).scrollIntoView({ block: 'nearest', inline: fits || sideTabs() ? 'nearest' : 'start', behavior })
   }
 
   function hiddenWaitingTabs() {
-    const view = bar.getBoundingClientRect()
-    const left = pinnedRight()
+    const { end } = along(bar)
+    const start = pinnedEnd()
     return shownWindows().filter(window => window.needs_input && !isPinned(window)).map(window => buttons.get(window.id)).filter(button => {
-      const rect = button?.getBoundingClientRect()
-      return rect && (rect.left < left - 1 || rect.right > view.right + 1)
+      const box = button && along(button)
+      return box && (box.start < start - 1 || box.end > end + 1)
     })
   }
 
