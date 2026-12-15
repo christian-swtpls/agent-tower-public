@@ -771,7 +771,75 @@ def suggest_name(prompt, timeout=30):
     return name if len(name) >= 2 else None
 
 
-def start_with_prompt(session, window, pane, agent, prompt, provisional):
+CLAUDE_SETTINGS = Path.home() / ".claude/settings.json"
+CODEX_DIR = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+OPENCODE_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode/opencode.json"
+OPENCODE_STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "opencode/model.json"
+CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable")   # aliases: always the latest of each
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}")
+MODELS_SHOWN = 9   # one digit key each
+
+
+def read_table(path):
+    """A JSON or TOML file's top-level table; {} when it is missing or broken."""
+    try:
+        data = (tomllib.loads if path.suffix == ".toml" else json.loads)(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def opencode_models():
+    """(the model opencode starts on, favourites then recent ones): its full list is too long for a row of buttons."""
+    state = read_table(OPENCODE_STATE)
+    used = {key: [f"{item['providerID']}/{item['modelID']}" for item in state.get(key) or []
+                  if isinstance(item, dict) and item.get("providerID") and item.get("modelID")]
+            for key in ("favorite", "recent")}
+    default = read_table(OPENCODE_CONFIG).get("model") or next(iter(used["recent"]), None)
+    return default, used["favorite"] + used["recent"]
+
+
+def codex_models():
+    cached = read_table(CODEX_DIR / "models_cache.json").get("models")
+    return read_table(CODEX_DIR / "config.toml").get("model"), [
+        item.get("slug") for item in (cached if isinstance(cached, list) else [])
+        if isinstance(item, dict) and item.get("visibility") == "list"]
+
+
+def agent_models():
+    """The models the new-tab form offers per agent, the agent's own default first.
+
+    `[models]` in the Tower's config (claude, codex, opencode: lists of model names) replaces an agent's list. The
+    default has an empty id: such a tab starts without a model flag, so the agent's own settings decide.
+    """
+    chosen = read_table(TOWER_CONFIG).get("models")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    found = {"claude": (read_table(CLAUDE_SETTINGS).get("model"), list(CLAUDE_MODELS)),
+             "codex": codex_models(), "opencode": opencode_models()}
+    result = {}
+    for agent, (default, names) in found.items():
+        if isinstance(chosen.get(agent), list):
+            names = chosen[agent]
+        default = default if isinstance(default, str) else None
+        names = [name for name in dict.fromkeys(name for name in names if isinstance(name, str))
+                 if MODEL_ID.fullmatch(name) and name != default]
+        result[agent] = [{"id": "", "label": model_label(default) if default else "Default"},
+                         *({"id": name, "label": model_label(name)} for name in names)][:MODELS_SHOWN]
+    return result
+
+
+def model_label(name):
+    """opus -> Opus, anthropic/claude-opus-5-5 -> claude-opus-5-5."""
+    short = name.rsplit("/", 1)[-1]
+    return short.capitalize() if short in CLAUDE_MODELS else short
+
+
+def model_flag(model):
+    """The launch flag for a model, with its leading space; all three agents call it --model."""
+    return f" --model {shlex.quote(model)}" if model else ""
+
+
+def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None):
     """Pick the name, put it on the tab (unless renamed meanwhile), then start the agent on the prompt."""
     name = suggest_name(prompt) or provisional
     try:
@@ -784,32 +852,32 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional):
         path.write_text(prompt)
         text = f'"$(cat {shlex.quote(str(path))}; rm -f {shlex.quote(str(path))})"'
         if agent == "claude":
-            start_in(pane, f"claude -n {shlex.quote(name)} {text}")
+            start_in(pane, f"claude{model_flag(model)} -n {shlex.quote(name)} {text}")
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, text))
+            start_in(pane, opencode_command(name, text, model))
         else:
-            start_in(pane, f"codex {text}")
+            start_in(pane, f"codex{model_flag(model)} {text}")
             # Codex has no launch flag for a name: /rename once its first turn is done.
             rename_session_when_idle(pane, name, lambda: pane_exists(pane), timeout=4 * 3600)
     except (subprocess.SubprocessError, OSError):
         pass
 
 
-def opencode_command(name=None, prompt_expr=None):
+def opencode_command(name=None, prompt_expr=None, model=None):
     """The shell line that starts opencode: the name goes to the Tower's plugin, which titles the new session.
 
     The prompt is attached (`--prompt=<text>`): opencode's argument parser reads a separate value that starts with
     "-" as flags, so a prompt like "- continue the work" would become an empty prompt plus --continue."""
-    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "opencode"
+    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "opencode" + model_flag(model)
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
-def open_prompt_tab(session, address, agent, prompt):
+def open_prompt_tab(session, address, agent, prompt, model=None):
     """Open a tab after `address` that starts `agent` on `prompt`; the tab is named by a model from the prompt."""
     provisional = provisional_name(prompt)
     created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", provisional,
                        "-c", pane_path(address), "-t", address).strip()
-    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional),
+    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model),
            daemon=True).start()
     return HTTPStatus.OK, windows(session)
 
@@ -1121,12 +1189,15 @@ def apply_window_action(session, current, payload):
                                 prompt.strip() if prompt else None)
         if agent not in ("shell", "claude", "codex", "opencode"):
             return HTTPStatus.BAD_REQUEST, {"error": "Choose Claude, Codex, OpenCode or Shell."}
+        model = payload.get("model") or None
+        if model is not None and not (agent in AGENTS and isinstance(model, str) and MODEL_ID.fullmatch(model)):
+            return HTTPStatus.BAD_REQUEST, {"error": "That model can't be used here."}
         if prompt is not None:
             if agent not in AGENTS:
                 return HTTPStatus.BAD_REQUEST, {"error": "Only Claude, Codex and OpenCode take a prompt."}
             if not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= PROMPT_MAX):
                 return HTTPStatus.BAD_REQUEST, {"error": f"Use a prompt of 1–{PROMPT_MAX} characters."}
-            return open_prompt_tab(session, address, agent, prompt.strip())
+            return open_prompt_tab(session, address, agent, prompt.strip(), model)
         if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
             return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
         name = name.strip() if name else None
@@ -1136,11 +1207,11 @@ def apply_window_action(session, current, payload):
         pane = f"={session}:{created}"
         # Typed into the new tab's shell, so the shell stays open when the agent exits.
         if agent == "claude":
-            start_in(pane, "claude" + (f" -n {shlex.quote(name)}" if name else ""))
+            start_in(pane, "claude" + model_flag(model) + (f" -n {shlex.quote(name)}" if name else ""))
         elif agent == "opencode":
-            start_in(pane, opencode_command(name))
+            start_in(pane, opencode_command(name, model=model))
         elif agent == "codex":
-            start_in(pane, "codex")
+            start_in(pane, "codex" + model_flag(model))
             if name:
                 # Codex has no launch flag for a name. Wait until it is ready, which can take a while when it
                 # first asks whether to trust the folder; give up only if the tab goes away.
@@ -1552,7 +1623,7 @@ def handler(default_session, origin):
                 except OSError:
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Sessions unavailable"})
             elif url.path == "/boxes":
-                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE)})
+                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models()})
             elif url.path == "/cron":
                 self.send(*tower_cron())
             elif url.path == "/tower":
