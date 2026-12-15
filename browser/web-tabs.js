@@ -58,21 +58,19 @@
   }
 
   const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms))
-  const within = (promise, ms) => Promise.race([promise, sleep(ms)])
 
-  // A Jupyter page (JupyterLab or Notebook 7) is ready once its app has restored its layout and, for a notebook, its
-  // first cell is on screen (the notebook's content arrives over the collaboration socket after that). Other pages
-  // are ready on their load event. Each wait is capped, so a page that never says so is shown anyway.
+  // A Jupyter page (JupyterLab or Notebook 7) is ready once what it opens is on screen: for a notebook its first cell
+  // (the content arrives over the collaboration socket after the app starts), otherwise its main area. Read from the
+  // page itself: window.jupyterapp exists only with the exposeAppInBrowser option, which is off by default. Other
+  // pages are ready on their load event. The wait is capped, so a page that never gets there is shown anyway.
   async function pageReady(frame, entry) {
-    let doc, win
-    try { doc = frame.contentDocument; win = frame.contentWindow } catch { return }
+    let doc
+    try { doc = frame.contentDocument } catch { return }
     if (!doc?.getElementById('jupyter-config-data')) return
     entry.app = 'Jupyter'
-    for (let waited = 0; !win.jupyterapp && waited < 30000; waited += 200) await sleep(200)
-    if (win.jupyterapp?.restored) await within(win.jupyterapp.restored, 30000)
-    if (!/\.ipynb(\?|$)/.test(entry.url)) return
+    const ready = /\.ipynb(\?|$)/.test(entry.url) ? '.jp-Notebook .jp-Cell' : '.jp-LabShell, .jp-DirListing, #main .lm-Widget'
     for (let waited = 0; waited < 30000; waited += 200) {
-      if (doc.querySelector('.jp-Notebook .jp-Cell')) return
+      if (doc.querySelector(ready)) return
       await sleep(200)
     }
   }
