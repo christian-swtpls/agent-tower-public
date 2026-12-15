@@ -147,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--by", choices=("session", "day", "model"), default="session")
     p.add_argument("--days", type=float, default=7, help="how far back (default 7; 0 = everything)")
     p.add_argument("--csv", action="store_true", help="every stored row (session or subagent, hour, model) as CSV")
+    p.add_argument("--json", action="store_true", help="live sessions, days and closed sessions as data, as last "
+                                                       "counted (Tower control in the browser)")
     p.add_argument("-n", type=int, default=30, help="rows of the table (default 30)")
     sub.add_parser("statusline", help="Claude Code's status line: saves the subscription rate limits for Tower "
                                       "control and prints model, context and 5h/weekly use")
@@ -221,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "tokens":
         from . import db, tokens
         conn = db.connect(cfg.db)
+        if args.json:   # no scan: the first one reads every transcript and takes longer than the page waits
+            print(json.dumps(tokens.stats(conn, Path.home())))
+            return 0
         tokens.scan(conn, Path.home())
         tokens.report(conn, Path.home(), by=args.by, days=args.days, as_csv=args.csv, limit=args.n)
     elif args.cmd == "bird":

@@ -1,11 +1,13 @@
 // Tower control: the logo (home) tab shows this page instead of a terminal, in sub-tabs.
-//   Overview  what needs you, filled up with recent sessions and their token use, the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
+//   Overview  what needs you, filled up with recent sessions and their token use, tokens (live sessions, per day, closed
+//             sessions), the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
 //   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): table, add/edit form with the next runs as
 //             you type, a read-only Peek at a job's session (its tab's screen, or its last turns once the tab is
 //             closed: `agent-tower cron peek`), problems in jobs.toml, the run log
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
 //   System    the rows of `agent-tower system`
-// Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json` (/tower?part=…).
+// Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
+// `tokens --json` (/tower?part=…).
 // "Terminal home pane" goes to the Tower home pane as before. The drinking bird of the old dashboard stays as a
 // relic beside the title, acting out the tab bar. The logo gets a red dot when a run failed in the last day, a job's latest
 // report (cron_jobs action="report") is warn or fail, jobs.toml has a bad entry or no scheduler runs.
@@ -201,9 +203,9 @@
   let tab = 'overview'
   try { tab = localStorage.getItem('towerControlTab') || tab } catch {}
   if (!TABS.some(t => t.id === tab)) tab = 'overview'
-  const info = { home: null, system: null }          // the other sections' data, with when it was loaded
-  const loaded = { home: 0, system: 0 }
-  const infoError = { home: '', system: '' }
+  const info = { home: null, system: null, tokens: null }          // the other sections' data, with when it was loaded
+  const loaded = { home: 0, system: 0, tokens: 0 }
+  const infoError = { home: '', system: '', tokens: '' }
 
   async function loadInfo(part, force) {
     if (!force && Date.now() - loaded[part] < 30000) return
@@ -259,7 +261,7 @@
   }
 
   function needs() {
-    return { overview: ['home'], changes: ['home'], repos: ['home'], system: ['system'], cron: [] }[tab]
+    return { overview: ['home', 'tokens'], changes: ['home'], repos: ['home'], system: ['system'], cron: [] }[tab]
   }
   function switchTab(id) {
     tab = id
@@ -378,7 +380,7 @@
   // ---- Overview: what needs you, sessions without a tab, the tower, sign-ins, cron ----------------------
   const OVERVIEW_ROWS = 10   // what needs you, filled up with recent sessions
   function tokenCount(n) {
-    return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n)
+    return n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n)
   }
   function tokenText(used) {
     if (!used) return null
@@ -408,6 +410,7 @@
     const failedJobs = jobs.filter(j => String(j.result || '').startsWith('failed'))
     const reportedJobs = jobs.filter(reportAlert)
     return h('div', { class: 'tc-overview' },
+      h('div', { class: 'tc-stack' },
       card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
         notes.length ? h('ul', { class: 'tc-list' }, notes.slice(0, 12).map(n => h('li', {},
           h('span', { class: 'tc-kind ' + (n.kind === 'permission' || n.kind === 'question' ? 'tc-kind-skipped' : '') },
@@ -418,6 +421,7 @@
         notes.length > 12 ? h('p', { class: 'tc-muted' }, `+ ${notes.length - 12} more`) : null,
         recent.length ? [h('h3', { class: 'tc-subhead' }, 'Recent sessions'),
           h('ul', { class: 'tc-list tc-recent' }, recent.map(recentRow))] : null),
+      tokensCard()),
       h('div', { class: 'tc-stack' },
       card('Tower', null, h('dl', { class: 'tc-dl' },
         h('dt', {}, 'Code'), h('dd', {}, tower?.ref || 'unknown',
@@ -442,6 +446,105 @@
           h('span', { class: 'tc-li-main' }, s.name), h('span', { class: 'tc-age' }, ago(home.now - s.age)),
           // Only dead ones: a live session outside tmux still runs, and a second copy would write the same transcript.
           s.status === 'dead' && s.id ? button('Resume', () => resumeSession(s), 'tc-small', 'Resume it in a new tab') : null))) : null)))
+  }
+
+  // ---- Tokens (tokens.py): a bar per live session, columns per day, a bar per closed session --------------------
+  // Bars show new input + output. Cache reads are some 50 times bigger and cheap: in the tooltip and the table only.
+  const RANGES = [7, 30, 90]
+  let tokenDays = 30
+  let tokenTable = false
+  try { tokenDays = RANGES.find(n => String(n) === localStorage.getItem('towerTokenDays')) || 30 } catch {}
+  const fresh = r => r.input + r.cache_write
+  const size = r => fresh(r) + r.output
+  const dayText = (iso, options) => new Date(iso + 'T12:00').toLocaleDateString([], options)
+  // The tooltip sits outside the page's content, so the redraw every 10 s does not take it away.
+  const tip = h('div', { class: 'tc-tip', hidden: true })
+  document.body.append(tip)
+  function showTip(event) {
+    const mark = event.target.closest?.('[data-tip]')
+    tip.hidden = !mark
+    if (!mark) return
+    const [title, ...rows] = JSON.parse(mark.dataset.tip)
+    tip.replaceChildren(h('b', {}, title), ...rows.map(([name, value, key]) => h('div', {},
+      h('i', { class: key ? 'tc-key tc-key-' + key : 'tc-key' }), h('span', {}, name), h('strong', {}, value))))
+    const box = mark.getBoundingClientRect()
+    tip.style.left = Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8,
+      (event.clientX || box.left + box.width / 2) - tip.offsetWidth / 2)) + 'px'
+    const above = box.top - tip.offsetHeight - 8
+    tip.style.top = (above > 8 ? above : box.bottom + 8) + 'px'
+  }
+  for (const type of ['pointerover', 'pointermove']) view.addEventListener(type, showTip)
+  // Not on 'scroll': the redraw puts the scroll position back, which fires it too.
+  for (const type of ['pointerleave', 'wheel', 'touchmove']) {
+    view.addEventListener(type, () => { tip.hidden = true }, { passive: true })
+  }
+  const tipData = (title, r, extra = []) => JSON.stringify([title, ['New input', fresh(r).toLocaleString(), 'in'],
+    ['Output', r.output.toLocaleString(), 'out'], ['Cache reads', r.cache_read.toLocaleString()],
+    ['Replies', r.replies.toLocaleString()], ...extra])
+  // The two parts of a bar or column; `side` is the CSS property that carries the value.
+  const parts = (r, max, side) => [['in', fresh(r)], ['out', r.output]].filter(([, n]) => n > 0)
+    .map(([key, n]) => h('i', { class: 'tc-fill-' + key, style: `${side}:${n / max * 100}%` }))
+
+  function tokenBars(rows, label) {
+    const max = Math.max(1, ...rows.map(size))
+    return h('ul', { class: 'tc-bars' }, rows.map(r => h('li', {
+      'data-tip': tipData(r.name, r, [['Agent', r.tool], ...(r.at ? [['Last used', ago(r.at)]] : [])]) },
+      h('span', { class: 'tc-bar-name' }, label(r)),
+      h('span', { class: 'tc-bar' }, parts(r, max, 'width')),
+      h('span', { class: 'tc-bar-value' }, size(r) ? tokenCount(size(r)) : '–'))))
+  }
+  function niceMax(n) {   // a round number whose half, the middle grid line, is round too
+    const unit = 10 ** Math.floor(Math.log10(Math.max(n, 1)))
+    return [1, 2, 3, 4, 5, 6, 8, 10].find(step => step * unit >= n) * unit
+  }
+  function tokenColumns(days) {
+    const max = niceMax(Math.max(...days.map(size)))
+    const every = Math.ceil(days.length / 7)
+    return h('div', { class: 'tc-days' + (days.length > 30 ? ' tc-days-dense' : ''), role: 'img',
+      'aria-label': `Tokens per day, last ${days.length} days; the Table button lists them` },
+      [1, 0.5, 0].map(at => h('span', { class: 'tc-grid-line', style: `--at:${at}` }, tokenCount(max * at).replace('.0', ''))),
+      h('div', { class: 'tc-cols' }, days.map((d, i) => h('span', { class: 'tc-col',
+        'data-tip': tipData(dayText(d.day, { weekday: 'short', day: 'numeric', month: 'short' }), d, [['Sessions', String(d.sessions)]]) },
+        h('span', { class: 'tc-col-stack' }, parts(d, max, 'height')),
+        (days.length - 1 - i) % every ? null : h('span', { class: 'tc-col-day' },
+          days.length === 7 ? dayText(d.day, { weekday: 'short' }) : dayText(d.day, { day: 'numeric', month: 'short' }))))))
+  }
+  function tokenRows(head, rows, label) {
+    return h('div', { class: 'tc-token-table' }, h('table', {},
+      h('thead', {}, h('tr', {}, [head, 'New input', 'Output', 'Cache reads', 'Replies'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.map(r => h('tr', {}, h('td', {}, label(r)),
+        [fresh(r), r.output, r.cache_read, r.replies].map(n => h('td', { title: n.toLocaleString() }, tokenCount(n))))))))
+  }
+  function tokensCard() {
+    const t = info.tokens
+    if (!t) return card('Tokens', null, pending('tokens'))
+    // A new tower has no early days: start at the first one counted, but show a week at least.
+    const first = t.days.findIndex(size)
+    const days = t.days.slice(Math.max(t.days.length - tokenDays, Math.min(t.days.length - 7, first < 0 ? t.days.length : first)))
+    const closed = t.closed[tokenDays] ?? []
+    const total = days.reduce((sum, d) => sum + size(d), 0)
+    const liveName = s => goToTab(s.tab, s.window) || s.name
+    const list = tokenTable ? tokenRows : (head, rows, label) => tokenBars(rows, label)
+    const toggle = (pressed, text, onclick) => h('button', { type: 'button', 'aria-pressed': String(pressed), onclick }, text)
+    return h('section', { class: 'tc-card tc-tokens-card' },
+      h('div', { class: 'tc-head' }, h('h2', {}, 'Tokens'),
+        h('span', { class: 'tc-legend' }, h('i', { class: 'tc-key tc-key-in' }), 'New input', h('i', { class: 'tc-key tc-key-out' }), 'Output'),
+        h('span', { class: 'tc-grow' }),
+        button('Table', () => { tokenTable = !tokenTable; draw() }, 'tc-small' + (tokenTable ? ' tc-on' : ''), 'Numbers instead of bars')),
+      h('h3', { class: 'tc-subhead' }, 'Live sessions, since each one started'),
+      t.live.length ? list('Session', t.live, liveName) : h('p', { class: 'tc-muted' }, 'No session is open in a tab.'),
+      h('div', { class: 'tc-head tc-history' }, h('h3', { class: 'tc-subhead' }, 'History'),
+        h('span', { class: 'tc-muted' }, `${tokenCount(total)} in ${tokenDays} days`), h('span', { class: 'tc-grow' }),
+        h('div', { class: 'tc-seg', role: 'group', 'aria-label': 'Range' }, RANGES.map(n => toggle(n === tokenDays, `${n} days`, () => {
+          tokenDays = n
+          try { localStorage.setItem('towerTokenDays', String(n)) } catch {}
+          draw()
+        })))),
+      tokenTable ? tokenRows('Day', days.filter(size).reverse(), d => dayText(d.day, { weekday: 'short', day: 'numeric', month: 'short' }))
+        : tokenColumns(days),
+      h('h3', { class: 'tc-subhead' }, `Biggest closed sessions, last ${tokenDays} days`),
+      closed.length ? list('Session', closed, s => s.name) : h('p', { class: 'tc-muted' }, 'None yet.'),
+      h('p', { class: 'tc-foot' }, `Subagents included. Cache reads are left out of the bars; point at or tap a bar to see them. Counted every ${Math.round(t.every_s / 60)} minutes.`))
   }
 
   // Claude and Codex plan usage (subscriptions.py): one meter per limit window, amber from 80 %.
@@ -725,6 +828,7 @@
   function leave() {
     if (!showing) return
     showing = false
+    tip.hidden = true
     window.clearInterval(poll)
     window.clearInterval(peekTimer)
     peeking = null

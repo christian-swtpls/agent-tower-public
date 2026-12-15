@@ -1096,7 +1096,8 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert window_bar.tower_info("system") == (HTTPStatus.OK, {"rows": [{"section": "code"}]})
     assert window_bar.tower_info("../etc")[0] == HTTPStatus.BAD_REQUEST
     assert window_bar.tower_info("bird")[0] == HTTPStatus.OK
-    assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"]]
+    assert window_bar.tower_info("tokens")[0] == HTTPStatus.OK
+    assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
 
 
 def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):

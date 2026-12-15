@@ -1471,7 +1471,8 @@ def tower_cron(action="list", name=None, job=None):
     return HTTPStatus.OK, tower_cron()[1]
 
 
-TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"]}
+TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"],
+               "tokens": ["tokens", "--json"]}
 
 
 def tower_info(part):
