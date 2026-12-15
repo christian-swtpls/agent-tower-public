@@ -30,7 +30,7 @@
       <button type="button" data-agent="browser" aria-pressed="false">Browser</button>
       <button type="button" data-agent="jupyter" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page">Jupyter</button>
       <button type="button" data-agent="resume" aria-pressed="false">Resume</button>
-      <button type="button" data-agent="tower" aria-pressed="false">Tower</button>
+      <button type="button" data-agent="tower" aria-pressed="false" hidden>Tower</button>
     </div>
     <ul class="phone-tab-resume phone-tab-boxes" role="listbox" aria-label="Sandboxes" hidden></ul>
     <label for="phone-tab-new-name" class="phone-tab-new-label">Name or prompt</label>
@@ -1108,6 +1108,8 @@
       const sibling = bar.children[index]
       if (sibling !== button) bar.insertBefore(button, sibling || status)
     })
+    // The logo tab is the Tower: the new-tab menu offers it only when that tab was closed.
+    newForm.querySelector('[data-agent="tower"]').hidden = windows.some(window => window.home)
     renderGroups()
     document.dispatchEvent(new CustomEvent('phone-tabs:windows', { detail: windows }))
     if (active && active.id !== previousActive?.id) {
