@@ -912,7 +912,7 @@
     marker.hidden = !position
     if (position) {
       const edge = 30
-      if (drag.x < bounds.left + edge) bar.scrollLeft -= 8
+      if (drag.x < pinnedRight() + edge) bar.scrollLeft -= 8
       else if (drag.x > bounds.right - edge) bar.scrollLeft += 8
       marker.style.left = position.left + 'px'
       marker.style.top = (bounds.top + 5) + 'px'
@@ -1070,7 +1070,7 @@
     renderGroups()
     document.dispatchEvent(new CustomEvent('phone-tabs:windows', { detail: windows }))
     if (active && active.id !== previousActive?.id) {
-      buttons.get(active.id).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      revealTab(active.id)
     }
     showAttention()
   }
@@ -1138,11 +1138,36 @@
     }
   }
 
+  // The logo tab and the first cron tab stay at the bar's left while the others scroll under them (window-bar.css;
+  // in a very narrow bar only the logo).
+  const isPinned = tab => {
+    const button = buttons.get(tab.id)
+    return Boolean(button) && getComputedStyle(button).position === 'sticky'
+  }
+  // Where the scrolling tabs start: the right edge of the last pinned tab (the bar's left edge without one).
+  function pinnedRight() {
+    return Math.max(bar.getBoundingClientRect().left, ...windows.filter(isPinned)
+      .map(tab => buttons.get(tab.id)?.getBoundingClientRect().right ?? 0))
+  }
+  // Scroll a tab into the part of the bar the pinned tabs leave free; a pinned one is always in view.
+  function revealTab(id, behavior = 'auto') {
+    const tab = windows.find(window => window.id === id)
+    if (!tab || isPinned(tab)) return
+    const left = pinnedRight() + 6
+    const bounds = bar.getBoundingClientRect()
+    const button = buttons.get(id)
+    bar.style.scrollPaddingLeft = left - bounds.left + 'px'
+    // A tab wider than the free part shows its start (its name), not its end.
+    const fits = button.getBoundingClientRect().width <= bounds.right - left
+    button.scrollIntoView({ block: 'nearest', inline: fits ? 'nearest' : 'start', behavior })
+  }
+
   function hiddenWaitingTabs() {
     const view = bar.getBoundingClientRect()
-    return shownWindows().filter(window => window.needs_input).map(window => buttons.get(window.id)).filter(button => {
+    const left = pinnedRight()
+    return shownWindows().filter(window => window.needs_input && !isPinned(window)).map(window => buttons.get(window.id)).filter(button => {
       const rect = button?.getBoundingClientRect()
-      return rect && (rect.left < view.left - 1 || rect.right > view.right + 1)
+      return rect && (rect.left < left - 1 || rect.right > view.right + 1)
     })
   }
 
@@ -1163,7 +1188,8 @@
     if (document.title !== title) document.title = title
   }
   offscreen.addEventListener('click', () => {
-    hiddenWaitingTabs()[0]?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+    const id = hiddenWaitingTabs()[0]?.dataset.window
+    if (id) revealTab(id, 'smooth')
   })
   bar.addEventListener('scroll', () => window.requestAnimationFrame(showAttention), { passive: true })
   window.addEventListener('resize', showAttention)
@@ -1234,7 +1260,7 @@
       if (switched && menu.open) focusTerminalOnClose = true
       if (menu.open) menu.close()
       else if (switched) focusTerminal()
-      if (action === 'reorder') buttons.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      if (action === 'reorder') revealTab(id)
     } catch (error) {
       setKeyboardWindow(windows.find(window => window.active))
       const message = error instanceof Error ? error.message : 'Could not update the tab'

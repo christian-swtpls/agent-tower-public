@@ -20,7 +20,8 @@ body.phone-terminal {
   display: flex;
   flex: none;
   gap: 6px;
-  align-items: center;
+  align-items: stretch;   /* every tab as high as the tallest one (three lines), the Chrome and phone tabs too */
+  --bar-pad-left: max(8px, env(safe-area-inset-left));
   padding: max(4px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -91,7 +92,7 @@ body.phone-terminal {
 .phone-tabs button[aria-current].phone-long-wait .phone-tab-dot { background: #c62828; }
 .phone-terminal-toolbar .phone-tabs-offscreen.phone-long-wait { background: #ff5c57; color: #2a0c0b; }
 .phone-terminal-toolbar .phone-session-select.phone-long-wait { border-color: #ff5c57; }
-.phone-tabs-status { color: #f2aea5; font: 13px system-ui, sans-serif; white-space: nowrap; }
+.phone-tabs-status { align-self: center; color: #f2aea5; font: 13px system-ui, sans-serif; white-space: nowrap; }
 .phone-tabs button { touch-action: pan-x; user-select: none; -webkit-touch-callout: none; }
 .phone-tab-menu {
   box-sizing: border-box;
@@ -264,9 +265,10 @@ body.phone-terminal {
    you, blue while it works (generating, in a tool, or background work that resumes by itself), a grey ring when idle,
    grey when stale, a grey square when the agent is gone. The top bar is attention only: yellow / red when you are
    needed, white when a turn finished since you last looked (that tab's name is bold too). No animation. */
-.phone-tabs button.phone-tab-needs-input { box-shadow: inset 0 3px 0 #f5d547; }
-.phone-tabs button.phone-long-wait { box-shadow: inset 0 3px 0 #ff5c57; }
-.phone-tabs button.phone-tab-unread { box-shadow: inset 0 3px 0 #ffffff; }
+.phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
+.phone-tabs button.phone-tab-needs-input { --tab-state: inset 0 3px 0 #f5d547; }
+.phone-tabs button.phone-long-wait { --tab-state: inset 0 3px 0 #ff5c57; }
+.phone-tabs button.phone-tab-unread { --tab-state: inset 0 3px 0 #ffffff; }
 .phone-tabs button.phone-tab-needs-input .phone-tab-dot { width: 10px; height: 10px; }
 .phone-tabs button.phone-tab-working .phone-tab-dot,
 .phone-tabs button.phone-tab-idle .phone-tab-dot,
@@ -291,12 +293,38 @@ body.phone-terminal {
 .phone-tabs button.phone-tab-unread > span:first-child { font-weight: 800; color: #ffffff; }
 .phone-tabs button.phone-tab-unread > span:first-child small { opacity: .9; }
 /* The tower tab (home pane): pinned first, logo only; an amber dot when a newer tower release is out. */
-.phone-tabs button.phone-tab-home { position: relative; padding-left: 10px; padding-right: 10px; }
+.phone-tabs button.phone-tab-home { padding-left: 10px; padding-right: 10px; }
 .phone-tabs button.phone-tab-home .phone-tab-grip { display: none; }
 .phone-tabs button.phone-tab-home .phone-tab-logo { display: block; width: 26px; height: 26px; border-radius: 6px; }
 .phone-tabs button.phone-tab-home-update::after {
   content: ""; position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%;
   background: #f5b83d; box-shadow: 0 0 0 2px #181b20;
+}
+/* Pinned at the left while the other tabs scroll under them: the logo tab, then the (first) cron tab. The cron tabs
+   have one fixed width, whatever their status lines say, so nothing beside them moves. --tab-cover paints the bar's
+   colour around a pinned tab, so a scrolled tab never shows in the gaps. */
+.phone-tabs { container-type: inline-size; --home-width: 48px; --cron-width: clamp(130px, 35%, 220px); }
+.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; }
+.phone-tabs button.phone-tab-cron { box-sizing: border-box; width: var(--cron-width); }
+.phone-tabs button.phone-tab-cron > span:first-child {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.phone-tabs button.phone-tab-cron > span:not(:first-child) { flex: none; }
+.phone-tabs button:is(.phone-tab-home, .phone-tab-cron.phone-tab-group-root) {
+  position: sticky; left: 0; z-index: 2;   /* 0 = after the bar's own padding */
+  --tab-cover: 0 0 0 6px #181b20, calc(-8px - var(--bar-pad-left)) 0 0 6px #181b20;
+}
+.phone-tabs button.phone-tab-home ~ .phone-tab-cron.phone-tab-group-root {
+  left: calc(var(--home-width) + 6px); z-index: 1; --tab-cover: 0 0 0 6px #181b20;
+}
+/* On a phone the name gets the drag handle's room. */
+@container (max-width: 420px) {
+  .phone-tabs button.phone-tab-cron { padding-right: 8px; }
+  .phone-tabs button.phone-tab-cron .phone-tab-grip { display: none; }
+}
+/* A very narrow bar (a phone with the session list beside it) has no room for two pinned tabs: only the logo stays. */
+@container (max-width: 300px) {
+  .phone-tabs button.phone-tab-cron.phone-tab-group-root.phone-tab-group-root { position: relative; left: auto; --tab-cover: initial; }
 }
 /* Running now: tool calls and background shells (⚙), subagents (🤖). */
 .phone-tabs button .phone-tab-count {
@@ -324,8 +352,8 @@ body.phone-terminal {
    with a gap before the user's own tabs. */
 .phone-tabs button.phone-tab-group-5 { --group: #aab4c8; }
 .phone-tabs button.phone-tab-cron.phone-tab-group-end { margin-right: 14px; }
+.phone-tabs button.phone-tab-grouped:not(.phone-tab-cron.phone-tab-group-root) { position: relative; }
 .phone-tabs button.phone-tab-grouped {
-  position: relative;
   border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
   background: color-mix(in srgb, var(--group) 12%, #272c34);
 }

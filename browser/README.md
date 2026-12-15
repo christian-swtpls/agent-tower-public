@@ -51,6 +51,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   order shown changes: tmux keeps its window numbers, so a group's numbers can jump (5, 9, 11, 12), and
   Ctrl+Alt+1–9 count the tabs you see. Dragging a tab out of a group moves its tmux window but it still shows with
   its group.
+- **Pinned tabs:** the logo tab and the first cron tab stay at the left while the other tabs scroll. Cron tabs have one fixed width, so a changing status line never moves the tabs beside them. In a very narrow bar (300px or less) only the logo stays pinned. All tabs are as high as the tallest one.
 - **Tower control:** the logo tab opens a page instead of a terminal (`tower-control.js`), in sub-tabs: Overview (what needs you, tower, sign-ins, Claude and Codex subscription usage, sessions without a tab), [Cron](../README.md#cron-jobs) (add, edit, run now, pause, the run log), Changes, Repos and System. **Terminal home pane** goes to the old home pane. A red dot on the logo means a cron run failed, `jobs.toml` has a bad entry or no scheduler runs.
 - The yellow dot turns red after 15 minutes. Hidden tabs show as a count at the bar's edge, other sessions as a dot in the dropdown, and the page title carries the total. This needs [Agent Tower](../README.md).
 - On a phone, swiping in any tab scrolls the pane under your finger. Hold a finger still for half a second, then drag, to select text; letting go copies it. A window named `tower` or `Agent Tower` also keeps the keyboard hidden until you tap ⌨.
