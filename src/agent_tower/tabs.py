@@ -2,6 +2,8 @@
 
 Neither Claude nor Codex can run /rename on itself, so the tool renames the tmux window at once and starts a
 detached worker that types `/rename <name>` into the pane once the agent is idle, so the session title follows.
+opencode's input box can't be read, so an opencode pane gets the name as the pane option @opencode_title instead,
+which the Tower's plugin inside opencode turns into the session title within a few seconds.
 
   * a tab with one agent: the tab and the session title both change
   * a tab shared by several agents: only the session title changes (the tab names the group)
@@ -21,7 +23,9 @@ import time
 log = logging.getLogger("agent_tower.tabs")
 
 NAME_PATTERN = re.compile(r"[^;\x00-\x1f\x7f]{1,48}")
-AGENTS = ("claude", "codex")
+AGENTS = ("claude", "codex", "opencode")
+TYPED_RENAME = ("claude", "codex")   # agents that get /rename typed; opencode reads OPENCODE_TITLE
+OPENCODE_TITLE = "@opencode_title"
 PROMPT_LINE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[❯›]")   # Claude ❯, Codex ›
 DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
@@ -61,9 +65,14 @@ def set_tab(pane: str | None, name: str) -> dict:
     if window["agents"] <= 1 and window["name"] != name:
         tmux("rename-window", "-t", window["id"], "--", name)
         renamed_tab = True
-    spawn_rename(pane, name)
+    if tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() == "opencode":
+        tmux("set-option", "-p", "-t", pane, OPENCODE_TITLE, name)
+        title = f"the session is titled {name} within a few seconds"
+    else:
+        spawn_rename(pane, name)
+        title = f"/rename {name} is typed into your prompt when this turn ends"
     return {"ok": True, "tab": name if window["agents"] <= 1 else window["name"], "renamed_tab": renamed_tab,
-            "session_title": f"/rename {name} is typed into your prompt when this turn ends"}
+            "session_title": title}
 
 
 def spawn_rename(pane: str, name: str) -> None:
@@ -85,7 +94,7 @@ def _prompt(pane: str) -> str | None:
 
 def idle(pane: str) -> bool:
     """Not mid-turn, and the input box holds nothing the user typed."""
-    if tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() not in AGENTS:
+    if tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() not in TYPED_RENAME:
         return False
     return _prompt(pane) == ""
 

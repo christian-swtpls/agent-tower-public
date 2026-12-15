@@ -23,6 +23,8 @@ def claude_project_dirs():
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
 TOWER_DB = Path(os.environ.get("AGENT_TOWER_DB", HOME / ".local/share/agent-tower/tower.db"))
 OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
+# opencode's copy of the models.dev catalog: per provider, each model's name, context window and price
+OPENCODE_MODELS = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "opencode/models.json"
 # Claude and Codex use UUIDs, opencode ses_<letters and digits>
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ses_[0-9A-Za-z]{1,64}")
 HEAD_BYTES = 256 * 1024
@@ -309,9 +311,10 @@ def session_states(session_ids) -> dict[str, dict]:
     except sqlite3.Error:
         return {}
     names = codex_names(sid for sid, path, _ in rows if path and "/.codex/" in path)
+    opencode = opencode_states([sid for sid, _, _ in rows if sid.startswith("ses_")])
     states = {}
     for session_id, transcript, model in rows:
-        latest, title, context, tokens = transcript_state(transcript)
+        latest, title, context, tokens = opencode.get(session_id) or transcript_state(transcript)
         states[session_id] = dict(model=latest or model, title=names.get(session_id) or title, context=context,
                                   tokens=tokens)
     return states
@@ -321,8 +324,79 @@ def session_models(session_ids) -> dict[str, str]:
     return {sid: state["model"] for sid, state in session_states(session_ids).items() if state["model"]}
 
 
+_models_cache: list = [None, {}]   # [mtime, catalog] of OPENCODE_MODELS
+
+
+def opencode_catalog() -> dict:
+    """provider id -> model id -> {name, limit: {context}, cost: {input, output, cache_read, ...}}; {} without one.
+
+    Read again only when opencode refreshes its copy (it does so in the background)."""
+    try:
+        mtime = OPENCODE_MODELS.stat().st_mtime
+        if _models_cache[0] != mtime:
+            data = json.loads(OPENCODE_MODELS.read_text())
+            _models_cache[:] = [mtime, {provider: info.get("models") or {} for provider, info in data.items()
+                                        if isinstance(info, dict)}]
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return _models_cache[1]
+
+
+def opencode_model(model: str) -> dict:
+    """The catalog entry of a "provider/model" name, {} when opencode does not know it."""
+    provider, _, name = model.partition("/")
+    entry = opencode_catalog().get(provider, {}).get(name)
+    return entry if isinstance(entry, dict) else {}
+
+
+def opencode_used(tokens: dict) -> int:
+    """Tokens in an opencode session's context after a reply: what opencode's own status line counts."""
+    cache = tokens.get("cache") or {}
+    return int(tokens.get("total") or sum(int(tokens.get(key) or 0) for key in ("input", "output", "reasoning"))
+               + int(cache.get("read") or 0) + int(cache.get("write") or 0))
+
+
+def opencode_states(session_ids) -> dict[str, tuple[str | None, None, int | None, int | None]]:
+    """Session id -> (provider/model, None, context % used, context tokens) from the newest assistant reply that
+    counted tokens, as transcript_state gives them for Claude and Codex. The title stays None: opencode titles
+    sessions by itself, and only a name the user gave should rename a tab."""
+    ids = list(session_ids)
+    if not ids or not OPENCODE_DB.exists():
+        return {}
+    try:
+        with closing(sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute(
+                "SELECT session_id, data FROM (SELECT session_id, data, ROW_NUMBER() OVER (PARTITION BY session_id "
+                "ORDER BY time_created DESC) AS n FROM message WHERE session_id IN "
+                f"({','.join('?' * len(ids))}) AND json_extract(data, '$.role') = 'assistant' "
+                "AND COALESCE(json_extract(data, '$.tokens.total'), json_extract(data, '$.tokens.input'), 0) > 0) "
+                "WHERE n = 1", ids).fetchall()
+    except sqlite3.Error:
+        return {}
+    states = {}
+    for session_id, data in rows:
+        try:
+            message = json.loads(data)
+        except ValueError:
+            continue
+        model = "/".join(filter(None, (message.get("providerID"), message.get("modelID")))) or None
+        used = opencode_used(message.get("tokens") or {})
+        window = (opencode_model(model).get("limit") or {}).get("context") if model else None
+        if not window and model:
+            window = context_window(message.get("modelID"))
+        percent = min(100, round(100 * used / window)) if used and window else None
+        states[session_id] = (model, None, percent, used or None)
+    return states
+
+
 def model_label(model: str) -> str:
-    """claude-opus-5-5 -> Claude Opus 5.5; other names as they are."""
+    """claude-opus-5-5 -> Claude Opus 5.5; an opencode "provider/model" by the name opencode gives it
+    (opencode/big-pickle -> Big Pickle); other names as they are."""
+    if "/" in model:
+        name = model.split("/", 1)[1]
+        if re.fullmatch(r"claude-[a-z]+-\d+-\d+(?:-\d{8})?(\[1m\])?", name):
+            return model_label(name)
+        return opencode_model(model).get("name") or name
     match = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?(\[1m\])?", model)
     if not match:
         return model

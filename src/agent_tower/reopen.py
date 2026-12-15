@@ -4,8 +4,8 @@ A Docker tower starts tmux with only the Tower and a shell: every Claude or Code
 a snapshot of the tabs that are alive (`open-tabs.json` in the Tower's home, rewritten on every refresh: top-level
 sessions in a tmux pane whose claude/codex process runs). When it starts under a new tmux server, `reopen_once`
 reopens the tabs of the last snapshot taken under the previous server, each in its own folder under its old name
-(`claude --resume <id>` / `codex resume <id>` typed into the tab's shell, as the browser terminal's Resume picker
-does), and skips any session that already runs again. A resumed session only loads its conversation and waits:
+(`claude --resume <id>` / `codex resume <id>` / `opencode -s <id>` typed into the tab's shell, as the browser
+terminal's Resume picker does), and skips any session that already runs again. A resumed session only loads its conversation and waits:
 nothing runs unasked.
 
 Only the snapshot counts, never the DB alone: a tab closed with kill-window or a crashed agent sends no SessionEnd,
@@ -35,7 +35,9 @@ SNAPSHOT = "open-tabs.json"
 PREVIOUS = "open-tabs.previous.json"   # the last snapshot of the tmux server before this one
 MARKER = "reopened.json"
 IMAGE_ROOT = Path("/opt/agent-tower/docker")   # present only inside the Docker image
-SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# Claude and Codex use UUIDs, opencode ses_<letters and digits>
+SESSION_ID = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ses_[0-9A-Za-z]{1,64})$")
+AGENT_COMMS = ("claude", "codex", "opencode")
 FIELDS = ("session_id", "title", "first_prompt", "project_path", "transcript_path")
 
 Tmux = Callable[..., str]
@@ -52,7 +54,10 @@ def enabled(cfg: Config) -> bool:
 
 
 def tool_of(tab) -> str:
-    """Codex transcripts are <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl, wherever CODEX_HOME is."""
+    """opencode ids start with ses_; Codex transcripts are <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl,
+    wherever CODEX_HOME is."""
+    if str(tab.get("session_id") or "").startswith("ses_"):
+        return "opencode"
     return "codex" if Path(tab.get("transcript_path") or "").name.startswith("rollout-") else "claude"
 
 
@@ -65,7 +70,7 @@ def tab_name(tab) -> str:
 
 def resume_command(tab) -> str:
     sid = tab["session_id"]
-    return f"codex resume {sid}" if tool_of(tab) == "codex" else f"claude --resume {sid}"
+    return {"codex": "codex resume", "opencode": "opencode -s"}.get(tool_of(tab), "claude --resume") + f" {sid}"
 
 
 def open_now(conn) -> list[dict]:
@@ -105,13 +110,14 @@ def snapshot(conn, cfg: Config, tmux: Tmux = run_tmux, now: float | None = None)
 
 
 def running_sessions(proc: Path = Path("/proc")) -> set[str]:
-    """Session ids on the command line of a running claude/codex (`claude --resume <id>`, `codex resume <id>`)."""
+    """Session ids on the command line of a running agent (`claude --resume <id>`, `codex resume <id>`,
+    `opencode -s <id>`)."""
     found = set()
     for d in proc.iterdir():
         if not d.name.isdigit():
             continue
         try:
-            if (d / "comm").read_text().strip() not in ("claude", "codex"):
+            if (d / "comm").read_text().strip() not in AGENT_COMMS:
                 continue
             args = (d / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
         except OSError:

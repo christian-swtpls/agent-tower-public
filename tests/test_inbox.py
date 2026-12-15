@@ -107,6 +107,21 @@ def test_set_tab_renames_a_one_agent_tab_and_leaves_locked_and_shared_tabs(monke
     assert tabs.set_tab("%1", "a;b")["ok"] is False and tabs.set_tab(None, "x")["ok"] is False
 
 
+def test_set_tab_names_an_opencode_session_through_its_pane_option(monkeypatch):
+    calls, spawned = [], []
+
+    def fake_tmux(*args):
+        calls.append(args)
+        if args[0] == "display":
+            return "opencode\n" if args[-1] == "#{pane_current_command}" else "@1\t\topencode\n"
+        return "opencode\nbash\n" if args[0] == "list-panes" else ""
+    monkeypatch.setattr(tabs, "tmux", fake_tmux)
+    monkeypatch.setattr(tabs, "spawn_rename", lambda pane, name: spawned.append((pane, name)))
+    got = tabs.set_tab("%7", "fix feed")
+    assert got["ok"] and got["renamed_tab"] and "within a few seconds" in got["session_title"]
+    assert ("set-option", "-p", "-t", "%7", "@opencode_title", "fix feed") in calls and spawned == []
+
+
 def test_bar_shows_the_most_urgent_state_and_marks_the_viewed_tab_read(monkeypatch):
     monkeypatch.setattr(window_bar, "_pane_info", {
         "%1": {"key": "a", "state": "working", "open": [], "unread": 0, "unread_body": None, "tool": "Bash pytest",

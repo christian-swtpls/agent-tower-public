@@ -197,3 +197,18 @@ def test_live_sessions_need_an_open_tab_and_a_running_process(conn, monkeypatch)
     monkeypatch.setattr(view, "pid_alive", lambda pid: pid == 1)
     monkeypatch.setattr(home, "open_tab", lambda _, key: {"name": key, "window": "@1"})
     assert [s["id"] for s in tokens.live_sessions(conn)] == ["a"]
+
+
+def test_models_only_opencode_knows_get_its_catalog_price(tmp_path, monkeypatch):
+    catalog = tmp_path / "models.json"
+    catalog.write_text(json.dumps({
+        "other": {"models": {"glm-9": {"cost": {"input": 9, "output": 9}}}},
+        "opencode": {"models": {"big-pickle": {"cost": {"input": 0, "output": 0, "cache_read": 0}},
+                                "glm-9": {"cost": {"input": 1, "output": 2, "cache_read": 0.5}}}},
+        "anthropic": {"models": {"claude-opus-5-5": {"cost": {"input": 99, "output": 99}}}}}))
+    monkeypatch.setattr(prices, "OPENCODE_MODELS", catalog)
+    counts = {**dict.fromkeys(tokens.COUNTS, 0), "replies": 1, "input": 10**6, "cache_read": 10**6, "output": 10**6}
+    assert sum(prices.cost("big-pickle", counts).values()) == 0                  # free, not unknown
+    assert sum(prices.cost("glm-9", counts).values()) == 3.5                     # opencode's own provider first
+    assert sum(prices.cost("claude-opus-5-5", counts).values()) == 24.2          # our list price wins
+    assert prices.cost("never-heard-of", counts) is None

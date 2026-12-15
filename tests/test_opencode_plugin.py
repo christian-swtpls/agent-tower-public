@@ -197,3 +197,30 @@ def test_the_runner_pipes_the_payload_to_the_hook(tmp_path):
     assert r.stdout.split() == ['{"ok":1}', "true"]
     assert json.loads(log.read_text()) == {"hook_event_name": "Stop", "session_id": "s"}
     assert (tmp_path / "args").read_text().strip() == "hook --opencode"
+
+
+def test_a_name_left_on_the_pane_titles_the_current_session_once():
+    js = (f"import {{ AgentTower }} from {json.dumps(PLUGIN.as_uri())}\n"
+          """
+const calls = [], titled = []
+let option = "fix the feed"
+const tmux = async (args) => {
+  calls.push(args)
+  if (args[0] === "show-options") return option + "\\n"
+  if (args[0] === "set-option") option = ""
+  return ""
+}
+const client = { session: { update: async (req) => { titled.push(req) } } }
+const tower = AgentTower.internals.createTower({ run: async () => "", client, tmux, env: { TMUX_PANE: "%9" } })
+await tower.takeTitle()                       // no session yet: nothing asked
+await tower.event({ event: { type: "session.created", properties: { info: { id: "ses_r", directory: "/w", title: "x" } } } })
+await tower.takeTitle()
+await tower.takeTitle()                       // the option is gone: no second update
+console.log(JSON.stringify({ calls, titled }))
+""")
+    r = subprocess.run([NODE, "--input-type=module", "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["titled"] == [{"path": {"id": "ses_r"}, "body": {"title": "fix the feed"}}]
+    assert out["calls"][0] == ["show-options", "-pqv", "-t", "%9", "@opencode_title"]
+    assert ["set-option", "-pu", "-t", "%9", "@opencode_title"] in out["calls"]

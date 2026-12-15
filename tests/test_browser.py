@@ -16,6 +16,13 @@ WINDOWS = [dict(id="@1", index="0", active=True, panes=1, name="bash"),
            dict(id="@2", index="1", active=False, panes=2, name="claude")]
 
 
+@pytest.fixture(autouse=True)
+def no_opencode_catalog(tmp_path, monkeypatch):
+    """Model names (resume.model_label) never come from the real ~/.cache/opencode/models.json."""
+    monkeypatch.setattr(resume, "OPENCODE_MODELS", tmp_path / "no-models.json")
+    monkeypatch.setattr(resume, "_models_cache", [None, {}])
+
+
 @pytest.fixture
 def tmux(monkeypatch):
     """Record tmux commands instead of running them."""
@@ -1208,3 +1215,56 @@ def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):
     item = resume.find("opencode", "ses_a1")
     assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "opencode -s ses_a1")
     assert resume.SESSION_ID.fullmatch("ses_a1") and not resume.SESSION_ID.fullmatch("ses_a1; rm")
+
+
+def opencode_history(tmp_path, monkeypatch):
+    """A fake opencode.db with one session's replies, and opencode's model catalog."""
+    path = tmp_path / "opencode.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE message (id, session_id, time_created, data)")
+        reply = lambda tokens, model="big-pickle": json.dumps(
+            {"role": "assistant", "providerID": "opencode", "modelID": model, "tokens": tokens})
+        db.executemany("INSERT INTO message VALUES (?,?,?,?)", [
+            ("m1", "ses_a1", 1, reply({"total": 23310, "input": 167, "cache": {"read": 23040, "write": 0}})),
+            ("m2", "ses_a1", 2, json.dumps({"role": "user"})),
+            ("m3", "ses_a1", 3, reply({"total": 29953, "input": 29635, "output": 59, "reasoning": 259,
+                                       "cache": {"read": 0, "write": 0}})),
+            ("m4", "ses_a1", 4, reply({"total": 0, "input": 0})),                    # aborted: no tokens yet
+            ("m5", "ses_b2", 1, reply({"input": 1000, "output": 100, "cache": {"read": 900}}, "unknown-model")),
+        ])
+    models = tmp_path / "models.json"
+    models.write_text(json.dumps({"opencode": {"models": {"big-pickle": {
+        "name": "Big Pickle", "limit": {"context": 200_000}}}}}))
+    monkeypatch.setattr(resume, "OPENCODE_DB", path)
+    monkeypatch.setattr(resume, "OPENCODE_MODELS", models)
+    monkeypatch.setattr(resume, "_models_cache", [None, {}])
+
+
+def test_opencode_tabs_show_model_context_and_tokens(tmp_path, monkeypatch):
+    opencode_history(tmp_path, monkeypatch)
+    states = resume.opencode_states(["ses_a1", "ses_b2", "ses_none"])
+    assert states["ses_a1"] == ("opencode/big-pickle", None, 15, 29953)    # opencode's own "30.0K (15%)"
+    assert states["ses_b2"] == ("opencode/unknown-model", None, None, 2000)  # no known window: tokens only
+    assert "ses_none" not in states
+    assert resume.model_label("opencode/big-pickle") == "Big Pickle"
+    assert resume.model_label("opencode/unknown-model") == "unknown-model"
+    assert resume.model_label("anthropic/claude-opus-5-5") == "Claude Opus 5.5"
+    tower = tmp_path / "tower.db"
+    with sqlite3.connect(tower) as db:
+        db.execute("CREATE TABLE agents (session_id TEXT, transcript_path TEXT, model TEXT, kind TEXT)")
+        db.execute("INSERT INTO agents VALUES ('ses_a1', NULL, 'opencode/big-pickle', 'session')")
+    monkeypatch.setattr(resume, "TOWER_DB", tower)
+    assert resume.session_states(["ses_a1"]) == {
+        "ses_a1": {"model": "opencode/big-pickle", "title": None, "context": 15, "tokens": 29953}}
+
+
+def test_renaming_an_opencode_tab_leaves_the_name_for_its_plugin(monkeypatch):
+    calls = []
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: calls.append(args) or
+                        ("%1\tclaude\n%2\topencode\n" if args[0] == "list-panes" else ""))
+    started = []
+    monkeypatch.setattr(window_bar, "Thread", lambda target, args, daemon: type(
+        "T", (), {"start": lambda self: started.append(args[0])})())
+    window_bar.rename_sessions_in_window("s", "@1", "new name")
+    assert started == ["%1"]
+    assert ("set-option", "-p", "-t", "%2", "@opencode_title", "new name") in calls

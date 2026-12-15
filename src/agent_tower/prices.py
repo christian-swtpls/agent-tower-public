@@ -3,11 +3,15 @@
 Not money spent: a Claude or ChatGPT subscription is not billed per token. Left out: fast mode, batch and regional
 prices, paid server tools (web search). USD per million tokens, standard tier, checked 2026-12-15 on
 https://platform.claude.com/docs/en/about-claude/pricing and https://developers.openai.com/api/docs/pricing.
-A model that is not listed has no known price and is shown as that, never as free: add it here.
+A model that is not listed has no known price and is shown as that, never as free: add it here. Models used
+through opencode fall back on opencode's copy of the models.dev catalog (its own prices, free models at 0).
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+from pathlib import Path
 from typing import NamedTuple
 
 PARTS = ("input", "cache_write", "cache_read", "output")
@@ -67,9 +71,36 @@ PRICES = {
 }
 
 
+OPENCODE_MODELS = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "opencode/models.json"
+_catalog: list = [None, {}]   # [mtime, model id -> Price]
+
+
+def catalog_prices() -> dict[str, Price]:
+    """Model id -> price from opencode's models.dev catalog; opencode's own provider first (Zen models, free ones
+    at 0), then the first provider that lists the model. Read again only when opencode refreshes the file."""
+    try:
+        mtime = OPENCODE_MODELS.stat().st_mtime
+        if _catalog[0] != mtime:
+            data = json.loads(OPENCODE_MODELS.read_text())
+            found: dict[str, Price] = {}
+            providers = sorted(data.items(), key=lambda item: item[0] != "opencode")
+            for _, provider in providers:
+                for model, info in ((provider or {}).get("models") or {}).items():
+                    cost = (info or {}).get("cost")
+                    if model not in found and isinstance(cost, dict) and "input" in cost and "output" in cost:
+                        found[model] = Price(float(cost["input"]), float(cost.get("cache_read", cost["input"])),
+                                             float(cost["output"]))
+            _catalog[:] = [mtime, found]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+    return _catalog[1]
+
+
 def price(model: str) -> Price | None:
-    """Its list price; a snapshot date (-20251101) or a context mark ([1m]) does not change it."""
-    return PRICES.get(re.sub(r"(\[\w+\]|-\d{8}|-\d{4}-\d\d-\d\d)+$", "", model))
+    """Its list price; a snapshot date (-20251101) or a context mark ([1m]) does not change it. A model only
+    opencode knows (stored by its id, without the provider) gets the price opencode's catalog gives it."""
+    plain = re.sub(r"(\[\w+\]|-\d{8}|-\d{4}-\d\d-\d\d)+$", "", model)
+    return PRICES.get(plain) or catalog_prices().get(model) or catalog_prices().get(plain)
 
 
 def cost(model: str, used) -> dict[str, float] | None:
