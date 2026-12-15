@@ -1124,6 +1124,7 @@ def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
 def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(tmux, monkeypatch, tmp_path):
     monkeypatch.setattr(window_bar, "free_port", lambda: 41234)
     monkeypatch.setattr(window_bar, "JUPYTER_THEME", tmp_path / "settings" / "themes.jupyterlab-settings")
+    monkeypatch.setattr(window_bar, "JUPYTER_NOTEBOOK", tmp_path / "settings" / "tracker.jupyterlab-settings")
     registered = []
     monkeypatch.setattr(window_bar, "register_jupyter_mcp", lambda port, token: registered.append((port, token)))
     monkeypatch.setattr(window_bar, "pane_path", lambda target: str(tmp_path))
@@ -1139,9 +1140,12 @@ def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(
     assert typed.startswith("uv tool run --from jupyterlab --with jupyter-collaboration ")   # no pyproject.toml
     assert "jupyter-lab --no-browser" in typed
     assert '"JupyterLab Dark"' in window_bar.JUPYTER_THEME.read_text()
-    window_bar.JUPYTER_THEME.write_text('{"theme": "JupyterLab Light"}')   # the user's own choice is kept
-    window_bar.default_dark_theme()
+    assert '"windowingMode": "none"' in window_bar.JUPYTER_NOTEBOOK.read_text()
+    window_bar.JUPYTER_THEME.write_text('{"theme": "JupyterLab Light"}')   # the user's own choices are kept
+    window_bar.JUPYTER_NOTEBOOK.write_text('{"windowingMode": "full"}')
+    window_bar.default_jupyter_settings()
     assert "Light" in window_bar.JUPYTER_THEME.read_text()
+    assert '"full"' in window_bar.JUPYTER_NOTEBOOK.read_text()
     import time as _time
     for _ in range(50):
         if registered:

@@ -10,11 +10,16 @@
   const view = document.createElement('section')
   view.className = 'web-view'
   view.hidden = true
-  view.innerHTML = '<p class="web-message" hidden></p>'
+  view.innerHTML = '<p class="web-message" hidden></p>' +
+    '<div class="web-loader" hidden role="status"><div class="web-spinner"></div>' +
+    '<p class="web-loader-text"></p><p class="web-loader-time"></p></div>'
   toolbar.after(view)
   const message = view.querySelector('.web-message')
+  const loader = view.querySelector('.web-loader')
+  const loaderText = view.querySelector('.web-loader-text')
+  const loaderTime = view.querySelector('.web-loader-time')
 
-  const frames = new Map()   // window id -> { url, frame, ready, timer, since }
+  const frames = new Map()   // window id -> { url, frame, ready, timer, since, phase }
   const KEY = 'webTabsTerminal'
   let terminalShown
   try { terminalShown = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')) } catch { terminalShown = new Set() }
@@ -27,6 +32,47 @@
   function say(text) {
     message.textContent = text
     message.hidden = !text
+  }
+
+  // The loader covers the frame from the first request until the page has finished starting: the server answering
+  // (phase "server"), the page's files arriving ("page"), and for Jupyter its app and notebook coming up ("app").
+  // Jupyter's own page shows a bare menu and "…" for seconds while it does that, which looks broken.
+  const PHASES = { server: 'Starting the server', page: 'Loading the page', app: 'Opening' }
+  let ticker = 0
+  function showLoader(entry) {
+    window.clearInterval(ticker)
+    const on = Boolean(entry && entry.phase !== 'done' && message.hidden)
+    loader.hidden = !on
+    if (!on) return
+    const name = entry.app || `port ${port(entry.url)}`
+    const draw = () => {
+      loaderText.textContent = `${PHASES[entry.phase]}… (${name})`
+      loaderTime.textContent = `${Math.round((Date.now() - entry.since) / 1000)} s`
+    }
+    draw()
+    ticker = window.setInterval(draw, 500)
+  }
+  function setPhase(id, entry, phase) {
+    entry.phase = phase
+    if (shown === id) showLoader(entry)
+  }
+
+  const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms))
+
+  // A Jupyter page (JupyterLab or Notebook 7) is ready once what it opens is on screen: for a notebook its first cell
+  // (the content arrives over the collaboration socket after the app starts), otherwise its main area. Read from the
+  // page itself: window.jupyterapp exists only with the exposeAppInBrowser option, which is off by default. Other
+  // pages are ready on their load event. The wait is capped, so a page that never gets there is shown anyway.
+  async function pageReady(frame, entry) {
+    let doc
+    try { doc = frame.contentDocument } catch { return }
+    if (!doc?.getElementById('jupyter-config-data')) return
+    entry.app = 'Jupyter'
+    const ready = /\.ipynb(\?|$)/.test(entry.url) ? '.jp-Notebook .jp-Cell' : '.jp-LabShell, .jp-DirListing, #main .lm-Widget'
+    for (let waited = 0; waited < 30000; waited += 200) {
+      if (doc.querySelector(ready)) return
+      await sleep(200)
+    }
   }
 
   // The server answers once the proxy stops returning 502 (nothing listening) or 503/504.
@@ -56,7 +102,7 @@
     let entry = frames.get(id)
     if (entry && entry.url === url) return entry
     if (entry) drop(id)
-    entry = { url, frame: null, ready: false, timer: 0, since: Date.now() }
+    entry = { url, frame: null, ready: false, timer: 0, since: Date.now(), phase: 'server', app: '' }
     frames.set(id, entry)
     return entry
   }
@@ -76,6 +122,7 @@
     if (await answers(entry.url)) {
       if (frames.get(id) !== entry) return
       entry.ready = true
+      setPhase(id, entry, 'page')
       const frame = document.createElement('iframe')
       frame.title = 'Web tab'
       frame.hidden = shown !== id
@@ -83,7 +130,17 @@
         forwardShortcuts(frame)
         refitSoon(id)
         // A page that stopped answering (the server exited) says so instead of a blank 502.
-        if (shown === id) say(await answers(entry.url) ? '' : stoppedText(entry.url))
+        if (!(await answers(entry.url))) {
+          entry.phase = 'done'
+          if (shown === id) { say(stoppedText(entry.url)); showLoader(null) }
+          return
+        }
+        if (entry.phase === 'done') return   // a later navigation inside the page
+        setPhase(id, entry, 'app')
+        await pageReady(frame, entry)
+        if (frames.get(id) !== entry) return
+        setPhase(id, entry, 'done')
+        refitSoon(id)
       })
       frame.src = entry.url
       entry.frame = frame
@@ -93,7 +150,8 @@
     }
     if (shown === id) {
       const waited = (Date.now() - entry.since) / 1000
-      say(waited < 60 ? `Starting… (port ${port(entry.url)})` : stoppedText(entry.url))
+      say(waited < 60 ? '' : stoppedText(entry.url))
+      showLoader(entry)
     }
     entry.timer = window.setTimeout(() => { entry.timer = 0; if (frames.get(id) === entry) load(id, entry) },
       (Date.now() - entry.since) < 60000 ? 1000 : 5000)
@@ -129,19 +187,22 @@
     view.hidden = !want
     if (!want) {
       say('')
+      showLoader(null)
       if (before) refitTerminal()
       return
     }
     const entry = entryFor(want, active.web)
     if (entry.ready) {
       say('')
+      showLoader(entry)
       // After the window bar's own focus call (it focuses the terminal on every tab switch).
       if (before !== want) {
         window.setTimeout(() => entry.frame?.focus(), 0)
         refitSoon(want)
       }
     } else {
-      say(`Starting… (port ${port(entry.url)})`)
+      say('')
+      showLoader(entry)
       load(want, entry)
     }
   }
