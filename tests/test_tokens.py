@@ -93,8 +93,25 @@ def test_opencode_sessions_are_summed_again_when_they_change(conn, tmp_path):
     assert len(out.getvalue().splitlines()) == 3 and "ses_root,ses_child,Fix it,/work,m,1," in out.getvalue()
 
 
+def test_the_database_is_not_locked_while_a_transcript_is_parsed(conn, cfg, tmp_path, monkeypatch):
+    """Hooks of every session write to it; a second scan that counted the lines meanwhile wins, never both."""
+    from agent_tower import db
+    transcript(tmp_path).write_text(reply("a", 5))
+    parse, other = tokens._claude_lines, db.connect(cfg.db)
+    other.execute("PRAGMA busy_timeout=0")
+
+    def parse_while_another_scan_runs(lines, state):
+        monkeypatch.setattr(tokens, "_claude_lines", parse)
+        assert tokens.scan(other, tmp_path) == 1
+        return parse(lines, state)
+    monkeypatch.setattr(tokens, "_claude_lines", parse_while_another_scan_runs)
+    assert tokens.scan(conn, tmp_path) == 0
+    assert tokens.by_session(conn, [SID])[SID]["replies"] == 1
+
+
 def test_recent_sessions(conn, tmp_path, monkeypatch):
-    opencode(tmp_path)
+    with opencode(tmp_path) as db:
+        db.execute("INSERT INTO session VALUES ('ses_old', NULL, '/work', 'Archived', 9000, 9000)")
     path = transcript(tmp_path)
     path.write_text(reply("a", 5))
     tokens.scan(conn, tmp_path)

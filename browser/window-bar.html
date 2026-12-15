@@ -1002,8 +1002,11 @@
       button.classList.toggle('phone-tab-home', home)
       button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
       button.setAttribute('aria-label', home ? 'Tower home' : '')
-      if (!home) button.removeAttribute('aria-label')
-      const label = home ? '' : window.index + ' ' + window.name
+      // A cron tab is small: ⏰ (window-bar.css), its job's name cut short, the state dot. The rest is in its tooltip.
+      const cron = window.group_kind === 'cron'
+      if (cron) button.setAttribute('aria-label', window.index + ' ' + window.name)
+      else if (!home) button.removeAttribute('aria-label')
+      const label = home ? '' : cron ? window.name.replace(/^⏰\s*/, '') : window.index + ' ' + window.name
       const title = button.firstElementChild
       if (home && !title.querySelector('.phone-tab-logo')) {
         const logo = document.createElement('img')
@@ -1016,7 +1019,7 @@
           title.querySelector('.phone-tab-doing') ?? '')
       }
       // What runs now, from hooks: tool calls and background shells (⚙), subagents (🤖).
-      const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
+      const count = home || cron ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
         .filter(Boolean).join(' ')
       let badge = title.querySelector('.phone-tab-count')
       if (count && !badge) {
@@ -1030,18 +1033,18 @@
       if (badge) badge.title = runningLines.join('\n')
       // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
       let doing = title.querySelector('.phone-tab-doing')
-      if (!home && !doing) {
+      if (!home && !cron && !doing) {
         doing = document.createElement('span')
         doing.className = 'phone-tab-doing'
         title.append(doing)
       }
-      if (doing && home) doing.remove()
+      if (doing && (home || cron)) doing.remove()
       else if (doing && doing.textContent !== (window.doing || '\u00a0')) doing.textContent = window.doing || '\u00a0' 
       // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
       const model = (window.models ?? []).map(name => name.replace(/^Claude /, '')).join(' · ')
       let small = title.querySelector('small')
       // Under the name: what the session wants or is doing (hooks), else the model.
-      const sub = home ? '' : window.line || model
+      const sub = home || cron ? '' : window.line || model
       if (sub && !small) {
         small = document.createElement('small')
         title.insertBefore(small, title.querySelector('.phone-tab-doing'))
@@ -1059,7 +1062,7 @@
       }
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
-      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
+      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [cron ? window.index + ' ' + window.name : '', window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
             stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',

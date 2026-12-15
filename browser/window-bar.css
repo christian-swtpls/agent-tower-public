@@ -300,27 +300,25 @@ body.phone-terminal {
   content: ""; position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%;
   background: #f5b83d; box-shadow: 0 0 0 2px #181b20;
 }
-/* Pinned at the left while the other tabs scroll under them: the logo tab, then the (first) cron tab. The cron tabs
-   have one fixed width, whatever their status lines say, so nothing beside them moves. --tab-cover paints the bar's
+/* Pinned at the left while the other tabs scroll under them: the logo tab, then the (first) cron tab. Cron tabs are
+   small and all the same width: a clock over the job's name, the state dot in the corner. --tab-cover paints the bar's
    colour around a pinned tab, so a scrolled tab never shows in the gaps. */
-.phone-tabs { container-type: inline-size; --home-width: 48px; --cron-width: clamp(130px, 35%, 220px); }
+.phone-tabs { container-type: inline-size; --home-width: 48px; --cron-width: 64px; }
 .phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; }
-.phone-tabs button.phone-tab-cron { box-sizing: border-box; width: var(--cron-width); }
+.phone-tabs button.phone-tab-cron { box-sizing: border-box; width: var(--cron-width); padding: 0 4px; }
 .phone-tabs button.phone-tab-cron > span:first-child {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; font-size: 10px; line-height: 1.3;
 }
-.phone-tabs button.phone-tab-cron > span:not(:first-child) { flex: none; }
+.phone-tabs button.phone-tab-cron > span:first-child::before { content: "⏰"; display: block; font-size: 18px; line-height: 1.25; }
+.phone-tabs button.phone-tab-cron .phone-tab-grip { display: none; }
+.phone-tabs button.phone-tab-cron .phone-tab-dot { position: absolute; top: 7px; right: 5px; margin: 0; }
+.phone-tabs button.phone-tab-cron .phone-tab-group-chip { position: absolute; top: 5px; left: 3px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; font-size: 10px; }
 .phone-tabs button:is(.phone-tab-home, .phone-tab-cron.phone-tab-group-root) {
   position: sticky; left: 0; z-index: 2;   /* 0 = after the bar's own padding */
   --tab-cover: 0 0 0 6px #181b20, calc(-8px - var(--bar-pad-left)) 0 0 6px #181b20;
 }
 .phone-tabs button.phone-tab-home ~ .phone-tab-cron.phone-tab-group-root {
   left: calc(var(--home-width) + 6px); z-index: 1; --tab-cover: 0 0 0 6px #181b20;
-}
-/* On a phone the name gets the drag handle's room. */
-@container (max-width: 420px) {
-  .phone-tabs button.phone-tab-cron { padding-right: 8px; }
-  .phone-tabs button.phone-tab-cron .phone-tab-grip { display: none; }
 }
 /* A very narrow bar (a phone with the session list beside it) has no room for two pinned tabs: only the logo stays. */
 @container (max-width: 300px) {
