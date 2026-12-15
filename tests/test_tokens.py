@@ -2,8 +2,9 @@
 import io
 import json
 import sqlite3
+from datetime import datetime
 
-from agent_tower import home, tokens
+from agent_tower import home, prices, tokens
 
 SID = "11111111-2222-3333-4444-555555555555"
 
@@ -24,8 +25,13 @@ def test_claude_reply_counts_once_and_scans_go_on_from_the_offset(conn, tmp_path
     path = transcript(tmp_path)
     path.write_text(reply("a", 5) + '{"type":"user"}\n' + reply("a", 5) + reply("b", 7)[:40])   # b is half written
     tokens.scan(conn, tmp_path)
-    assert tokens.by_session(conn, [SID])[SID] == {"replies": 1, "input": 1, "cache_write": 10, "cache_write_1h": 4,
-                                                   "cache_read": 100, "output": 5, "thinking": 2}
+    got = tokens.by_session(conn, [SID])[SID]
+    assert {c: got[c] for c in tokens.COUNTS} == {"replies": 1, "input": 1, "cache_write": 10, "cache_write_1h": 4,
+                                                  "cache_read": 100, "output": 5, "thinking": 2}
+    # Opus 5.5, USD per million: input 4, 5-minute write 5, 1-hour write 8, cache read 0.20, output 20
+    assert {part: round(n * 1e6, 6) for part, n in got["cost"].items()} == {
+        "input": 4, "cache_write": 6 * 5 + 4 * 8, "cache_read": 20, "output": 100}
+    assert got["unpriced"] == 0
     path.write_text(reply("a", 5) + '{"type":"user"}\n' + reply("a", 5) + reply("b", 7))
     with path.open("a") as f:
         f.write(reply("b", 7))
@@ -131,28 +137,54 @@ def test_recent_sessions(conn, tmp_path, monkeypatch):
     assert rows[0]["tokens"] is None and rows[1]["tokens"]["output"] == 5 and rows[2]["name"] == "Fix it"
 
 
-def test_stats_split_live_from_closed_sessions_and_fill_empty_days(conn, tmp_path, monkeypatch):
-    from datetime import datetime
-    noon = datetime(2026, 12, 15, 12).timestamp()
+def use(conn, session, at, model="claude-opus-5-5", **counts):
+    tokens._add(conn, "claude", session, "", {(tokens._hour(at), model): {"replies": 1, **counts}})
 
-    def use(session, days_ago, out, cache_read=0):
-        tokens._add(conn, "claude", session, "", {(tokens._hour(noon - days_ago * 86400), "m"): {
-            "replies": 1, "input": 1, "cache_write": 2, "cache_read": cache_read, "output": out}})
-    use("live", 0, 10)
-    use("live", 40, 5)
-    use("small", 1, 20, cache_read=10**9)   # cache reads don't decide the order
-    use("big", 1, 50)
-    use("old", 40, 500)
-    use("older", 100, 900)
+
+def test_stats_split_live_from_closed_sessions_and_fill_empty_days(conn, tmp_path, monkeypatch):
+    noon, day = datetime(2026, 12, 15, 12).timestamp(), 86400
+    use(conn, "live", noon, output=10)
+    use(conn, "live", noon - 40 * day, output=5)
+    use(conn, "small", noon - day, output=20)
+    use(conn, "reader", noon - day, cache_read=10_000)   # cache reads count too, by price: 0.20 against 20 per million
+    use(conn, "big", noon - day, output=50)
+    use(conn, "odd", noon - day, model="new-model", output=900)
+    use(conn, "old", noon - 40 * day, output=500)
+    use(conn, "older", noon - 100 * day, output=900)
     monkeypatch.setattr(tokens, "live_sessions", lambda _: [
         {"id": "new", "tool": "claude", "name": "n", "tab": "n", "window": "@2"},
         {"id": "live", "tool": "claude", "name": "l", "tab": "l", "window": "@1"}])
     got = tokens.stats(conn, tmp_path, now=noon)
     assert [(s["id"], s["output"]) for s in got["live"]] == [("live", 15), ("new", 0)]   # its whole life, any range
-    assert [s["id"] for s in got["closed"]["7"]] == ["big", "small"]
-    assert [s["id"] for s in got["closed"]["90"]] == ["old", "big", "small"]
+    assert [s["id"] for s in got["closed"]["7"]] == ["reader", "big", "small", "odd"]
+    assert [s["id"] for s in got["closed"]["90"]] == ["old", "reader", "big", "small", "odd"]
+    assert got["closed"]["7"][3]["unpriced"] == 900 and got["unpriced"] == ["new-model"]
     assert len(got["days"]) == 90 and got["days"][-1]["day"] == "2026-12-15"
-    assert [(d["output"], d["sessions"]) for d in got["days"][-3:]] == [(0, 0), (70, 2), (10, 1)]
+    assert [(d["output"], d["sessions"]) for d in got["days"][-3:]] == [(0, 0), (970, 4), (10, 1)]
+
+
+def test_a_model_without_a_known_price_is_unknown_not_free(conn, tmp_path):
+    use(conn, "odd", 7200, model="new-model", output=900)
+    use(conn, "mixed", 7200, model="new-model", output=900)
+    use(conn, "mixed", 7200, output=100_000)
+    out = io.StringIO()
+    tokens.report(conn, tmp_path, days=0, out=out)
+    assert [line.split()[0] for line in out.getvalue().splitlines()[1:3]] == ["$2.00+?", "?"]
+    out = io.StringIO()
+    tokens.report(conn, tmp_path, days=0, as_csv=True, out=out)
+    assert sorted(line.rsplit(",", 1)[1] for line in out.getvalue().splitlines()) == ["", "", "2.0", "est_cost_usd"]
+
+
+def test_prices_go_by_the_model_and_the_length_of_the_prompt():
+    def total(model, **counts):
+        found = prices.cost(model, {**dict.fromkeys(tokens.COUNTS, 0), "replies": 1, **counts})
+        return found and round(sum(found.values()), 6)
+    assert total("claude-opus-4-5-20251101", output=10**6) == total("claude-opus-4-5[1m]", output=10**6) == 25
+    assert total("claude-haiku-5-5", input=100_000) == 0.01
+    assert total("claude-haiku-5-5", input=200_000) == 0.1                  # over 100K: five times the price
+    assert total("claude-haiku-5-5", input=200_000, replies=2) == 0.02      # two prompts of 100K
+    assert total("gpt-5.5", cache_read=300_000, output=10_000) == 0.75      # over 272K: input twice, output 1.5 times
+    assert total("gpt-x", input=1) is None
 
 
 def test_live_sessions_need_an_open_tab_and_a_running_process(conn, monkeypatch):

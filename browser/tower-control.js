@@ -382,12 +382,19 @@
   function tokenCount(n) {
     return n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n)
   }
+  // Token parts, in the order of a bar. Prices per model: prices.py; `unpriced` = tokens of models without a known price.
+  const TOKEN_PARTS = [['input', 'Uncached input'], ['cache_write', 'Cache writes'], ['cache_read', 'Cache reads'], ['output', 'Output']]
+  const usd = used => TOKEN_PARTS.reduce((sum, [part]) => sum + used.cost[part], 0)
+  const money = n => n > 0 && n < 0.01 ? '<$0.01'
+    : '$' + n.toLocaleString('en-US', n >= 1000 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const costText = used => !used.unpriced ? money(usd(used)) : usd(used) ? money(usd(used)) + ' + ?' : '?'
   function tokenText(used) {
     if (!used) return null
-    const fresh = used.input + used.cache_write
-    return h('span', { class: 'tc-tokens', title: `Tokens, subagents included: ${fresh.toLocaleString()} new input, `
-      + `${used.cache_read.toLocaleString()} read from the cache, ${used.output.toLocaleString()} output, `
-      + `in ${used.replies.toLocaleString()} replies` }, `${tokenCount(fresh)} in · ${tokenCount(used.output)} out`)
+    const line = ([part, name]) => `${name}: ${used[part].toLocaleString()}` + (used.cost[part] ? ` (${money(used.cost[part])})` : '')
+    return h('span', { class: 'tc-tokens', title: ['Estimated at API list prices, subagents included',
+      ...TOKEN_PARTS.map(line), `Replies: ${used.replies.toLocaleString()}`,
+      ...(used.unpriced ? [`${used.unpriced.toLocaleString()} tokens have no known price`] : [])].join('\n') },
+    used.unpriced && !usd(used) ? 'price unknown' : '≈ ' + costText(used))
   }
   function recentRow(s) {
     const tab = s.window && goToTab(s.tab, s.window)
@@ -449,13 +456,13 @@
   }
 
   // ---- Tokens (tokens.py): a bar per live session, columns per day, a bar per closed session --------------------
-  // Bars show new input + output. Cache reads are some 50 times bigger and cheap: in the tooltip and the table only.
+  // Bars show the estimated cost: weighted by price, cache reads (by far the most tokens, and the cheapest) compare with
+  // the rest, and one session with another, whatever its model.
   const RANGES = [7, 30, 90]
   let tokenDays = 30
   let tokenTable = false
   try { tokenDays = RANGES.find(n => String(n) === localStorage.getItem('towerTokenDays')) || 30 } catch {}
-  const fresh = r => r.input + r.cache_write
-  const size = r => fresh(r) + r.output
+  const used = r => r.replies > 0
   const dayText = (iso, options) => new Date(iso + 'T12:00').toLocaleDateString([], options)
   // The tooltip sits outside the page's content, so the redraw every 10 s does not take it away.
   const tip = h('div', { class: 'tc-tip', hidden: true })
@@ -465,8 +472,9 @@
     tip.hidden = !mark
     if (!mark) return
     const [title, ...rows] = JSON.parse(mark.dataset.tip)
-    tip.replaceChildren(h('b', {}, title), ...rows.map(([name, value, key]) => h('div', {},
-      h('i', { class: key ? 'tc-key tc-key-' + key : 'tc-key' }), h('span', {}, name), h('strong', {}, value))))
+    tip.replaceChildren(h('b', {}, title), ...rows.map(([name, value, key, cost]) => h('div', {},
+      h('i', { class: key ? 'tc-key tc-key-' + key : 'tc-key' }), h('span', {}, name), h('strong', {}, value),
+      h('strong', { class: 'tc-tip-cost' }, cost || ''))))
     const box = mark.getBoundingClientRect()
     tip.style.left = Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8,
       (event.clientX || box.left + box.width / 2) - tip.offsetWidth / 2)) + 'px'
@@ -478,31 +486,33 @@
   for (const type of ['pointerleave', 'wheel', 'touchmove']) {
     view.addEventListener(type, () => { tip.hidden = true }, { passive: true })
   }
-  const tipData = (title, r, extra = []) => JSON.stringify([title, ['New input', fresh(r).toLocaleString(), 'in'],
-    ['Output', r.output.toLocaleString(), 'out'], ['Cache reads', r.cache_read.toLocaleString()],
+  const tipData = (title, r, extra = []) => JSON.stringify([title,
+    ...TOKEN_PARTS.map(([part, name]) => [name, r[part].toLocaleString(), part, r.cost[part] ? money(r.cost[part]) : r.unpriced && r[part] ? '?' : '']),
+    ['Estimated cost', '', '', costText(r)],
+    ...(r.unpriced ? [['No known price', r.unpriced.toLocaleString()]] : []),
     ['Replies', r.replies.toLocaleString()], ...extra])
-  // The two parts of a bar or column; `side` is the CSS property that carries the value.
-  const parts = (r, max, side) => [['in', fresh(r)], ['out', r.output]].filter(([, n]) => n > 0)
-    .map(([key, n]) => h('i', { class: 'tc-fill-' + key, style: `${side}:${n / max * 100}%` }))
+  // The parts of a bar or column; `side` is the CSS property that carries the value.
+  const parts = (r, max, side) => TOKEN_PARTS.filter(([part]) => r.cost[part] / max > 0.002)
+    .map(([part]) => h('i', { class: 'tc-fill-' + part, style: `${side}:${r.cost[part] / max * 100}%` }))
 
   function tokenBars(rows, label) {
-    const max = Math.max(1, ...rows.map(size))
+    const max = Math.max(0.01, ...rows.map(usd))
     return h('ul', { class: 'tc-bars' }, rows.map(r => h('li', {
       'data-tip': tipData(r.name, r, [['Agent', r.tool], ...(r.at ? [['Last used', ago(r.at)]] : [])]) },
       h('span', { class: 'tc-bar-name' }, label(r)),
       h('span', { class: 'tc-bar' }, parts(r, max, 'width')),
-      h('span', { class: 'tc-bar-value' }, size(r) ? tokenCount(size(r)) : '–'))))
+      h('span', { class: 'tc-bar-value' }, used(r) ? costText(r) : '–'))))
   }
   function niceMax(n) {   // a round number whose half, the middle grid line, is round too
-    const unit = 10 ** Math.floor(Math.log10(Math.max(n, 1)))
+    const unit = 10 ** Math.floor(Math.log10(Math.max(n, 0.1)))
     return [1, 2, 3, 4, 5, 6, 8, 10].find(step => step * unit >= n) * unit
   }
   function tokenColumns(days) {
-    const max = niceMax(Math.max(...days.map(size)))
+    const max = niceMax(Math.max(...days.map(usd)))
     const every = Math.ceil(days.length / 7)
     return h('div', { class: 'tc-days' + (days.length > 30 ? ' tc-days-dense' : ''), role: 'img',
-      'aria-label': `Tokens per day, last ${days.length} days; the Table button lists them` },
-      [1, 0.5, 0].map(at => h('span', { class: 'tc-grid-line', style: `--at:${at}` }, tokenCount(max * at).replace('.0', ''))),
+      'aria-label': `Estimated cost per day, last ${days.length} days; the Table button lists them` },
+      [1, 0.5, 0].map(at => h('span', { class: 'tc-grid-line', style: `--at:${at}` }, '$' + +(max * at).toFixed(2))),
       h('div', { class: 'tc-cols' }, days.map((d, i) => h('span', { class: 'tc-col',
         'data-tip': tipData(dayText(d.day, { weekday: 'short', day: 'numeric', month: 'short' }), d, [['Sessions', String(d.sessions)]]) },
         h('span', { class: 'tc-col-stack' }, parts(d, max, 'height')),
@@ -511,40 +521,44 @@
   }
   function tokenRows(head, rows, label) {
     return h('div', { class: 'tc-token-table' }, h('table', {},
-      h('thead', {}, h('tr', {}, [head, 'New input', 'Output', 'Cache reads', 'Replies'].map(t => h('th', {}, t)))),
-      h('tbody', {}, rows.map(r => h('tr', {}, h('td', {}, label(r)),
-        [fresh(r), r.output, r.cache_read, r.replies].map(n => h('td', { title: n.toLocaleString() }, tokenCount(n))))))))
+      h('thead', {}, h('tr', {}, [head, 'Est. cost', ...TOKEN_PARTS.map(([, name]) => name), 'Replies'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.map(r => h('tr', {}, h('td', {}, label(r)), h('td', {}, used(r) ? costText(r) : '–'),
+        TOKEN_PARTS.map(([part]) => h('td', { title: r[part].toLocaleString() + (r.cost[part] ? ` · ${money(r.cost[part])}` : '') }, tokenCount(r[part]))),
+        h('td', {}, tokenCount(r.replies)))))))
   }
   function tokensCard() {
     const t = info.tokens
     if (!t) return card('Tokens', null, pending('tokens'))
     // A new tower has no early days: start at the first one counted, but show a week at least.
-    const first = t.days.findIndex(size)
+    const first = t.days.findIndex(used)
     const days = t.days.slice(Math.max(t.days.length - tokenDays, Math.min(t.days.length - 7, first < 0 ? t.days.length : first)))
     const closed = t.closed[tokenDays] ?? []
-    const total = days.reduce((sum, d) => sum + size(d), 0)
+    const total = days.reduce((sum, d) => sum + usd(d), 0)
     const liveName = s => goToTab(s.tab, s.window) || s.name
     const list = tokenTable ? tokenRows : (head, rows, label) => tokenBars(rows, label)
     const toggle = (pressed, text, onclick) => h('button', { type: 'button', 'aria-pressed': String(pressed), onclick }, text)
     return h('section', { class: 'tc-card tc-tokens-card' },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Tokens'),
-        h('span', { class: 'tc-legend' }, h('i', { class: 'tc-key tc-key-in' }), 'New input', h('i', { class: 'tc-key tc-key-out' }), 'Output'),
+        h('span', { class: 'tc-legend' }, TOKEN_PARTS.map(([part, name]) => h('span', {}, h('i', { class: 'tc-key tc-key-' + part }), name))),
         h('span', { class: 'tc-grow' }),
         button('Table', () => { tokenTable = !tokenTable; draw() }, 'tc-small' + (tokenTable ? ' tc-on' : ''), 'Numbers instead of bars')),
       h('h3', { class: 'tc-subhead' }, 'Live sessions, since each one started'),
       t.live.length ? list('Session', t.live, liveName) : h('p', { class: 'tc-muted' }, 'No session is open in a tab.'),
       h('div', { class: 'tc-head tc-history' }, h('h3', { class: 'tc-subhead' }, 'History'),
-        h('span', { class: 'tc-muted' }, `${tokenCount(total)} in ${tokenDays} days`), h('span', { class: 'tc-grow' }),
+        h('span', { class: 'tc-muted' }, `≈ ${money(total)} in ${tokenDays} days`), h('span', { class: 'tc-grow' }),
         h('div', { class: 'tc-seg', role: 'group', 'aria-label': 'Range' }, RANGES.map(n => toggle(n === tokenDays, `${n} days`, () => {
           tokenDays = n
           try { localStorage.setItem('towerTokenDays', String(n)) } catch {}
           draw()
         })))),
-      tokenTable ? tokenRows('Day', days.filter(size).reverse(), d => dayText(d.day, { weekday: 'short', day: 'numeric', month: 'short' }))
+      tokenTable ? tokenRows('Day', days.filter(used).reverse(), d => dayText(d.day, { weekday: 'short', day: 'numeric', month: 'short' }))
         : tokenColumns(days),
       h('h3', { class: 'tc-subhead' }, `Biggest closed sessions, last ${tokenDays} days`),
       closed.length ? list('Session', closed, s => s.name) : h('p', { class: 'tc-muted' }, 'None yet.'),
-      h('p', { class: 'tc-foot' }, `Subagents included. Cache reads are left out of the bars; point at or tap a bar to see them. Counted every ${Math.round(t.every_s / 60)} minutes.`))
+      h('p', { class: 'tc-foot' }, 'Estimated at API list prices so sessions compare; on a subscription this is not what you pay. '
+        + 'Subagents included. Point at or tap a bar for the token counts. '
+        + (t.unpriced.length ? `No known price, not in the bars: ${t.unpriced.join(', ')}. ` : '')
+        + `Counted every ${Math.round(t.every_s / 60)} minutes.`))
   }
 
   // Claude and Codex plan usage (subscriptions.py): one meter per limit window, amber from 80 %.

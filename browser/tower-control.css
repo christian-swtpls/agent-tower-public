@@ -188,20 +188,22 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   .tc-recent .tc-age .tc-tokens::before { content: " · "; }
 }
 
-/* Overview: the Tokens card. Blue = new input, orange = output (checked for colour blindness on #14171c) */
-.tower-control, .tc-tip { --tc-in: #338ced; --tc-out: #e76624; }
+/* Overview: the Tokens card. Parts in the order of a bar (checked for colour blindness on #14171c) */
+.tower-control, .tc-tip { --tc-input: #338ced; --tc-cache-write: #c98500; --tc-cache-read: #199e70; --tc-output: #e76624; }
 .tc-key { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; }
-.tc-key-in, .tc-fill-in { background: var(--tc-in); }
-.tc-key-out, .tc-fill-out { background: var(--tc-out); }
-.tc-legend { display: inline-flex; align-items: center; gap: 6px; color: #9aa3b0; font-size: 12px; }
-.tc-legend .tc-key-out { margin-left: 8px; }
+.tc-key-input, .tc-fill-input { background: var(--tc-input); }
+.tc-key-cache_write, .tc-fill-cache_write { background: var(--tc-cache-write); }
+.tc-key-cache_read, .tc-fill-cache_read { background: var(--tc-cache-read); }
+.tc-key-output, .tc-fill-output { background: var(--tc-output); }
+.tc-legend { display: inline-flex; flex-wrap: wrap; gap: 2px 14px; color: #9aa3b0; font-size: 12px; }
+.tc-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .tc-tokens-card .tc-foot { margin: 12px 0 0; }
 .tc-tokens-card .tc-seg { align-self: center; }
 .tc-tokens-card .tc-seg button { padding: 4px 10px; font-size: 12px; }
 .tc-history { margin: 20px 0 10px; }
 .tc-history .tc-subhead { margin: 0; }
 .tc-bars { list-style: none; margin: 4px 0 18px; padding: 0; }
-.tc-bars li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 52px; align-items: center; gap: 12px;
+.tc-bars li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 64px; align-items: center; gap: 12px;
   padding: 4px 6px; margin: 0 -6px; border-radius: 6px; font-size: 13px; }
 .tc-bars li:hover { background: #1b1f26; }
 .tc-bar-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -238,8 +240,13 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-tip div { display: flex; align-items: center; gap: 6px; }
 .tc-tip span { flex: 1; color: #9aa3b0; margin-right: 14px; }
 .tc-tip strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-@media (max-width: 520px) { .tc-bars li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 46px; gap: 8px; } }
+.tc-tip .tc-tip-cost { min-width: 52px; text-align: right; }
+@media (max-width: 520px) { .tc-bars li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 60px; gap: 8px; } }
 @media (max-width: 520px) {   /* no Replies column: the name needs the room */
   .tc-token-table th:last-child, .tc-token-table td:last-child { display: none; }
   .tc-token-table th, .tc-token-table td { padding-left: 8px; }
+  .tc-token-table { padding-right: 4px; }
+  .tc-token-table table { font-size: 12px; }
+  .tc-token-table th { white-space: normal; vertical-align: bottom; font-size: 11px; }
+  .tc-token-table th:first-child, .tc-token-table td:first-child { min-width: 84px; }
 }
