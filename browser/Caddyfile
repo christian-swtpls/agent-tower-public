@@ -8,7 +8,10 @@
 http://:80 {
 	bind unix/${HOME}/.local/share/browser-tmux/access.sock
 	@owner header Tailscale-User-Login "${BROWSER_TMUX_OWNER}"
-	header Cache-Control "no-store"
+	# The tower's own pages are never cached. Web tabs (/apps/<port>/) keep their app's own caching: JupyterLab's
+	# ~17 MB of versioned scripts were otherwise fetched in full on every open.
+	@not_app not path_regexp ^/apps/[1-9][0-9]{3,4}/
+	header @not_app Cache-Control "no-store"
 	header X-Frame-Options "DENY"
 	handle @owner {
 		@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
@@ -18,6 +21,18 @@ http://:80 {
 		@app path_regexp app ^/apps/([1-9][0-9]{3,4})/
 		handle @app {
 			header X-Frame-Options "SAMEORIGIN"
+			# Compressed: about 4 MB instead of 17 MB for a JupyterLab start over the tailnet. Text only, never
+			# event streams (they must flush as they come).
+			encode zstd gzip {
+				match {
+					header Content-Type text/html*
+					header Content-Type text/css*
+					header Content-Type text/javascript*
+					header Content-Type application/javascript*
+					header Content-Type application/json*
+					header Content-Type image/svg+xml*
+				}
+			}
 			reverse_proxy 127.0.0.1:{re.app.1} {
 				flush_interval -1
 				header_up -Tailscale-*
