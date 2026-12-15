@@ -292,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("spec", nargs="?", help="org/repo[:path][@ref] of the seed, or a local folder")
     parser.add_argument("--update", action="store_true", help="pull the remembered seed and its skill repos")
     args = parser.parse_args(argv)
-    # One run at a time (the hourly loop and every claude/codex/opencode start may both call --update).
+    # One run at a time (the hourly loop and every claude/codex start may both call --update).
     STATE.parent.mkdir(parents=True, exist_ok=True)
     lock = open(STATE.parent / "seed.lock", "w")
     try:

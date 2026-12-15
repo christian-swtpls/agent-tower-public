@@ -12,17 +12,6 @@ http://:80 {
 	header X-Frame-Options "DENY"
 	handle @owner {
 		@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
-		# Web tabs (browser/web-tabs.js): /apps/<port>/… goes to a server on 127.0.0.1:<port>, port 1000 or above, for
-		# the owner only like everything here. The path is kept, so the server must run under that base path. Only these
-		# pages may be framed, and only by this page; everything else keeps X-Frame-Options DENY.
-		@app path_regexp app ^/apps/([1-9][0-9]{3,4})/
-		handle @app {
-			header X-Frame-Options "SAMEORIGIN"
-			reverse_proxy 127.0.0.1:{re.app.1} {
-				flush_interval -1
-				header_up -Tailscale-*
-			}
-		}
 		# Shared Chrome's DevTools endpoint, for the browser tabs. Chrome only accepts a local Host.
 		handle_path /cdp/* {
 			reverse_proxy 127.0.0.1:9222 {

@@ -20,9 +20,6 @@ from typing import Iterable
 BLOCKING = ("permission", "question")
 UNREAD = ("turn_done", "ping")
 INPUT_TOOLS = ("AskUserQuestion", "ExitPlanMode")
-# A subagent's permission prompt, shown on its main session (opencode: the TUI is blocked on it). Pushes about it
-# offer Deny only: the command is the subagent's, and nothing on the main session names it.
-SUBAGENT_PERMISSION = "Subagent permission: "
 KEEP_S = 30 * 86400
 BODY_LIMIT = 200
 
@@ -119,10 +116,6 @@ def on_hook(conn: sqlite3.Connection, key: str, ev: str, p: dict, ts: float, *, 
             _open_prompt(conn, key, "permission", msg or "Permission needed", ts, None)
         elif nt == "elicitation_dialog":
             _open_prompt(conn, key, "question", msg or "A question for you", ts, None)
-        elif nt == "subagent_permission":
-            _open_prompt(conn, key, "permission", SUBAGENT_PERMISSION + (msg or "a tool"), ts, None)
-        elif nt == "permission_answered":
-            resolve(conn, key, ts, ("permission",))
     elif ev == "PreToolUse" and tool in INPUT_TOOLS:
         _open_prompt(conn, key, "question", _question_text(tool, p.get("tool_input")), ts, tool)
     elif ev in ("PostToolUse", "PostToolUseFailure"):

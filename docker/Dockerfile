@@ -48,12 +48,8 @@ RUN case "$TARGETARCH" in arm64) arch=aarch64 ;; *) arch=x86_64 ;; esac \
        "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${arch}" \
     && chmod 755 /usr/local/bin/ttyd
 
-# Agents. Installed system-wide, so the home volume can't shadow them. opencode is pinned: its npm package ships the
-# native binary per platform (postinstall), and a new opencode can change the plugin events the Tower relies on.
-ARG OPENCODE_VERSION=1.19.6
-RUN npm install -g @anthropic-ai/claude-code @openai/codex "opencode-ai@${OPENCODE_VERSION}" chrome-devtools-mcp \
-    && npm cache clean --force \
-    && opencode --version
+# Agents. Installed system-wide, so the home volume can't shadow them.
+RUN npm install -g @anthropic-ai/claude-code @openai/codex chrome-devtools-mcp && npm cache clean --force
 
 # agent-tower itself, in its own venv.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -67,8 +63,7 @@ RUN uv venv /opt/agent-tower/venv --python /usr/bin/python3 \
 # The browser terminal: page, window bar and Chrome streaming, served from /opt (code), state in $HOME.
 COPY browser /opt/browser-tmux
 # Tower code that `tower-update` can replace at runtime (see docker/tower_update.py): the shims run the live copy
-# in the volume when there is one. claude, codex and opencode go through agent-wrapper.sh, which refreshes skills
-# first.
+# in the volume when there is one. claude and codex go through agent-wrapper.sh, which refreshes skills first.
 COPY docker/Caddyfile docker/entrypoint.sh docker/run-forever.sh docker/svc.sh docker/first-run.md \
      docker/tower_seed.py docker/tower_update.py docker/tower-link docker/tool-shim.sh docker/agent-wrapper.sh \
      /opt/agent-tower/docker/
@@ -79,7 +74,6 @@ RUN echo "$TOWER_COMMIT" > /opt/agent-tower/COMMIT \
     && mkdir -p /opt/agent-tower/bin \
     && ln -s /opt/agent-tower/docker/agent-wrapper.sh /opt/agent-tower/bin/claude \
     && ln -s /opt/agent-tower/docker/agent-wrapper.sh /opt/agent-tower/bin/codex \
-    && ln -s /opt/agent-tower/docker/agent-wrapper.sh /opt/agent-tower/bin/opencode \
     && rm -rf /opt/browser-tmux/__pycache__ /opt/browser-tmux/tests \
     && chmod 755 /opt/agent-tower/docker/*.sh /opt/browser-tmux/attach-session.sh \
     && (ttyd -i /tmp/ttyd.sock true & pid=$!; for _ in $(seq 50); do [ -S /tmp/ttyd.sock ] && break; sleep 0.1; done; \
@@ -95,9 +89,7 @@ WORKDIR /home/user
 ENV HOME=/home/user PATH=/opt/agent-tower/bin:/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin \
     PYTHONPATH=/home/user/.local/share/agent-tower/live/src \
     TOWER_PORT=8080 TOWER_SESSION=main DISPLAY=:99 \
-    BROWSER=tower-link GH_BROWSER=tower-link \
-    OPENCODE_DISABLE_AUTOUPDATE=1
-# ^ opencode would update itself in place; the image pins its version (OPENCODE_VERSION) instead.
+    BROWSER=tower-link GH_BROWSER=tower-link
 EXPOSE 8080
 VOLUME /home/user
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/agent-tower/docker/entrypoint.sh"]

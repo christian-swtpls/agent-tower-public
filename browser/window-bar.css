@@ -271,19 +271,22 @@ body.phone-terminal {
 @media (prefers-reduced-motion: reduce) { .phone-tab-menu .phone-tab-voice-field.is-listening .phone-tab-mic { animation: none; } }
 .phone-shortcuts .phone-shortcuts-voice { margin: 10px 0 0; font-size: 13px; opacity: .8; }
 .phone-shortcuts .phone-shortcuts-voice[hidden] { display: none; }
-/* Two channels per tab. The dot is the agent's state, one of five: yellow (red after 15 min) when something waits for
-   you, blue while it works (generating, in a tool, or background work that resumes by itself), a grey ring when idle,
-   grey when stale, a grey square when the agent is gone. The top bar is attention only: yellow / red when you are
-   needed, white when a turn finished since you last looked (that tab's name is bold too). No animation. */
+/* Hook-observed state of the tab's agents (the Tower's notifications), shown as a coloured bar along the tab's top
+   edge plus a dot: yellow (red after 15 min) when a prompt waits for you, pulsing blue while working, a blue ring
+   for background work, grey when stale or gone. A tab that finished a turn since you last looked is bold, with a
+   white bar. */
 .phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
 .phone-tabs button.phone-tab-needs-input { --tab-state: inset 0 3px 0 #f5d547; }
 .phone-tabs button.phone-long-wait { --tab-state: inset 0 3px 0 #ff5c57; }
+.phone-tabs button.phone-tab-working { --tab-state: inset 0 3px 0 #7fb3ff; }
+.phone-tabs button.phone-tab-background { --tab-state: inset 0 3px 0 #3d5f8f; }
 .phone-tabs button.phone-tab-unread { --tab-state: inset 0 3px 0 #ffffff; }
 .phone-tabs button.phone-tab-needs-input .phone-tab-dot { width: 10px; height: 10px; }
 .phone-tabs button.phone-tab-working .phone-tab-dot,
-.phone-tabs button.phone-tab-idle .phone-tab-dot,
+.phone-tabs button.phone-tab-background .phone-tab-dot,
 .phone-tabs button.phone-tab-stale .phone-tab-dot,
-.phone-tabs button.phone-tab-dead .phone-tab-dot {
+.phone-tabs button.phone-tab-dead .phone-tab-dot,
+.phone-tabs button.phone-tab-unread .phone-tab-dot {
   display: inline-block;
   width: 10px;
   height: 10px;
@@ -292,14 +295,13 @@ body.phone-terminal {
   border-radius: 50%;
   box-sizing: border-box;
 }
-.phone-tabs button.phone-tab-working .phone-tab-dot { background: #7fb3ff; }
-.phone-tabs button.phone-tab-idle .phone-tab-dot { background: transparent; border: 2px solid #8b8f98; }
+.phone-tabs button.phone-tab-working .phone-tab-dot { background: #7fb3ff; animation: phone-tab-pulse 1.4s ease-in-out infinite; }
+.phone-tabs button.phone-tab-background .phone-tab-dot { border: 2px solid #7fb3ff; }
 .phone-tabs button.phone-tab-stale .phone-tab-dot { background: #8b8f98; }
 .phone-tabs button.phone-tab-dead .phone-tab-dot { background: transparent; border: 2px solid #8b8f98; border-radius: 2px; }
-/* On the open (light green) tab the dots need darker colours to stay visible. */
-.phone-tabs button[aria-current].phone-tab-working .phone-tab-dot { background: #2f5f9e; }
-.phone-tabs button[aria-current]:is(.phone-tab-idle, .phone-tab-dead) .phone-tab-dot { border-color: #55603f; }
-.phone-tabs button[aria-current].phone-tab-stale .phone-tab-dot { background: #55603f; }
+.phone-tabs button.phone-tab-unread:not(.phone-tab-working) .phone-tab-dot { background: #ffffff; }
+@keyframes phone-tab-pulse { 50% { opacity: 0.25; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .phone-tabs button.phone-tab-working .phone-tab-dot { animation: none; } }
 .phone-tabs button.phone-tab-unread > span:first-child { font-weight: 800; color: #ffffff; }
 .phone-tabs button.phone-tab-unread > span:first-child small { opacity: .9; }
 /* The tower tab (home pane): pinned first, logo only; an amber dot when a newer tower release is out. */
@@ -478,3 +480,5 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tabs button.phone-tab-cron > span:first-child { text-align: left; font-size: 12px; }
 .tabs-side .phone-tabs button.phone-tab-cron > span:first-child::before { display: inline; margin-right: 6px; font-size: 13px; }
 .tabs-side .phone-tabs button.phone-tab-cron :is(.phone-tab-dot, .phone-tab-group-chip) { position: relative; inset: auto; margin-left: 6px; }
+/* This older version also marks working tabs with a blue top bar; in the list their dot says it. */
+.tabs-side .phone-tabs button:is(.phone-tab-working, .phone-tab-background) { --tab-state: 0 0 #0000; }

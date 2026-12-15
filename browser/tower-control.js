@@ -9,8 +9,8 @@
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
 // `tokens --json` (/tower?part=…).
 // "Terminal home pane" goes to the Tower home pane as before. The drinking bird of the old dashboard stays as a
-// relic beside the title, acting out the tab bar. The logo gets a red dot when a run failed in the last day, a job's latest
-// report (cron_jobs action="report") is warn or fail, jobs.toml has a bad entry or no scheduler runs.
+// relic beside the title, acting out the tab bar. The logo gets a red dot when a run failed in the last day, jobs.toml has a bad
+// entry or no scheduler runs.
 (() => {
   const bar = document.querySelector('.phone-tabs')
   const toolbar = document.querySelector('.phone-terminal-toolbar')
@@ -69,20 +69,6 @@
     return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago'
       : s < 86400 ? Math.floor(s / 3600) + ' h ago' : Math.floor(s / 86400) + ' d ago'
   }
-  // A run's own one-line outcome (cron_jobs action="report"): coloured dot and word, the message, its age.
-  const REPORT_WORDS = { ok: 'ok', warn: 'warn', fail: 'fail' }
-  // `lastRun`: a report older than the last run belongs to the run before (the new one has not reported yet).
-  function reportLine(rep, cls = 'tc-sub', lastRun = 0) {
-    if (!rep || !REPORT_WORDS[rep.status]) return null
-    const at = typeof rep.at === 'number' && rep.at > 0 ? rep.at : 0
-    const previous = at && lastRun && at < lastRun
-    return h('span', { class: cls + ' tc-report tc-report-' + rep.status + (previous ? ' tc-report-old' : ''),
-      title: (previous ? 'Report of the run before: ' : '') + (rep.message || '') },
-      h('span', { class: 'tc-report-dot', 'aria-hidden': 'true' }),
-      h('b', {}, REPORT_WORDS[rep.status]), rep.message ? ' ' + rep.message : '',
-      at ? h('span', { class: 'tc-muted' }, ' · ' + ago(at) + (previous ? ' (run before)' : '')) : null)
-  }
-  const reportAlert = job => ['warn', 'fail'].includes(job.report?.status)
   const button = (text, onclick, cls = '', title) => h('button', { type: 'button', class: 'tc-btn ' + cls, onclick, title }, text)
 
   // ---- data ----------------------------------------------------------------------------------------
@@ -408,7 +394,6 @@
     const jobs = data?.jobs ?? []
     const upcoming = jobs.filter(j => !j.paused && j.next_run).sort((a, b) => a.next_run.localeCompare(b.next_run))
     const failedJobs = jobs.filter(j => String(j.result || '').startsWith('failed'))
-    const reportedJobs = jobs.filter(reportAlert)
     return h('div', { class: 'tc-overview' },
       h('div', { class: 'tc-stack' },
       card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
@@ -438,7 +423,6 @@
           h('span', { class: 'tc-li-main' }, h('b', {}, j.name), ' ', h('span', { class: 'tc-muted' }, j.when_text)),
           h('span', { class: 'tc-age' }, 'next ' + when(j.next_run))))) : null,
         failedJobs.map(j => h('p', { class: 'tc-result-failed' }, `${j.name}: ${j.result}`)),
-        reportedJobs.map(j => h('p', {}, h('b', {}, j.name), ' ', reportLine(j.report, ''))),
         button('Open Cron', () => switchTab('cron'), 'tc-small')),
       card('Sessions without a tab', (home.no_tab ?? []).length ? 'Resume opens a dead one in a new tab' : 'none',
         (home.no_tab ?? []).length ? h('ul', { class: 'tc-list' }, home.no_tab.slice(0, 10).map(s => h('li', {},
@@ -684,7 +668,6 @@
         h('td', { 'data-l': 'Last run' },
           job.last_run ? ago(job.last_run) : 'not yet',
           job.result ? h('span', { class: 'tc-sub' + (failed ? ' tc-result-failed' : ''), title: job.result }, job.result) : null,
-          reportLine(job.report, 'tc-sub', job.last_run),
           job.skipped_at && job.skipped_at > (job.last_run || 0) ? h('span', { class: 'tc-sub', title: job.skipped }, 'skipped ' + ago(job.skipped_at)) : null,
           target ? h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, 'go to its tab') : null),
         h('td', { class: 'tc-actions' },

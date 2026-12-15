@@ -186,7 +186,7 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     [command] = tmux.typed()
     assert command.startswith("claude -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
-    assert open(prompt_file).read() == cron.with_report_hint("hi", "say hi and stop")
+    assert open(prompt_file).read() == "say hi and stop"
     st = cron.read_state(cfg.home)["hi"]
     assert st["pane"] == "%91" and st["last_run"] == 1000.0
     assert "started" in (cfg.home / cron.LOG_FILE).read_text()
@@ -236,8 +236,7 @@ def test_resume_types_into_the_open_tab_once_idle(cfg, monkeypatch):
     runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: delivered.append((pane, text)) or True,
                          background=False)
     what = runner.run(job(session=SID, mode="resume", prompt="look\nagain"), now=2000.0)
-    assert what.startswith("typed") and delivered[0][0] == "%7" and delivered[0][1].startswith("look again (Scheduled")
-    assert "\n" not in delivered[0][1]
+    assert what.startswith("typed") and delivered == [("%7", "look again")]
     assert not [c for c in tmux.calls if c[0] == "new-window"]
     assert cron.read_state(cfg.home)["hi"]["pending"] is False
 
@@ -262,77 +261,6 @@ def test_resume_with_the_tab_closed_opens_claude_resume_in_its_folder(cfg, tmp_p
     assert new[new.index("-c") + 1] == str(tmp_path)
     assert new[new.index("-n") + 1].startswith("⏰ ")
     assert tmux.typed()[0].startswith(f"claude --resume {SID} \"$(cat ")
-
-
-def ended_record(monkeypatch, tmp_path, **over):
-    row = dict(session_id=SID, tmux_pane="%7", pid=4242, project_path=str(tmp_path), ended_at=1000.0, pid_owner=SID)
-    row.update(over)
-    record(monkeypatch, **row)
-    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
-    monkeypatch.setattr(cron, "proc_started_at", lambda pid: 500.0)
-    monkeypatch.setattr(cron, "pid_in_pane", lambda pid, pane, tmux: (pid, pane) == (4242, "%7"))
-
-
-def run_resume(cfg, tmux):
-    delivered = []
-    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: delivered.append((pane, text)) or True,
-                         background=False)
-    return runner.run(job(session=SID, mode="resume"), now=2000.0), delivered
-
-
-def test_resume_types_into_the_open_tab_after_a_spurious_session_end(cfg, tmp_path, monkeypatch):
-    """SessionEnd (reason "other") arrives while the session keeps running: still its open tab, no second resume."""
-    tmux = FakeTmux()
-    tmux.panes["%7"] = ("claude", IDLE)
-    ended_record(monkeypatch, tmp_path)
-    what, delivered = run_resume(cfg, tmux)
-    assert what.startswith("typed") and delivered
-    assert not [c for c in tmux.calls if c[0] == "new-window"]
-
-
-@pytest.mark.parametrize("over, why", [
-    (dict(pid_owner="other-session"), "/clear or /resume moved the process to another session"),
-    (dict(), "pid reused: the process started after the end"),
-    (dict(pid=9999), "the pid does not run in that pane"),
-])
-def test_resume_of_an_ended_session_that_no_longer_runs_there_opens_a_new_tab(cfg, tmp_path, monkeypatch, over, why):
-    tmux = FakeTmux()
-    tmux.panes["%7"] = ("claude", IDLE)
-    ended_record(monkeypatch, tmp_path, **over)
-    if not over:
-        monkeypatch.setattr(cron, "proc_started_at", lambda pid: 1500.0)
-    what, delivered = run_resume(cfg, tmux)
-    assert what.startswith("resumed"), why
-    assert not delivered and [c for c in tmux.calls if c[0] == "new-window"]
-
-
-def test_find_session_reports_who_holds_the_pid_now(tmp_path):
-    """Session A ended, then session B started in the same claude process: A's record names B as the pid owner."""
-    from agent_tower import db
-    path = tmp_path / "t.db"
-    conn = db.connect(path)
-    cols = "key, session_id, kind, pid, tmux_pane, started_at, last_activity_at, last_hook_at, ended_at"
-    conn.execute(f"INSERT INTO agents ({cols}) VALUES ('a', 'A', 'session', 77, '%7', 1, 10, 10, 11)")
-    assert cron.find_session(path, "A")["pid_owner"] == "A"
-    conn.execute(f"INSERT INTO agents ({cols}) VALUES ('b', 'B', 'session', 77, '%7', 12, 13, 13, NULL)")
-    conn.close()
-    a = cron.find_session(path, "A")
-    assert (a["session_id"], a["pid_owner"], a["ended_at"]) == ("A", "B", 11)
-
-
-def test_pid_in_pane_walks_up_to_the_pane_shell(monkeypatch):
-    me, parent = os.getpid(), os.getppid()
-    assert cron.pid_in_pane(me, "%7", lambda *a: f"{parent}\n")
-    assert cron.pid_in_pane(me, "%7", lambda *a: f"{me}\n")
-    assert not cron.pid_in_pane(parent, "%7", lambda *a: f"{me}\n")
-    assert not cron.pid_in_pane(me, "%7", lambda *a: "")
-
-
-def test_proc_started_at_is_in_the_past():
-    import time
-    started = cron.proc_started_at(os.getpid())
-    assert started is not None and started <= time.time() + 1
-    assert cron.proc_started_at(None) is None
 
 
 def test_resume_of_an_unknown_session_fails(cfg, monkeypatch):
@@ -570,106 +498,3 @@ def test_peek_falls_back_to_the_transcript_once_the_tab_is_closed(cfg, tmp_path,
 
 def test_peek_of_an_unknown_job_fails(cfg, tmp_path):
     assert not cron.peek(cfg.home, "nope", FakeTmux(), path=tmp_path / "jobs.toml")["ok"]
-
-
-# ------------------------------------------------------------------ run reports ----
-
-def test_a_report_is_stored_and_listed(cfg, tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
-    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    cron.add_job("quiet", "0 9 * * *", "x", folder=str(tmp_path))
-    now = ts(2026, 12, 14, 12, 0)
-    out = cron.report(cfg.home, "hi", "OK", "all\n  green " + "x" * 300, now=now)
-    assert out["ok"] and out["report"]["status"] == "ok"
-    listed = {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now + 60)["jobs"]}
-    rep = listed["hi"]["report"]
-    assert rep["at"] == now and rep["message"].startswith("all green x") and "\n" not in rep["message"]
-    assert len(rep["message"]) == cron.REPORT_MAX and rep["message"].endswith("…")
-    assert "report" not in listed["quiet"]          # a job without a report shows nothing new
-    assert cron.log_entries(cfg.home)[0]["kind"] == "reported"
-    # The latest report wins; a run's own state is untouched.
-    cron.update_state(cfg.home, "hi", last_run=now, result="started (scheduled)")
-    cron.report(cfg.home, "hi", "warn", "2 cards stale", now=now + 120)
-    st = cron.read_state(cfg.home)["hi"]
-    assert st["report"]["message"] == "2 cards stale" and st["result"] == "started (scheduled)"
-
-
-@pytest.mark.parametrize("name,status", [("hi", "bad"), ("hi", ""), ("hi", None), ("nope", "ok")])
-def test_a_report_with_a_bad_status_or_unknown_job_is_refused(cfg, tmp_path, monkeypatch, name, status):
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
-    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    out = cron.report(cfg.home, name, status, "msg")
-    assert not out["ok"] and ("status" in out["error"] if name == "hi" else "no job named" in out["error"])
-    assert "report" not in cron.read_state(cfg.home).get(name, {})
-
-
-def test_warn_and_fail_reports_raise_the_cron_alert_and_ok_clears_it(cfg, tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
-    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    cron.add_job("other", "0 9 * * *", "x", folder=str(tmp_path))
-    now = ts(2026, 12, 14, 12, 0)
-
-    def failed(at):
-        return cron.listing(cfg.home, FakeTmux(), now=at)["failed"]
-
-    assert failed(now) == 0
-    cron.report(cfg.home, "hi", "warn", "slow", now=now)
-    assert failed(now) == 1
-    cron.report(cfg.home, "other", "fail", "broke", now=now)
-    assert failed(now) == 2
-    assert {name for _, name, _ in cron.summary(cfg.home, datetime.fromtimestamp(now))["failures"]} == {"hi", "other"}
-    assert failed(now + 3 * 24 * 3600) == 2         # stays until an ok report, however old
-    # A failed run and a fail report of the same job count once.
-    cron.update_state(cfg.home, "other", last_run=now, result="failed (scheduled): boom")
-    assert failed(now) == 2
-    cron.report(cfg.home, "hi", "ok", "fine again", now=now + 60)
-    assert failed(now + 60) == 1
-    cron.report(cfg.home, "other", "ok", "", now=now + 25 * 3600)
-    assert failed(now + 25 * 3600) == 0
-
-
-def test_the_mcp_tool_reports(cfg, tmp_path, monkeypatch):
-    from agent_tower import mcp_server
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
-    monkeypatch.setattr(mcp_server, "cfg", cfg)
-    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    out = mcp_server.cron_jobs(None, action="report", name="hi", status="fail", message="prod errors: 3")
-    assert out["ok"] and cron.read_state(cfg.home)["hi"]["report"]["status"] == "fail"
-    assert not mcp_server.cron_jobs(None, action="report", name="hi", status="maybe")["ok"]
-    assert not mcp_server.cron_jobs(None, action="report", status="ok")["ok"]
-
-
-def test_a_run_is_told_its_job_name_and_to_report():
-    text = cron.with_report_hint("morning board", "check the board\n")
-    assert text.startswith("check the board\n\n(Scheduled run of cron job 'morning board'")
-    assert 'cron_jobs(action="report", name="morning board"' in text
-
-
-def test_summary_lists_a_job_once_and_survives_a_malformed_report(cfg, tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
-    cron.add_job("a", "0 8 * * *", "x", folder=str(tmp_path))
-    cron.add_job("b", "0 8 * * *", "x", folder=str(tmp_path))
-    now = ts(2026, 12, 14, 12, 0)
-    cron.update_state(cfg.home, "a", last_run=now - 60, result="failed (scheduled): boom")
-    cron.report(cfg.home, "a", "fail", "bad", now=now)
-    cron.update_state(cfg.home, "b", report={"status": "warn", "message": "odd", "at": "yesterday"})
-    failures = cron.summary(cfg.home, datetime.fromtimestamp(now))["failures"]
-    assert [(name, text) for _, name, text in failures] == [("a", "fail: bad"), ("b", "warn: odd")]
-    listed = {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now)["jobs"]}
-    assert listed["b"]["report"]["at"] == 0
-    cron.update_state(cfg.home, "b", report="garbage")
-    assert "report" not in {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now)["jobs"]}["b"]
-
-
-def test_rename_keeps_the_report_and_remove_drops_it(cfg, tmp_path, monkeypatch):
-    path = tmp_path / "jobs.toml"
-    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
-    cron.add_job("old", "0 8 * * *", "x", folder=str(tmp_path))
-    cron.report(cfg.home, "old", "warn", "slow", now=100.0)
-    out = cron.save_job({"old_name": "old", "name": "new", "when": "0 8 * * *", "prompt": "x", "mode": "open",
-                         "folder": str(tmp_path)}, path, home=cfg.home)
-    assert out["ok"] and cron.read_state(cfg.home)["new"]["report"]["message"] == "slow"
-    assert "old" not in cron.read_state(cfg.home)
-    assert cron.remove_job("new", path, home=cfg.home)["ok"]
-    cron.add_job("new", "0 8 * * *", "x", folder=str(tmp_path))
-    assert cron.listing(cfg.home, FakeTmux(), now=200.0)["failed"] == 0

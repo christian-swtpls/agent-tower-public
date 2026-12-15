@@ -27,11 +27,6 @@ Read `README.md` for how it works. If you are the **supervisor** (running in the
 - **Agent-reported `waiting_for` vs hook-observed `observed_wait`** are separate columns. Hooks must never overwrite what the agent said, and only real user prompts clear `waiting_for`.
 - **Process lookup:** the session's `claude` pid is the nearest ancestor with comm `claude`. Hooks record it, and so do `TMUX_PANE` and the git branch.
 - **Training logs:** read from `log_glob` in config.toml (default `~/training-logs/log_train_*.txt`; `logwatch.py`). The run owner is the session that mentioned the tag before the job started; sessions that only read the log later never count.
-- **opencode** (`docs/opencode.md`): no command hooks; the Tower's plugin (`opencode_plugin.js`, installed into
-  `~/.config/opencode/plugins/`) maps its events to Claude-shaped hook payloads. opencode calls every exported function
-  of a plugin file as a plugin, so the file exports only `AgentTower`. Checked on 1.19.6; the image pins it.
-- **Tests in a tower container:** the image sets `PYTHONPATH` to the live copy (`~/.local/share/agent-tower/live/src`),
-  so `uv run pytest` there tests the running tower's code, not the checkout. Run `PYTHONPATH= uv run pytest -q`.
 - **Tests:** must never touch real files. `conftest.cfg` sets `log_watch=[]` and a tmp home.
 
 ## Open items

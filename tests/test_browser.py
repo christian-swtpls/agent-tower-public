@@ -1,6 +1,4 @@
 """Browser terminal (browser/): input validation and tab actions, with tmux and X stubbed out."""
-import json
-import subprocess
 import sys
 import time
 from http import HTTPStatus
@@ -257,14 +255,6 @@ def test_pane_layout_marks_agent_panes_and_needs_two_panes(monkeypatch):
     assert window_bar.pane_layout("s", "bad") == {"panes": []}
     monkeypatch.setattr(window_bar, "run_tmux", lambda *a: "%1\t0\t0\t80\t20\t1\t0\tbash\n" if a[0] == "list-panes" else "")
     assert window_bar.pane_layout("s", "@2") == {"panes": []}
-
-
-def test_pane_layout_counts_opencode_as_an_agent(monkeypatch):
-    calls = []
-    _panes(monkeypatch, calls)
-    rows = "%1\t0\t0\t40\t20\t1\t0\topencode\n%2\t41\t0\t39\t20\t0\t0\tbash\n"
-    monkeypatch.setattr(window_bar, "run_tmux", lambda *a: rows if a[0] == "list-panes" else "on|bottom\n")
-    assert [p["agent"] for p in window_bar.pane_layout("s", "@2")["panes"]] == [True, False]
 
 
 def test_close_pane_asks_only_for_agent_panes(monkeypatch):
@@ -618,46 +608,11 @@ def test_a_pane_can_ask_for_the_user_with_needs_you(monkeypatch):
     assert "%7" not in window_bar.panes_needing_input() and not window_bar._asking_since
 
 
-def test_tab_shows_five_states_background_as_working(monkeypatch):
-    """Tabs show needs_you / working / idle / stale / dead: background work is working, flagged for the tooltip."""
-    base = {"open": [], "unread": 0, "unread_body": None, "tool": "", "tools": 0, "subagents": 0, "running": []}
-    monkeypatch.setattr(window_bar, "_pane_info", {"%1": {**base, "key": "a", "state": "background"},
-                                                   "%2": {**base, "key": "b", "state": "idle"},
-                                                   "%3": {**base, "key": "c", "state": "working"}})
-    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%1", "%3"]})
-    monkeypatch.setattr(window_bar, "_asking", {})
-    assert {k: window_bar.tab_state("s", "@1")[k] for k in ("state", "background")} == {"state": "working",
-                                                                                         "background": True}
-    assert window_bar.tab_state("s", "@2")["state"] == "idle"
-    assert window_bar.tab_state("s", "@3")["background"] is False     # a live turn outranks background work
-
-
-def test_a_reported_blocker_needs_the_user_only_while_idle(monkeypatch):
-    """An agent's open blocker makes its tab need you, with the blocker as the line, but not while it works on."""
-    def status(state):
-        return json.dumps({"sessions": [{"key": "a", "nav_pane": "%1", "state": state, "idle_for_s": 40,
-                                         "notifications": {"open": []}, "blockers": ["need the staging token"]}]})
-    for state, waits in (("idle", True), ("working", False)):
-        monkeypatch.setattr(window_bar, "_tower_cache", (0.0, ({}, {})))
-        monkeypatch.setattr(window_bar.subprocess, "run",
-                            lambda *a, _s=state, **k: subprocess.CompletedProcess(a, 0, stdout=status(_s)))
-        waiting, _ = window_bar.tower_panes()
-        assert ("%1" in waiting) is waits
-        assert window_bar.pane_info()["%1"]["blockers"] == (["need the staging token"] if waits else [])
-    monkeypatch.setattr(window_bar, "_tower_cache", (0.0, ({}, {})))
-    monkeypatch.setattr(window_bar.subprocess, "run",
-                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=status("idle")))
-    window_bar.tower_panes()
-    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"]})
-    monkeypatch.setattr(window_bar, "_asking", {})
-    assert window_bar.tab_state("s", "@1")["line"] == "■ need the staging token"
-
-
 def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body><script>ttyd()</script></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css"):
+                 "tower-control.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -835,8 +790,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -885,7 +840,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css"):
+                 "tower-control.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -1119,77 +1074,6 @@ def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
         time.sleep(0.1)
     state = window_bar.update_state()
     assert not state["running"] and state["log"][-1] == "[tower-update] now on master (abc1234)"
-
-
-def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(tmux, monkeypatch, tmp_path):
-    monkeypatch.setattr(window_bar, "free_port", lambda: 41234)
-    monkeypatch.setattr(window_bar, "JUPYTER_THEME", tmp_path / "settings" / "themes.jupyterlab-settings")
-    registered = []
-    monkeypatch.setattr(window_bar, "register_jupyter_mcp", lambda port, token: registered.append((port, token)))
-    monkeypatch.setattr(window_bar, "pane_path", lambda target: str(tmp_path))
-    assert act({"action": "new", "window": "@1", "agent": "jupyter", "name": "a;b"})[0] == HTTPStatus.BAD_REQUEST
-    assert act({"action": "new", "window": "@1", "agent": "jupyter"})[0] == HTTPStatus.OK
-    new_window = next(call for call in tmux if call[0] == "new-window")
-    assert new_window[new_window.index("-n") + 1] == "📓 Jupyter"
-    web = next(call for call in tmux if call[:1] == ("set-option",) and "@web" in call)[-1]
-    token = web.split("token=")[1]
-    assert web == f"/apps/41234/lab?token={token}" and len(token) == 32
-    assert window_bar.WEB_PATH.fullmatch(web)
-    typed = next(call for call in tmux if call[:1] == ("send-keys",) and "-l" in call)[-1]
-    assert typed.startswith("uv tool run --from jupyterlab --with jupyter-collaboration ")   # no pyproject.toml
-    assert "jupyter-lab --no-browser" in typed
-    assert '"JupyterLab Dark"' in window_bar.JUPYTER_THEME.read_text()
-    window_bar.JUPYTER_THEME.write_text('{"theme": "JupyterLab Light"}')   # the user's own choice is kept
-    window_bar.default_dark_theme()
-    assert "Light" in window_bar.JUPYTER_THEME.read_text()
-    import time as _time
-    for _ in range(50):
-        if registered:
-            break
-        _time.sleep(0.01)
-    assert registered == [(41234, token)]
-    for flag in ("--ip=127.0.0.1", "--port=41234", "--ServerApp.base_url=/apps/41234/",
-                 f"--IdentityProvider.token={token}"):
-        assert flag in typed
-    (tmp_path / "pyproject.toml").write_text("")
-    assert window_bar.jupyter_command(str(tmp_path), 41234, "t").startswith(
-        "uv run --with jupyterlab --with jupyter-collaboration --with jupyter-mcp-tools --with ipykernel jupyter lab ")
-
-
-def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_kept(monkeypatch):
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args[1:3])
-        out = monkeypatch.mcp_get if args[1:3] == ["mcp", "get"] else ""
-        return subprocess.CompletedProcess(args, 0 if out else 1, out, "")
-    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/bin/claude")
-    monkeypatch.setattr(window_bar.subprocess, "run", run)
-    monkeypatch.mcp_get = "jupyter:\n  Command: uv tool run --with httpx jupyter-mcp-server@latest"
-    window_bar.register_jupyter_mcp(5000, "tok")
-    assert calls == [["mcp", "get"], ["mcp", "remove"], ["mcp", "add"]]
-    calls.clear()
-    monkeypatch.mcp_get = "jupyter:\n  Command: my-own-server"
-    window_bar.register_jupyter_mcp(5000, "tok")
-    assert calls == [["mcp", "get"]]
-
-
-def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t\t/apps/8899/lab?token=ab\tnb\n"
-            "@2\t1\t0\t1\t\tbash\t\thttps://evil.example/\tx\n"
-            "@3\t2\t0\t1\t\tbash\t\t/apps/22/\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\t\tplain\n")
-    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
-    monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
-    monkeypatch.setattr(window_bar, "window_models", lambda session: {})
-    monkeypatch.setattr(window_bar, "chrome_tab_counts", lambda: {})
-    monkeypatch.setattr(window_bar, "tower_update_label", lambda: None)
-    monkeypatch.setattr(window_bar, "tab_state", lambda session, item: {"unread": False, "keys": []})
-    monkeypatch.setattr(window_bar, "_window_panes", lambda session: {})
-    monkeypatch.setattr(window_bar, "pane_info", lambda: {})
-    tabs = {tab["id"]: tab for tab in window_bar.windows("s")}
-    assert [tabs[i]["web"] for i in ("@1", "@2", "@3", "@4")] == ["/apps/8899/lab?token=ab", None, None, None]
-    assert tabs["@1"]["name"] == "nb"
 
 
 def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):

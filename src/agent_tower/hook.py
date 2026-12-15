@@ -1,4 +1,4 @@
-"""`agent-tower hook` — entry point invoked by Claude Code and Codex hooks, and by the Tower's opencode plugin.
+"""`agent-tower hook` — entry point invoked by Claude Code and Codex hooks.
 
 Contract: read one JSON payload on stdin, persist it, exit 0. Never raise,
 never print anything except (for SessionStart/SubagentStart) the supervisor
@@ -13,15 +13,9 @@ import sys
 import time
 
 
-OPENCODE_NAMES = ("opencode", "opencode.exe")   # the npm package's binary is opencode.exe behind an opencode link
-
-
-def agent_pid(*, codex: bool = False, opencode: bool = False) -> int | None:
-    """Find the agent process. A headless Codex server is shared across threads. opencode runs its plugins in its
-    own process, which starts the hook directly, so it is the parent. Codex and opencode count only with a
-    terminal: a headless one (`opencode run` from another agent's shell tool, say) inherits that agent's TMUX_PANE,
-    and the Tower must never type into the wrong pane."""
-    names = OPENCODE_NAMES if opencode else ("codex",) if codex else ("claude",)
+def agent_pid(*, codex: bool = False) -> int | None:
+    """Find the agent process. A headless Codex server is shared across threads."""
+    name = "codex" if codex else "claude"
     pid = os.getppid()
     for _ in range(12):
         if pid <= 1:
@@ -33,8 +27,8 @@ def agent_pid(*, codex: bool = False, opencode: bool = False) -> int | None:
             return None
         comm = s[s.index("(") + 1 : s.rindex(")")]
         fields = s[s.rindex(")") + 2 :].split()
-        if comm in names:
-            return pid if not (codex or opencode) or int(fields[4]) else None  # tty_nr
+        if comm == name:
+            return pid if not codex or int(fields[4]) else None  # tty_nr
         pid = int(fields[1])
     return None
 
@@ -61,7 +55,7 @@ def git_branch(cwd: str | None) -> str | None:
         return None
 
 
-def main(*, codex: bool = False, opencode: bool = False) -> int:
+def main(*, codex: bool = False) -> int:
     t0 = time.time()
     from .config import load_config, setup_logging
 
@@ -86,14 +80,14 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
     try:
         from . import db, store
 
-        pid = agent_pid(codex=codex, opencode=opencode)
-        ctx = {"pid": pid, "tmux_pane": os.environ.get("TMUX_PANE") if pid or not (codex or opencode) else None,
-               "codex": codex, "opencode": opencode}
+        pid = agent_pid(codex=codex)
+        ctx = {"pid": pid, "tmux_pane": os.environ.get("TMUX_PANE") if pid or not codex else None,
+               "codex": codex}
         if not codex and os.environ.get("AGENT_TOWER_PARENT"):
             ctx["delegated_by"] = os.environ["AGENT_TOWER_PARENT"]   # started by /delegate from that session
         if ev in ("SessionStart", "UserPromptSubmit"):
             ctx["git_branch"] = git_branch(payload.get("cwd"))
-        if not (codex or opencode):
+        if not codex:
             ctx["plan_mode_pane"] = cfg.plan_mode_pane and os.environ.get("AGENT_TOWER_PLAN_MODE_PANE", "1") not in (
                 "0", "off", "false", "no")
         conn = db.connect(cfg.db)
@@ -117,7 +111,7 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
             sys.stdout.write(json.dumps(out))
         if codex and ev in ("Stop", "SubagentStop"):
             sys.stdout.write("{}")
-        if key and ev == "Stop" and not (codex or opencode) and cfg.reporting:   # only Claude can be asked again
+        if key and ev == "Stop" and not codex and cfg.reporting:
             reason = store.missing_update(conn, key, payload, cfg.enforce_updates, cfg.enforce_min_tools,
                                           cfg.enforce_min_s)
             if reason:
@@ -131,7 +125,7 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
                 plantmux.open_beside(ctx["open_plan_pane"])
             except Exception:
                 log.exception("opening the plan pane failed")
-        if key and not codex and ev in ("Stop", "Notification", "PermissionRequest"):   # Claude and opencode
+        if key and not codex and ev in ("Stop", "Notification", "PermissionRequest"):
             try:
                 from . import push
                 push.after_hook(conn, key, ev, payload, t0)

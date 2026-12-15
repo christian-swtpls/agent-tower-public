@@ -7,7 +7,6 @@
     <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
     <button type="button" data-action="split-down" data-key="b" aria-keyshortcuts="B"><span>Split top / bottom</span><kbd>B</kbd></button>
     <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U"><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
-    <button type="button" data-action="web-view" data-key="v" aria-keyshortcuts="V" hidden><span>Show terminal</span><kbd>V</kbd></button>
     <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
     <button type="button" data-action="notify-test" data-key="t" aria-keyshortcuts="T" hidden><span>Send a test notification</span><kbd>T</kbd></button>
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
@@ -35,7 +34,6 @@
       <button type="button" data-agent="shell" data-key="s" aria-keyshortcuts="Control+Alt+S" aria-pressed="false"><span>Shell</span><kbd>S</kbd></button>
       <button type="button" data-agent="sandboxes" data-key="k" aria-keyshortcuts="Control+Alt+K" aria-pressed="false" aria-expanded="false" hidden><span>📦 Sandboxes</span><kbd>K</kbd></button>
       <button type="button" data-agent="browser" data-key="b" aria-keyshortcuts="Control+Alt+B" aria-pressed="false"><span>Browser</span><kbd>B</kbd></button>
-      <button type="button" data-agent="jupyter" data-key="j" aria-keyshortcuts="Control+Alt+J" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page"><span>Jupyter</span><kbd>J</kbd></button>
       <button type="button" data-agent="resume" data-key="r" aria-keyshortcuts="Control+Alt+R" aria-pressed="false"><span>Resume</span><kbd>R</kbd></button>
       <button type="button" data-agent="tower" data-key="t" aria-keyshortcuts="Control+Alt+T" aria-pressed="false" hidden><span>Tower</span><kbd>T</kbd></button>
     </div>
@@ -217,8 +215,7 @@
   let boxes = []
   const boxOf = agent => agent?.startsWith('box:') ? boxes.find(box => box.id === agent.slice(4)) : undefined
   const takesPrompt = () => ['claude', 'codex', 'opencode'].includes(newAgent) || Boolean(boxOf(newAgent)?.takes_prompt)
-  const agentName = () => boxOf(newAgent) ? `the ${boxOf(newAgent).label} box`
-    : ({ codex: 'Codex', opencode: 'OpenCode' })[newAgent] ?? 'Claude'
+  const agentName = () => boxOf(newAgent) ? `the ${boxOf(newAgent).label} box` : ({ codex: 'Codex', opencode: 'OpenCode' })[newAgent] ?? 'Claude'
   // A few words are a tab name; anything longer, or more than one line, is a prompt the agent starts on.
   const isPrompt = text => takesPrompt() && (text.length > 48 || text.includes('\n') || text.split(/\s+/).length > 4)
 
@@ -398,8 +395,6 @@
 
   // Typing should go to the terminal after a switch, unless this tab hides the keyboard.
   function focusTerminal() {
-    // A web tab's page has the screen (web-tabs.js): keys must not go to the hidden terminal running its server.
-    if (document.body.classList.contains('web-mode')) return
     const input = applyKeyboardMode()
     if (touchScreen.matches && !keyboardWasUp) {
       if (document.activeElement === input) input.blur()
@@ -599,10 +594,6 @@
     model.hidden = !model.textContent
     menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
     menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
-    // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
-    const webButton = menu.querySelector('[data-action="web-view"]')
-    webButton.hidden = !windows[index].web
-    webButton.querySelector('span').textContent = window.webTabs?.showsTerminal(id) ? 'Show page' : 'Show terminal'
     const grouped = groupOf(windows[index])
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
@@ -827,10 +818,6 @@
       menu.querySelector('[data-action="confirm"]').focus()
     } else if (action === 'confirm') {
       perform(menuId, 'close', { confirmed: true })
-    } else if (action === 'web-view') {
-      const id = menuId
-      menu.close()
-      window.webTabs?.toggle(id)
     } else if (action === 'fold-group') {
       const tab = windows.find(window => window.id === menuId)
       menu.close()
@@ -1133,24 +1120,20 @@
       button.classList.toggle('phone-tab-needs-input', Boolean(window.needs_input))
       button.classList.toggle('phone-long-wait', Boolean(window.long_wait))
       button.classList.toggle('phone-tab-unread', Boolean(window.unread) && !window.active)
-      // The dot: one of five states (needs input is the class above); background work counts as working.
-      for (const state of ['working', 'idle', 'stale', 'dead']) {
+      for (const state of ['working', 'background', 'stale', 'dead']) {
         button.classList.toggle('phone-tab-' + state, window.state === state && !window.needs_input)
       }
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
       button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [cron ? window.index + ' ' + window.name : '', window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
-        : window.needs_input ? 'Needs your input'
-        : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
-            stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
-        window.unread && !window.active ? 'Finished a turn since you last looked' : ''].filter(Boolean).join('\n')
+        : window.needs_input ? 'Needs your input' : window.unread ? 'Finished a turn since you last looked'
+        : { working: 'Working', background: 'Background work running', stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? ''].filter(Boolean).join('\n')
       const sibling = bar.children[index]
       if (sibling !== button) bar.insertBefore(button, sibling || status)
     })
     // The logo tab is the Tower: the new-tab menu offers it only when that tab was closed.
     newForm.querySelector('[data-agent="tower"]').hidden = windows.some(window => window.home)
     renderGroups()
-    document.dispatchEvent(new CustomEvent('phone-tabs:windows', { detail: windows }))
     if (active && active.id !== previousActive?.id) {
       revealTab(active.id)
     }
@@ -1843,7 +1826,7 @@
   }
 
   // A ✕ in the top-right corner of each pane of a split tab. Positions come from tmux (cells) and the terminal's
-  // cell size, so they follow resizes and zoom. A shell pane closes at once; one running an agent asks first.
+  // cell size, so they follow resizes and zoom. A shell pane closes at once; one running Claude or Codex asks first.
   const paneClose = document.createElement('div')
   paneClose.className = 'phone-pane-close-layer'
   document.body.append(paneClose)

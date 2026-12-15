@@ -8,8 +8,6 @@ import shlex
 import shutil
 from pathlib import Path
 import re
-import secrets
-import socket
 from socketserver import ThreadingUnixStreamServer
 import subprocess
 import sys
@@ -114,11 +112,6 @@ def tower_panes():
                     waiting[pane] = int(now - min(n["since"] for n in notes["open"]))
             elif item.get("needs_user"):
                 waiting[pane] = int(item.get("idle_for_s") or 0)
-            # A blocker the agent reported is a wait on the user too, but only while the session sits idle: agents
-            # often forget agent_resume, and a working session is not blocked.
-            blockers = list(item.get("blockers") or []) if item.get("state") == "idle" else []
-            if blockers:
-                waiting[pane] = max(waiting.get(pane, 0), int(item.get("idle_for_s") or 0))
             if item.get("kind", "session") == "session":
                 live[item["key"]] = pane
                 observed = item.get("observed") or {}
@@ -128,7 +121,6 @@ def tower_panes():
                               "tools": counts.get("tools", 0), "subagents": counts.get("subagents", 0),
                               "running": running_lines(item),
                               "open": [n["body"] for n in notes.get("open") or []],
-                              "blockers": blockers,
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
@@ -148,9 +140,6 @@ def pane_info():
 
 
 STATE_RANK = ("needs_you", "working", "background", "stale", "idle", "dead")
-# What a tab shows: five states. Background work (the turn ended, shells or subagents it started still run and it
-# resumes by itself) is shown as working; the tooltip tells them apart. The Tower keeps both.
-TAB_STATE = {"background": "working"}
 
 
 def mark_read(keys):
@@ -444,12 +433,12 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@cron}\t#{@web}\t#{window_name}")
+                    "#{pane_current_command}\t#{@cron}\t#{window_name}")
     for row in rows.splitlines():
-        values = row.split("\t", 8)
-        if len(values) != 9 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 7)
+        if len(values) != 8 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, cron_job, web, name = values
+        item, index, active, panes, box, command, cron_job, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -460,8 +449,7 @@ def windows(session, viewing=False):
                            needs_input=item in waiting,
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
-                           cron=bool(cron_job.strip()) or name.lstrip().startswith(CRON_CLOCK),
-                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None))
+                           cron=bool(cron_job.strip()) or name.lstrip().startswith(CRON_CLOCK)))
     result = cron_group(group_tabs(result, _window_panes(session), pane_info()))
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
     for window in result:
@@ -470,12 +458,6 @@ def windows(session, viewing=False):
         mark_read(seen)   # the page polls only while visible and says when the terminal (not Chrome) is showing
     return result
 
-
-# A web tab: a tmux window whose @web option is a page under /apps/<port>/, which the front door (Caddyfile) proxies
-# to 127.0.0.1:<port> for the owner only. The page shows that address in a frame instead of the terminal; the window
-# keeps running the server, so closing the tab stops it. Any program can mark its own tab:
-#   tmux set-option -w -t "$TMUX_PANE" @web /apps/8899/
-WEB_PATH = re.compile(r"/apps/[1-9][0-9]{3,4}/[^\s\"'<>\\]*")
 
 GROUP_COLORS = 5   # window-bar.css: .phone-tab-group-0 … -4
 
@@ -584,25 +566,22 @@ def running_lines(item):
 
 
 def tab_state(session, window):
-    """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
-    shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
-    blocker, else the unread turn's question or gist), and whether a finished turn is unread."""
+    """The tab's hook-observed state, over its agent panes: the most urgent state, one line (a pane's @needs_you,
+    else the open prompt, else the unread turn's question or gist, else the running tool), and whether a finished
+    turn is unread."""
     info = pane_info()
     panes = _window_panes(session).get(window, ())
     found = [info[p] for p in panes if p in info]
     states = [f["state"] for f in found if f.get("state") in STATE_RANK]
     state = min(states, key=STATE_RANK.index) if states else None
-    background = state == "background"
-    state = TAB_STATE.get(state, state)
     line = next((f"⏳ {_asking[p]}" for p in panes if p in _asking), None) \
         or next((b for f in found for b in f["open"]), None) \
-        or next((f"■ {b}" for f in found for b in f.get("blockers") or ()), None) \
         or next((f["unread_body"] for f in found if f["unread"] and f["unread_body"]), None)
     running = [line for f in found for line in f.get("running") or ()]
     # The third line: what runs now; between tool calls of a working turn, the last tool it ran.
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
-    return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
+    return {"state": state, "line": line, "unread": any(f["unread"] for f in found),
             "running": running, "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
@@ -670,9 +649,7 @@ def start_in(pane, command):
 
 
 AGENTS = ("claude", "codex", "opencode")
-# Agents whose session /rename can type once idle. opencode's input box has no prompt character to read, so an
-# opencode tab gets its name at launch instead (AGENT_TOWER_TITLE, set by the Tower's opencode plugin).
-RENAMEABLE = ("claude", "codex")
+RENAMEABLE = ("claude", "codex")   # opencode gets its name at launch instead
 PROMPT_LINE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[\u276f\u203a]")   # Claude ❯, Codex ›
 DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
@@ -1022,81 +999,6 @@ def remove_tab_boxes(window):
 TOWER_TAB = re.compile(r"(agent )?tower", re.IGNORECASE)   # same rule as restore/tmux-claude-restore
 
 
-def free_port():
-    """A free local TCP port; the kernel hands out ephemeral ports, inside the range WEB_PATH allows."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def jupyter_command(folder, port, token):
-    """JupyterLab for a web tab: served under /apps/<port>/ behind the front door, which only lets the owner in.
-    The token still guards the port itself against other programs (and pages in the shared Chrome) on this
-    machine; the frame's first load signs in with it. allow_remote_access: the Host is the tower's address, not
-    localhost. In a uv project its environment is used, so notebooks import the project's packages.
-    JUPYTER_EXTRAS add real-time collaboration and the jupyter-mcp-server tools, so an agent edits and runs the
-    same live notebook the user sees (register_jupyter_mcp), instead of writing the file under them."""
-    flags = (f"--no-browser --ip=127.0.0.1 --port={port} --ServerApp.base_url=/apps/{port}/ "
-             f"--IdentityProvider.token={token} --ServerApp.allow_remote_access=True")
-    extras = " ".join(f"--with {package}" for package in JUPYTER_EXTRAS)
-    if (Path(folder) / "pyproject.toml").exists():
-        return f"uv run --with jupyterlab {extras} jupyter lab {flags}"
-    return f"uv tool run --from jupyterlab {extras} jupyter-lab {flags}"
-
-
-JUPYTER_EXTRAS = ("jupyter-collaboration", "jupyter-mcp-tools", "ipykernel")
-JUPYTER_THEME = Path.home() / ".jupyter/lab/user-settings/@jupyterlab/apputils-extension/themes.jupyterlab-settings"
-# jupyter-mcp-server 2.2.6 imports httpx without declaring it.
-JUPYTER_MCP = ("uv", "tool", "run", "--with", "httpx", "jupyter-mcp-server@latest")
-
-
-def default_dark_theme():
-    """Jupyter opens dark, like the tower, unless the user already chose a theme."""
-    if JUPYTER_THEME.exists():
-        return
-    JUPYTER_THEME.parent.mkdir(parents=True, exist_ok=True)
-    JUPYTER_THEME.write_text('{\n    "theme": "JupyterLab Dark",\n    "adaptive-theme": false\n}\n')
-
-
-def register_jupyter_mcp(port, token):
-    """Point Claude Code's user-scope `jupyter` MCP server at this Jupyter (the newest Jupyter tab wins). A
-    `jupyter` server the user set up for something else is left alone. Sessions started after this see it; a
-    running session reconnects with /mcp."""
-    claude = shutil.which("claude")
-    if not claude:
-        return
-    try:
-        current = subprocess.run([claude, "mcp", "get", "jupyter"], capture_output=True, text=True, timeout=60)
-        if current.returncode == 0 and "jupyter-mcp-server" not in current.stdout:
-            return
-        if current.returncode == 0:
-            subprocess.run([claude, "mcp", "remove", "jupyter", "-s", "user"], capture_output=True, timeout=60)
-        subprocess.run([claude, "mcp", "add", "jupyter", "-s", "user",
-                        "-e", f"JUPYTER_URL=http://127.0.0.1:{port}/apps/{port}", "-e", f"JUPYTER_TOKEN={token}",
-                        "-e", "ALLOW_IMG_OUTPUT=true", "--", *JUPYTER_MCP], capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def open_jupyter(session, address, name):
-    """New tab after `address` running JupyterLab in its folder, shown as a web tab (WEB_PATH)."""
-    folder = pane_path(address)
-    port, token = free_port(), secrets.token_hex(16)
-    try:
-        default_dark_theme()
-    except OSError:
-        pass
-    Thread(target=register_jupyter_mcp, args=(port, token), daemon=True).start()
-    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name or "📓 Jupyter",
-                       "-c", folder, "-t", address).strip()
-    pane = f"={session}:{created}"
-    run_tmux("set-option", "-w", "-t", pane, "@web", f"/apps/{port}/lab?token={token}")
-    # Typed into the tab's shell, so its output stays readable (the tab menu's "Show terminal") after it stops.
-    start_in(pane, jupyter_command(folder, port, token))
-    run_tmux("select-window", "-t", pane)
-    return HTTPStatus.OK, windows(session)
-
-
 def open_tower(session, address):
     """Go to the session's Tower dashboard tab, or open one after `address` if it has none."""
     rows = run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{window_name}\t#{pane_current_command}")
@@ -1133,7 +1035,7 @@ PANE_ID = re.compile(r"%[0-9]+")
 def pane_layout(session, window):
     """Where each pane of tab `window` sits, in terminal cells, for the page's per-pane close buttons.
 
-    `agent` marks a pane running Claude, Codex or opencode (the Tower knows it by its session, or tmux by its command).
+    `agent` marks a pane running Claude or Codex (the Tower knows it by its session, or tmux by its command).
     A zoomed tab shows one pane over the whole area, so only that pane is listed, at the origin."""
     if not re.fullmatch(r"@[0-9]+", window or ""):
         return {"panes": []}
@@ -1173,10 +1075,6 @@ def apply_window_action(session, current, payload):
         agent, name, prompt = payload.get("agent", "shell"), payload.get("name"), payload.get("prompt")
         if agent == "tower":
             return open_tower(session, address)
-        if agent == "jupyter":
-            if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
-                return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
-            return open_jupyter(session, address, name.strip() if name else None)
         if prompt is not None and not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= PROMPT_MAX):
             return HTTPStatus.BAD_REQUEST, {"error": f"Use a prompt of 1–{PROMPT_MAX} characters."}
         if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
@@ -1230,7 +1128,7 @@ def apply_window_action(session, current, payload):
             return HTTPStatus.CONFLICT, {"error": "This tab has only one pane."}
         run_tmux("break-pane", "-a", "-d", "-s", address, "-t", address)
     elif action == "close-pane":
-        # Kill one pane of this tab. A pane running an agent (Claude, Codex, opencode) needs `confirmed`; a shell pane does not.
+        # Kill one pane of this tab. A pane running Claude or Codex needs `confirmed`; a shell pane does not.
         pane = payload.get("pane")
         if not (isinstance(pane, str) and PANE_ID.fullmatch(pane)):
             return HTTPStatus.BAD_REQUEST, {"error": "Choose a pane."}
@@ -1371,8 +1269,7 @@ def paste_image(session, data, kind):
 # loads xterm.js's ImageAddon: sixel and iTerm inline images, for `agent-tower image`.
 TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
 
-PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
-              "web-tabs.js", "web-tabs.css")
+PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css")
 
 
 def page_version():
@@ -1391,7 +1288,7 @@ def page():
     for default, wanted in TERMINAL_OPTIONS:
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
-                                                                  "tower-control.css", "web-tabs.css"))
+                                                                  "tower-control.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1409,7 +1306,7 @@ def page():
                  '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icon-192.png">'
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = (ROOT / "window-bar.html").read_text() + "".join(
-        f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js"))
+        f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 

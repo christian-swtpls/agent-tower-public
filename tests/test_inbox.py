@@ -115,8 +115,7 @@ def test_bar_shows_the_most_urgent_state_and_marks_the_viewed_tab_read(monkeypat
         "%3": {"key": "c", "state": "needs_you", "open": ["Permission: rm x"], "unread": 0, "unread_body": None,
                "tool": ""}})
     monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ["%1", "%2"], "@2": ["%3"]})
-    assert window_bar.tab_state("s", "@1") == {"state": "working", "background": False, "line": "Ship it?", "unread": True,
-                                               "keys": ["b"],
+    assert window_bar.tab_state("s", "@1") == {"state": "working", "line": "Ship it?", "unread": True, "keys": ["b"],
                                                "tools": 2, "subagents": 1, "running": [], "doing": "⚙ Bash pytest"}
     assert window_bar.tab_state("s", "@2")["line"] == "Permission: rm x"
 
@@ -126,7 +125,7 @@ def test_bar_shows_the_most_urgent_state_and_marks_the_viewed_tab_read(monkeypat
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "chrome_tab_counts", lambda: {})
     monkeypatch.setattr(window_bar, "tower_update_label", lambda: None)
-    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "@1\t1\t1\t2\t\tclaude\t\t\twork\n@2\t2\t0\t1\t\tclaude\t\t\tother\n")
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "@1\t1\t1\t2\t\tclaude\t\twork\n@2\t2\t0\t1\t\tclaude\t\tother\n")
     shown = window_bar.windows("s")
     assert read == [] and "keys" not in shown[0] and shown[0]["unread"] is True
     window_bar.windows("s", viewing=True)

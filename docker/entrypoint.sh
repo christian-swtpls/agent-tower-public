@@ -49,36 +49,7 @@ claude mcp add chrome-devtools -s user -- chrome-devtools-mcp --browserUrl=http:
   || log "chrome-devtools MCP for Claude failed"
 codex mcp remove chrome-devtools >/dev/null 2>&1 || true
 codex mcp add chrome-devtools -- chrome-devtools-mcp --browserUrl=http://127.0.0.1:9222 >/dev/null 2>&1 || true
-# opencode: the Tower plugin and MCP (agent-tower install --opencode), then the shared Chrome's MCP, merged into the
-# global opencode.json like the agent-tower entry. The browser rules reach opencode through ~/.claude/CLAUDE.md
-# (opencode reads it when there is no global AGENTS.md); with one, they go there too.
-opencode_home="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-agent-tower install --opencode >/dev/null 2>&1 || log "agent-tower install --opencode failed"
-python3 - "$opencode_home" <<'PY' || log "chrome-devtools MCP for opencode failed"
-# Same rules as `agent-tower install --opencode` (installer.update_opencode_mcp): an opencode.jsonc on its own is
-# left alone, other settings are kept, a changed file gets a backup and is replaced atomically.
-import json, shutil, sys, time
-from pathlib import Path
-home = Path(sys.argv[1])
-path = home / "opencode.json"
-if (home / "opencode.jsonc").exists() and not path.exists():
-    sys.exit(0)
-data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
-if not isinstance(data, dict) or not isinstance(data.get("mcp", {}), dict):
-    sys.exit(f"{path}: expected a JSON object whose \"mcp\" is an object")
-entry = {"type": "local", "command": ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"], "enabled": True}
-if data.get("mcp", {}).get("chrome-devtools") != entry:
-    data.setdefault("mcp", {})["chrome-devtools"] = entry
-    home.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        shutil.copy2(path, path.with_name(f"{path.name}.bak-agent-tower-{time.strftime('%Y%m%d-%H%M%S')}"))
-    tmp = path.with_suffix(".tmp-agent-tower")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
-PY
-opencode_rules=()
-if [ -f "$opencode_home/AGENTS.md" ]; then opencode_rules=("$opencode_home/AGENTS.md"); fi
-python3 - "$browser/agent-rules.md" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "${opencode_rules[@]}" <<'PY'
+python3 - "$browser/agent-rules.md" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" <<'PY'
 import re, sys
 from pathlib import Path
 rules = Path(sys.argv[1]).read_text().strip()

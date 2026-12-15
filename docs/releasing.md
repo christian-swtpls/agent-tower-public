@@ -6,7 +6,7 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 
 | Change | How it reaches running towers | Release? |
 |---|---|---|
-| Seed, guide, skills, plugins (a seed repo) | `tower-seed --update`: hourly and on each `claude`/`codex`/`opencode` start | no |
+| Seed, guide, skills, plugins (a seed repo) | `tower-seed --update`: hourly and on each `claude`/`codex` start | no |
 | Tower code: `browser/`, `src/`, `docker/Caddyfile`, `tower_seed.py`, `tower_update.py`, `tower-link`, `first-run.md` | tag; seeded towers follow the newest release by themselves within the hour (`tower-seed --update` runs `tower-update --auto`), others need `tower-update vX` (or `TOWER_REF`); restarts only changed services, sessions survive | tag only (the image need not change for running towers) |
 | `pyproject.toml`/`uv.lock`, `entrypoint.sh`, `run-forever.sh`, `svc.sh`, `tool-shim.sh`, `agent-wrapper.sh`, `tmux.conf`, `Dockerfile`, system packages, browsers | a new image; recreating the container ends running sessions (files and logins stay in the volume) | yes, and tell users |
 

@@ -85,7 +85,7 @@ def pid_alive(pid: int | None) -> bool | None:
         return None
     try:
         with open(f"/proc/{pid}/comm") as f:
-            return f.read().strip() in {"claude", "codex", "opencode", "opencode.exe"}
+            return f.read().strip() in {"claude", "codex"}
     except OSError:
         return False
 

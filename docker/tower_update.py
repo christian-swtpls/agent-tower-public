@@ -205,7 +205,6 @@ def restart(service: str) -> None:
     if service == "tower":
         subprocess.run(("agent-tower", "install"), capture_output=True)
         subprocess.run(("agent-tower", "install", "--codex"), capture_output=True)
-        subprocess.run(("agent-tower", "install", "--opencode"), capture_output=True)   # rewrites the plugin
         subprocess.run(("tmux", "respawn-window", "-k", "-t", f"={SESSION}:tower", "agent-tower"), capture_output=True)
         return
     pid_file = STATE / f"{service}.pid"

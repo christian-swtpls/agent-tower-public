@@ -143,11 +143,3 @@ def test_tab_names_are_tmux_safe():
     tab = {"title": None, "first_prompt": "fix; the\nthing " + "x" * 80, "transcript_path": None}
     name = reopen.tab_name(tab)
     assert ";" not in name and "\n" not in name and len(name) == 48 and name.endswith("…")
-
-
-def test_opencode_sessions_are_not_snapshotted_so_never_resumed_as_claude(conn, monkeypatch):
-    # opencode session ids (ses_...) are not Claude/Codex ids: reopening one as `claude --resume` would be wrong.
-    monkeypatch.setattr(reopen, "pid_alive", lambda pid: True)
-    agent(conn, SID)
-    agent(conn, "ses_d8a376556ffe7BQMreYZVkeA0A")
-    assert [t["session_id"] for t in reopen.open_now(conn)] == [SID]

@@ -1,6 +1,6 @@
 # agent-tower
 
-A local dashboard for watching Claude Code, Codex CLI and opencode sessions together. It runs in a tmux pane over SSH and shows each session's status, what it says it is doing, and what its hooks show it actually doing.
+A local dashboard for watching Claude Code and Codex CLI sessions together. It runs in a tmux pane over SSH and shows each session's status, what it says it is doing, and what its hooks show it actually doing.
 
 Everything stays on the box: SQLite, a hook command and a stdio MCP server. Nothing is hosted and there is no telemetry.
 
@@ -88,20 +88,6 @@ Open a new or resumed Codex session and review and trust the Agent Tower hooks i
 Codex threads on a shared server appear in the dashboard with hook activity and reports. Double-click or press `g` to open the live tmux pane when Codex's terminal title identifies the thread. Add `"session-id"` to `tui.terminal_title` in the Codex config for consistent navigation, including unnamed threads. To send prompts or terminate a Codex process from the dashboard, start or resume it with `--no-daemon`. Codex status reporting is advisory.
 
 Agent Tower displays Codex thread names when available and picks up changes from `/rename` on refresh.
-
-### opencode
-
-```bash
-agent-tower install --opencode
-agent-tower doctor --opencode
-```
-
-opencode has no command hooks, so the installer writes a plugin to `~/.config/opencode/plugins/agent-tower.js` that
-reports opencode's events to `agent-tower hook --opencode`, and registers the `agent-tower` MCP server in
-`~/.config/opencode/opencode.json` (merged; a backup is kept). opencode reads the reporting rules from
-`~/.claude/CLAUDE.md` when there is no global `~/.config/opencode/AGENTS.md`; with one, the block goes there. Sessions
-show up with status, tools, permission waits, plan and subagents, and their pane. `agent-tower uninstall --opencode`
-removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
 
 ## Home pane and dashboard
 
@@ -351,9 +337,6 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   new Claude session in its own tmux window with it, and keeps the current session as supervisor: it relays your
   decisions to the tab, checks the tab's proof and reports back. Agents open a tab only when you ask for one or say yes
   to their offer; otherwise they use a standard subagent.
-- **Hand the user a command:** the [user-run skill](skills/user-run/SKILL.md) opens a split beside the agent with
-  the command typed but not run (logins, sudo, MFA). Until the agent closes it, the tab shows needs input with the
-  step: `press Enter: <cmd>`, `running: …`, `done (exit N): tell Claude`.
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
@@ -465,26 +448,18 @@ short and specific.
   the window bar.
 
   The **Cron** sub-tab has a table of the jobs (schedule in words and as cron, what each runs, next run, last
-  run and result, the run's latest report, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
+  run and result, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
   **Edit** and **+ New job**. The form shows the next three runs as you type the schedule. Below the table are the
   problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
-  when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
-  scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
-
-  **Run reports:** at the end of a scheduled run the agent posts one line,
-  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…")` (one line, cut at 200
-  characters). Every run's prompt gets a last line naming its job and asking for this report. Under the job's
-  "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
-  the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
-  the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
-  job's `report`; a rename keeps it, a removed job's report is dropped) and logged in `cron.log`. An unknown job name or another status is refused.
+  when a run failed in the last day, `jobs.toml` has a bad entry, or no scheduler runs. The terminal home pane's
+  SCHEDULED section shows the next runs and recent failures.
 
   **Subscriptions** (Overview, and rows in the System tab): your Claude plan and how much of its 5-hour and
   weekly limits is used, and the same for Codex. Nothing is fetched and no token is sent: Claude Code hands the limits
   to its status line, and `agent-tower install` sets `agent-tower statusline` as the status line if you have none
   (yours is kept; then Claude shows the plan only). Codex's numbers come from its own session logs. They are as fresh
   as the last turn of each.
-- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`;
+- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`;
   `session="this"` resumes the calling session, e.g. "every morning at 8, check the board here"). From a shell:
   `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next` (`run` runs at once inside tmux; `queue` hands the run
   to the scheduler).

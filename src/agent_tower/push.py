@@ -14,8 +14,7 @@ session_key '*' applies the rule to every session. Hooks never send anything the
 Buttons (at most two; Chrome on Android and macOS shows them, Safari and iOS don't, so every push must make sense
 without them). The service worker posts a tap to the browser terminal, which runs `agent-tower push button`:
   allow / deny  answer the permission prompt the push is about: Enter on its preselected "1. Yes", or Esc. Only
-                while that prompt is still on the pane; Allow only when the push shows the whole command.
-                opencode: Enter on its highlighted "Allow once"; Deny is Esc, then Enter on its "Reject permission"
+                while that prompt is still on the pane; Allow only when the push shows the whole command
   mute          no pushes from that session for MUTE_S
   say:N         the agent's own button (notify_user buttons=[...]): its label is typed into the session as the
                 user's next message once the session is idle
@@ -53,49 +52,6 @@ MUTE_S = 3600.0
 BUTTON_FRESH_S = 3600.0   # a prompt button older than this does nothing (the prompt is long gone)
 PROMPT_OPEN = re.compile(r"Do you want to")             # Claude's permission dialog
 PROMPT_YES = re.compile(r"❯\s*1\.\s*Yes\b")            # ... with the cursor on its first option, "1. Yes"
-OPENCODE_COMMANDS = ("opencode", "opencode.exe")
-OPENCODE_PROMPT_OPEN = re.compile(r"Permission required")
-OPENCODE_REJECTING = re.compile(r"Reject permission")       # what Esc opens: Enter there rejects
-SGR = re.compile(r"\x1b\[[0-9;]*m")
-OPENCODE_OPTIONS = ("Allow once", "Allow always", "Reject")
-
-
-def opencode_dialog(screen: str) -> list[str] | None:
-    """The lines of opencode's open permission dialog: from its last "Permission required" through the row of its
-    three options. None when there is no such block (no dialog, or a layout that splits the options, as on a
-    narrow phone-width terminal: then nothing is answered from a push)."""
-    lines = screen.splitlines()
-    starts = [i for i, line in enumerate(lines) if OPENCODE_PROMPT_OPEN.search(SGR.sub("", line))]
-    if not starts:
-        return None
-    for j in range(starts[-1], len(lines)):
-        if all(option in SGR.sub("", lines[j]) for option in OPENCODE_OPTIONS):
-            return lines[starts[-1]:j + 1]
-    return None
-
-
-def opencode_dialog_shows(screen: str, asked: str | None) -> bool:
-    """The whole of `asked` (a command or file) is inside the open dialog. Compared without whitespace and borders,
-    since a long command wraps inside the dialog's box."""
-    block = opencode_dialog(screen)
-    if not block or not asked or not asked.strip():
-        return False
-    text = "".join(re.sub(r"[┃│]", "", SGR.sub("", line)) for line in block[:-1])
-    return re.sub(r"\s+", "", asked) in re.sub(r"\s+", "", text)
-
-
-def opencode_allow_selected(screen: str) -> bool:
-    """True when opencode's open permission dialog highlights "Allow once". The highlight is a colour, so compare:
-    the selected option is styled differently from the two others, which share the unselected style (any theme)."""
-    block = opencode_dialog(screen)
-    for line in block[-1:] if block else []:
-        last = {}
-        for option in OPENCODE_OPTIONS:
-            m = re.search(r"((?:\x1b\[[0-9;]*m|\s)*)" + re.escape(option), line)
-            styles = SGR.findall(m.group(1)) if m else []
-            last[option] = styles[-1] if styles else None
-        return last["Allow once"] != last["Allow always"] and last["Allow always"] == last["Reject"]
-    return False
 
 
 def _b64(data: bytes) -> str:
@@ -316,12 +272,7 @@ def _pending_tool(conn, key: str) -> tuple[str, str] | None:
 
 
 def _asked(conn, key: str) -> tuple[str, str] | None:
-    """(tool, command or file) of the session's open permission prompt, if the tower knows it. A subagent's prompt
-    shown on the session (opencode) is ("Subagent", what it asks)."""
-    sub = conn.execute("SELECT body FROM notifications WHERE session_key=? AND kind='permission' AND resolved_at IS NULL"
-                       " AND body LIKE ? ORDER BY id DESC LIMIT 1", (key, inbox.SUBAGENT_PERMISSION + "%")).fetchone()
-    if sub is not None:
-        return "Subagent", sub["body"].removeprefix(inbox.SUBAGENT_PERMISSION)
+    """(tool, command or file) of the session's open permission prompt, if the tower knows it."""
     perm = _open_permission(conn, key)
     if perm is not None:
         return perm["tool"], (perm["body"] or "").removeprefix("Permission: ")
@@ -341,9 +292,8 @@ def _buttons(conn, session_key: str | None, kind: str, body: str, whole: bool, l
     if kind == "input":
         asked = _asked(conn, session_key)
         if asked is not None:
-            # Allow only when the user can read what they allow: the whole command, in the push itself. Never for a
-            # subagent's prompt: the main session's pending call is the subagent itself, not what it asks.
-            if asked[0] != "Subagent" and whole and not asked[1].endswith("…") and asked[1] in body:
+            # Allow only when the user can read what they allow: the whole command, in the push itself.
+            if whole and not asked[1].endswith("…") and asked[1] in body:
                 return [["allow", "Allow"], ["deny", "Deny"]]
             return [["deny", "Deny"], ["mute", "Mute 1h"]]
     return [["mute", "Mute 1h"]]
@@ -373,9 +323,7 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
             "INSERT INTO push_log(ts, session_key, kind, title, body, sent, failed) VALUES (?,?,?,?,?,-1,0)",
             (now, session_key, kind, title, body)).lastrowid
         if actions:
-            asked = _asked(conn, session_key) if any(a == "allow" for a, _ in actions) else None
-            conn.execute("INSERT INTO push_buttons(push_id, buttons, asked) VALUES (?,?,?)",
-                         (row, json.dumps(actions), asked[1] if asked else None))
+            conn.execute("INSERT INTO push_buttons(push_id, buttons) VALUES (?,?)", (row, json.dumps(actions)))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -521,21 +469,16 @@ def hook_trigger(ev: str, p: dict) -> str | None:
         return "done"
     if ev == "PermissionRequest":
         return "input"
-    if ev == "Notification" and p.get("notification_type") in ("permission_prompt", "elicitation_dialog",
-                                                                 "subagent_permission"):
+    if ev == "Notification" and p.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
         return "input"
     return None
 
 
 def _moved_on(conn, key: str, since: float) -> bool:
-    """Anything happened in the session after `since` other than notifications about the same prompt. A newer
-    permission prompt counts (the push was about an earlier one), and so does a subagent's prompt (opencode)."""
+    """Anything happened in the session after `since` other than the prompt notifications themselves."""
     return conn.execute(
         "SELECT 1 FROM events WHERE agent_key=? AND source='hook' AND ts>?"
-        " AND (event_type != 'Notification'"
-        "      OR CASE WHEN json_valid(payload) THEN json_extract(payload, '$.notification_type') END"
-        "         IN ('subagent_permission', 'permission_answered'))"
-        " LIMIT 1", (key, since + 1e-3)).fetchone() is not None
+        " AND event_type NOT IN ('Notification', 'PermissionRequest') LIMIT 1", (key, since + 1e-3)).fetchone() is not None
 
 
 def _detail(conn, key: str, kind: str, detail: str | None) -> str:
@@ -602,8 +545,7 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
     """A notification button was tapped. Acts only if the push offered that button and, for a prompt's buttons,
     only while that prompt is still open on the session's pane. The result's `text` is shown on failure."""
     now = now or time.time()
-    row = conn.execute("SELECT l.*, b.buttons, b.asked FROM push_log l JOIN push_buttons b ON b.push_id=l.id"
-                       " WHERE l.id=?",
+    row = conn.execute("SELECT l.*, b.buttons FROM push_log l JOIN push_buttons b ON b.push_id=l.id WHERE l.id=?",
                        (push_id,)).fetchone()
     offered = dict(json.loads(row["buttons"] or "[]")) if row is not None and row["buttons"] else {}
     if action not in offered:
@@ -631,8 +573,6 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
     if now - row["ts"] > BUTTON_FRESH_S or a["status"] != "waiting" or _moved_on(conn, key, row["ts"]) \
             or asked is None:
         return {"ok": False, "text": f"{row['title']}: that prompt is no longer open. Nothing was answered."}
-    if _tmux("display", "-p", "-t", pane, "#{pane_current_command}") in OPENCODE_COMMANDS:
-        return _press_opencode(conn, push_id, row, offered, pane, action, asked)
     screen = _tmux("capture-pane", "-p", "-t", pane)
     flat = " ".join(screen.split())
     shows = " ".join(asked[1].split())[:40] in flat   # the start of the command: long ones wrap on screen
@@ -642,28 +582,6 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
         return {"ok": False, "text": "That button was already used."}
     _tmux("send-keys", "-t", pane, "Enter" if action == "allow" else "Escape")
     return {"ok": True, "text": f"{row['title']}: {'allowed' if action == 'allow' else 'denied'}."}
-
-
-def _press_opencode(conn, push_id: int, row, offered: dict, pane: str, action: str, asked) -> dict:
-    styled = _tmux("capture-pane", "-e", "-p", "-t", pane)
-    # Allow: the push's own command, whole, inside the open dialog, with "Allow once" highlighted in it. Never for a
-    # subagent's prompt (only Deny is offered for one).
-    allowed = (asked[0] != "Subagent" and opencode_dialog_shows(styled, row["asked"])
-               and opencode_allow_selected(styled))
-    if opencode_dialog(styled) is None or (action == "allow" and not allowed):
-        return {"ok": False, "text": f"{row['title']}: the prompt on screen isn't the one notified. Open the tab."}
-    if not _use(conn, push_id, row["buttons"], offered):
-        return {"ok": False, "text": "That button was already used."}
-    if action == "allow":
-        _tmux("send-keys", "-t", pane, "Enter")
-        return {"ok": True, "text": f"{row['title']}: allowed."}
-    _tmux("send-keys", "-t", pane, "Escape")
-    for _ in range(10):   # Esc opens "Reject permission" (room for feedback); Enter there rejects
-        time.sleep(0.1)
-        if OPENCODE_REJECTING.search(_tmux("capture-pane", "-p", "-t", pane)):
-            _tmux("send-keys", "-t", pane, "Enter")
-            return {"ok": True, "text": f"{row['title']}: denied."}
-    return {"ok": False, "text": f"{row['title']}: opencode didn't show its reject box. Open the tab."}
 
 
 def _use(conn, push_id: int, was: str, offered: dict) -> bool:

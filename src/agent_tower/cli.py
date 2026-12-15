@@ -17,10 +17,9 @@ def main(argv: list[str] | None = None) -> int:
         return guard_main()
     if argv[:1] == ["hook"]:
         from .hook import main as hook_main
-        return hook_main(codex=argv[1:] == ["--codex"], opencode=argv[1:] == ["--opencode"])
+        return hook_main(codex=argv[1:] == ["--codex"])
 
-    ap = argparse.ArgumentParser(prog="agent-tower",
-                                 description="Local supervisor for Claude Code, Codex and opencode sessions")
+    ap = argparse.ArgumentParser(prog="agent-tower", description="Local supervisor for Claude Code and Codex sessions")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("home", help="the home pane: what needs you, recent changes, system (default)")
     p.add_argument("--json", action="store_true", help="its sections as data (Tower control in the browser)")
@@ -31,7 +30,6 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("install", "uninstall"):
         p = sub.add_parser(name, help=f"{name} hooks + MCP registration")
         p.add_argument("--codex", action="store_true", help="configure Codex instead of Claude Code")
-        p.add_argument("--opencode", action="store_true", help="configure opencode (plugin, MCP) instead of Claude Code")
         p.add_argument("--settings", type=Path, default=None, help="settings.json to edit (default ~/.claude/settings.json)")
         p.add_argument("--no-mcp", action="store_true", help="skip MCP registration changes")
         p.add_argument("--claude-md", type=Path, default=None, help="CLAUDE.md to edit (default ~/.claude/CLAUDE.md)")
@@ -88,7 +86,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("scan-logs", help="read training logs now (the dashboard does this every 15 s)")
     p = sub.add_parser("doctor", help="check paths, database, hooks and MCP registration")
     p.add_argument("--codex", action="store_true", help="check Codex hooks and MCP registration")
-    p.add_argument("--opencode", action="store_true", help="check the opencode plugin and MCP registration")
     sub.add_parser("backup", help="write a DB backup now")
     p = sub.add_parser("system", help="tower version and updates, seed repos, skills, memory, sign-ins (the System tab)")
     p.add_argument("--json", action="store_true")
@@ -174,11 +171,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label")
     args = ap.parse_args(argv)
 
-    if args.cmd in ("install", "uninstall") and args.opencode:
-        from . import installer
-        if args.codex or args.settings or args.claude_md or args.no_claude_md:
-            ap.error("use XDG_CONFIG_HOME to choose the opencode configuration directory")
-        return installer.configure_opencode(args.cmd, mcp=not args.no_mcp, dry_run=getattr(args, "dry_run", False))
     if args.cmd in ("install", "uninstall") and args.codex:
         from . import installer
         if args.settings or args.claude_md or args.no_claude_md:
@@ -330,8 +322,6 @@ def main(argv: list[str] | None = None) -> int:
         from . import db, logwatch
         print(f"{logwatch.scan(db.connect(cfg.db), cfg.watches)} new points")
     elif args.cmd == "doctor":
-        if args.opencode:
-            return doctor_opencode(cfg)
         return doctor(cfg, codex=args.codex)
     elif args.cmd == "backup":
         from . import db
@@ -538,30 +528,6 @@ def cmd_run(cfg, args) -> int:
     except Exception as e:
         print(f"agent-tower run: ignored error: {e}", file=sys.stderr)
     return 0
-
-
-def doctor_opencode(cfg) -> int:
-    """The opencode side: plugin installed and current, MCP registered, hook runs."""
-    import shutil
-    import subprocess
-    from . import installer
-    home = installer.opencode_home()
-    plugin = home / "plugins" / installer.OPENCODE_PLUGIN
-    exe = installer.binary()
-    current = plugin.exists() and plugin.read_text() == installer.opencode_plugin_text(exe)
-    print(f"opencode  {shutil.which('opencode') or 'NOT ON PATH'}")
-    print(f"plugin    {plugin}: " + ("current" if current else "outdated" if plugin.exists() else "missing"))
-    try:
-        servers = installer._load(home / "opencode.json").get("mcp") or {}
-    except ValueError:
-        servers = {}
-    registered = installer.MCP_NAME in servers
-    print(f"mcp       {'registered' if registered else 'not registered'} ({home / 'opencode.json'})")
-    t0 = time.time()
-    r = subprocess.run([shutil.which("agent-tower") or sys.argv[0], "hook", "--opencode"],
-                       input=json.dumps({"hook_event_name": "Doctor"}), capture_output=True, text=True)
-    print(f"hook run  exit={r.returncode} {1000 * (time.time() - t0):.0f}ms")
-    return 0 if current and registered else 1
 
 
 def doctor(cfg, *, codex: bool = False) -> int:

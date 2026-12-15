@@ -5,8 +5,6 @@ process, and hooks record that pid, so the default `agent_key` is the most
 recent session seen with our parent pid. Subagents share the process, so they
 must pass the `agent_key` given to them in their injected context.
 Codex callers pass their hook-provided `agent_key` to identify the thread.
-opencode starts this server from its own process too, and the Tower's opencode plugin records that pid, so the
-same default applies to opencode sessions.
 """
 from __future__ import annotations
 
@@ -251,13 +249,9 @@ def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None 
 @mcp.tool()
 def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when: str | None = None,
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
-              session: str | None = None, status: str | None = None, message: str | None = None,
-              agent_key: str | None = None) -> dict:
+              session: str | None = None, agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
-    action: list | add | remove | pause | unpause | report.
-    report: at the END of every scheduled run, post its outcome in one line: name (the job), status ok | warn | fail,
-    message (one line, cut at 200 characters), e.g. cron_jobs(action="report", name="morning board", status="warn",
-    message="2 cards stale"). A run's prompt ends with a line naming its job. It shows under the job's "Last run" in Tower control; warn and fail flag the Cron tab until an ok report.
+    action: list | add | remove | pause | unpause.
     add: name, when (cron in the tower's local time: "minute hour day-of-month month day-of-week", e.g.
     "0 8 * * 1-5"), prompt, and either mode="open" (a new tab in `folder`, default ~, runs `claude "<prompt>"`)
     or mode="resume" with session="this" (this session) or a session id (the prompt is typed into that session's
@@ -278,12 +272,10 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
             session = row["session_id"]
         return cron.add_job(name, when or "", prompt or "", mode=mode, folder=folder, session=session)
     if action == "remove":
-        return cron.remove_job(name, home=cfg.home)
+        return cron.remove_job(name)
     if action in ("pause", "unpause"):
         return cron.pause_job(name, action == "pause")
-    if action == "report":
-        return cron.report(cfg.home, name, status or "", message or "")
-    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report"}
+    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause"}
 
 
 def main(*, codex: bool = False) -> None:

@@ -236,11 +236,10 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
         if p.get("session_title") and not aid:
             common["title"] = one_line(p["session_title"], 120)
         if not aid:
-            if ctx.get("codex") or ctx.get("opencode"):
+            if ctx.get("codex"):
                 pid = ctx.get("pid") if ev != "SessionEnd" else None
                 if pid:
-                    # A terminal can be reused for a new thread (opencode: /new, or picking another session).
-                    # Keep controls on its latest one.
+                    # A terminal can be reused for a new thread. Keep controls on its latest thread.
                     conn.execute("UPDATE agents SET pid=NULL, tmux_pane=NULL WHERE pid=? AND key!=?", (pid, sid))
                 common.update(pid=pid, tmux_pane=ctx.get("tmux_pane") if pid else None)
             else:
@@ -333,10 +332,6 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
                 f = {"status": "waiting", "observed_wait": f"{'permission' if nt == 'permission_prompt' else 'input'}: {msg}"}
             elif nt == "idle_prompt":
                 f = {"status": "idle", "observed_wait": "user (idle)"}
-            elif nt == "subagent_permission":   # opencode: a subagent's prompt blocks the whole session
-                f = {"status": "waiting", "observed_wait": f"permission (subagent): {msg}"}
-            elif nt == "permission_answered":   # ... and it was answered in the TUI
-                f = {"status": "working", "observed_wait": None}
         elif ev == "SubagentStart":
             pass  # ensure_agent above created it as working
         elif ev == "SubagentStop":
