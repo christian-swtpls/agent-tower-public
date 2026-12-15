@@ -57,16 +57,19 @@ others, whatever the theme). A newer permission prompt in the session makes an o
 permission" (room for feedback), and Enter only once that box shows. The `permission.ask` plugin hook exists in the
 types but did not fire in 1.19.6; the `permission.asked` event does.
 
+## Parity with Claude and Codex
+
+| | How it works for opencode |
+|---|---|
+| Tab card: model, context %, tokens | `browser/resume.py` `opencode_states`: the newest assistant reply that counted tokens in `opencode.db` (`tokens.total`, what opencode's own status line shows), the window and the model's name from opencode's copy of the models.dev catalog (`~/.cache/opencode/models.json`): "Big Pickle \| 17% \| 34K". |
+| Resume picker, Tower control's sessions | `opencode -s <id>`, from `opencode.db`. |
+| Reopen after a restart | Snapshotted like Claude and Codex (`ses_…` ids), reopened with `opencode -s <id>`; a running `opencode -s <id>` is not opened twice. |
+| Token stats and cost | `tokens.py` sums `opencode.db`; a model only opencode knows is priced from its catalog (`prices.py`), so free models show $0.00, not "?". |
+| Rename (agent_set_tab, the tab's Rename) | The Tower can't type `/rename` into opencode, so it sets the pane option `@opencode_title`; the plugin checks it every 2 s, titles the current session through opencode's API and clears it. Works mid-turn and idle. |
+
 ## Gaps (not done here)
 
-- **Reopen after a restart.** The Resume picker and Tower control's recent sessions list opencode's sessions (from its
-  own database, `opencode.db`) and resume them with `opencode -s <id>`, but the reopen snapshot skips `ses_…` ids on purpose, so an
-  opencode tab is not reopened after a container restart.
-- **Model and context badge** on the tab: needs opencode's token counts (in `message.updated`) and the model's
-  window.
 - **Subscription usage** in Tower control: Claude and Codex only.
-- **Renaming a running session from the tab.** Claude and Codex get `/rename` typed once idle; opencode's input box
-  has no prompt character to read, so only the launch name reaches it.
 - **Images pasted into the new-tab prompt** stay Claude/Codex only (opencode's handling of an image path in a
   `--prompt` is unchecked).
 - **Chrome guard.** The synchronous check that keeps agents off the user's Chrome tabs (`hook --chrome-guard`) is a
@@ -78,4 +81,5 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 - **Headless opencode.** `opencode run` from another agent's shell tool inherits that agent's `TMUX_PANE`. The hook
   records a pid and pane for opencode only when its process has a terminal, so such a run never claims the other
   agent's tab; it still appears as a session, without pane controls.
-- A TUI started without a prompt shows up in the Tower at its first prompt: opencode creates the session then.
+- A TUI started without a prompt, or resumed with `opencode -s`, shows up in the Tower at its first prompt: opencode
+  creates (or reports) the session only then, so the card has no model line until that first prompt.
