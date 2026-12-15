@@ -569,3 +569,70 @@ def test_peek_falls_back_to_the_transcript_once_the_tab_is_closed(cfg, tmp_path,
 
 def test_peek_of_an_unknown_job_fails(cfg, tmp_path):
     assert not cron.peek(cfg.home, "nope", FakeTmux(), path=tmp_path / "jobs.toml")["ok"]
+
+
+# ------------------------------------------------------------------ run reports ----
+
+def test_a_report_is_stored_and_listed(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    cron.add_job("quiet", "0 9 * * *", "x", folder=str(tmp_path))
+    now = ts(2026, 12, 14, 12, 0)
+    out = cron.report(cfg.home, "hi", "OK", "all\n  green " + "x" * 300, now=now)
+    assert out["ok"] and out["report"]["status"] == "ok"
+    listed = {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now + 60)["jobs"]}
+    rep = listed["hi"]["report"]
+    assert rep["at"] == now and rep["message"].startswith("all green x") and "\n" not in rep["message"]
+    assert len(rep["message"]) == cron.REPORT_MAX and rep["message"].endswith("…")
+    assert "report" not in listed["quiet"]          # a job without a report shows nothing new
+    assert cron.log_entries(cfg.home)[0]["kind"] == "reported"
+    # The latest report wins; a run's own state is untouched.
+    cron.update_state(cfg.home, "hi", last_run=now, result="started (scheduled)")
+    cron.report(cfg.home, "hi", "warn", "2 cards stale", now=now + 120)
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["report"]["message"] == "2 cards stale" and st["result"] == "started (scheduled)"
+
+
+@pytest.mark.parametrize("name,status", [("hi", "bad"), ("hi", ""), ("hi", None), ("nope", "ok")])
+def test_a_report_with_a_bad_status_or_unknown_job_is_refused(cfg, tmp_path, monkeypatch, name, status):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    out = cron.report(cfg.home, name, status, "msg")
+    assert not out["ok"] and ("status" in out["error"] if name == "hi" else "no job named" in out["error"])
+    assert "report" not in cron.read_state(cfg.home).get(name, {})
+
+
+def test_warn_and_fail_reports_raise_the_cron_alert_and_ok_clears_it(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    cron.add_job("other", "0 9 * * *", "x", folder=str(tmp_path))
+    now = ts(2026, 12, 14, 12, 0)
+
+    def failed(at):
+        return cron.listing(cfg.home, FakeTmux(), now=at)["failed"]
+
+    assert failed(now) == 0
+    cron.report(cfg.home, "hi", "warn", "slow", now=now)
+    assert failed(now) == 1
+    cron.report(cfg.home, "other", "fail", "broke", now=now)
+    assert failed(now) == 2
+    assert {name for _, name, _ in cron.summary(cfg.home, datetime.fromtimestamp(now))["failures"]} == {"hi", "other"}
+    assert failed(now + 3 * 24 * 3600) == 2         # stays until an ok report, however old
+    # A failed run and a fail report of the same job count once.
+    cron.update_state(cfg.home, "other", last_run=now, result="failed (scheduled): boom")
+    assert failed(now) == 2
+    cron.report(cfg.home, "hi", "ok", "fine again", now=now + 60)
+    assert failed(now + 60) == 1
+    cron.report(cfg.home, "other", "ok", "", now=now + 25 * 3600)
+    assert failed(now + 25 * 3600) == 0
+
+
+def test_the_mcp_tool_reports(cfg, tmp_path, monkeypatch):
+    from agent_tower import mcp_server
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    monkeypatch.setattr(mcp_server, "cfg", cfg)
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    out = mcp_server.cron_jobs(None, action="report", name="hi", status="fail", message="prod errors: 3")
+    assert out["ok"] and cron.read_state(cfg.home)["hi"]["report"]["status"] == "fail"
+    assert not mcp_server.cron_jobs(None, action="report", name="hi", status="maybe")["ok"]
+    assert not mcp_server.cron_jobs(None, action="report", status="ok")["ok"]

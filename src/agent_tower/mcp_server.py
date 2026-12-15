@@ -251,9 +251,13 @@ def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None 
 @mcp.tool()
 def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when: str | None = None,
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
-              session: str | None = None, agent_key: str | None = None) -> dict:
+              session: str | None = None, status: str | None = None, message: str | None = None,
+              agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
-    action: list | add | remove | pause | unpause.
+    action: list | add | remove | pause | unpause | report.
+    report: at the END of every scheduled run, post its outcome in one line: name (the job), status ok | warn | fail,
+    message (one line, cut at 200 characters), e.g. report(name="morning board", status="warn", message="2 cards
+    stale"). It shows under the job's "Last run" in Tower control; warn and fail flag the Cron tab until an ok report.
     add: name, when (cron in the tower's local time: "minute hour day-of-month month day-of-week", e.g.
     "0 8 * * 1-5"), prompt, and either mode="open" (a new tab in `folder`, default ~, runs `claude "<prompt>"`)
     or mode="resume" with session="this" (this session) or a session id (the prompt is typed into that session's
@@ -277,7 +281,9 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         return cron.remove_job(name)
     if action in ("pause", "unpause"):
         return cron.pause_job(name, action == "pause")
-    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause"}
+    if action == "report":
+        return cron.report(cfg.home, name, status or "", message or "")
+    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report"}
 
 
 def main(*, codex: bool = False) -> None:

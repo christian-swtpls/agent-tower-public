@@ -26,6 +26,10 @@ peek at a job's session (its tab's screen, or its transcript's last turns once t
 Rules: a run is skipped while the job's previous run still works; runs missed while the tower was down are not
 caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home.
 
+Reports: at the end of a run the agent posts one line with `cron_jobs(action="report", name=…, status=ok|warn|fail,
+message=…)` (`report()`). The latest report is kept in the job's state (`report`: status, message, at) and shows under
+"Last run" in Tower control. A warn or fail report raises the Cron alert like a failed run until an ok report clears it.
+
 Cron expressions are parsed here (no dependency): `*`, lists, ranges, steps, names (jan-dec, sun-sat), day of week
 0-7 with 7 = Sunday, and @hourly/@daily/@weekly/@monthly/@yearly. As in Vixie cron, a job whose day of month and
 day of week are both restricted runs when either matches.
@@ -67,6 +71,8 @@ STARTUP_GRACE_S = 45      # a tab just opened counts as working while the agent 
 TYPED_GRACE_S = 10        # a prompt just typed into a running agent: until its screen shows it working
 DELIVER_TIMEOUT_S = 3600  # a resume prompt waits at most this long for the session to become idle
 TICK_S = 15
+REPORT_STATUSES = ("ok", "warn", "fail")
+REPORT_MAX = 200          # characters of a report's message
 
 Tmux = Callable[..., str]
 
@@ -419,8 +425,14 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
     else:
         out["session"] = job.session
     if state:
-        out.update({k: state[k] for k in ("last_run", "result", "skipped_at", "skipped") if k in state})
+        out.update({k: state[k] for k in ("last_run", "result", "skipped_at", "skipped", "report") if k in state})
     return out
+
+
+def report_alert(state: dict) -> bool:
+    """The job's latest report is warn or fail (cleared by the next ok report)."""
+    rep = (state or {}).get("report")
+    return isinstance(rep, dict) and rep.get("status") in ("warn", "fail")
 
 
 # ------------------------------------------------------------------ state and log ----
@@ -852,6 +864,9 @@ def summary(home: Path, now: datetime | None = None, path: Path | None = None) -
     failures = [(st.get("last_run") or 0, name, st.get("result", "")) for name, st in state.items()
                 if str(st.get("result", "")).startswith("failed") and (st.get("last_run") or 0) >= cutoff
                 and any(j.name == name for j in jobs)]
+    # A warn or fail report stays until an ok report clears it, however old.
+    failures += [(st["report"].get("at") or 0, name, f"{st['report']['status']}: {st['report'].get('message', '')}")
+                 for name, st in state.items() if report_alert(st) and any(j.name == name for j in jobs)]
     return {"jobs": len(jobs), "paused": sum(j.paused for j in jobs), "upcoming": upcoming,
             "failures": sorted(failures, reverse=True), "problems": problems}
 
@@ -913,6 +928,25 @@ def request_run(home: Path, name: str, now: float | None = None) -> dict:
     return {"ok": True, "queued": name, **({} if alive else {"warning": "no scheduler runs: open the Tower home tab"})}
 
 
+def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
+           path: Path | None = None) -> dict:
+    """A run's one-line outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report").
+    Kept as the job's latest report; warn and fail raise the Cron alert until an ok report clears it."""
+    status = str(status or "").strip().lower()
+    if status not in REPORT_STATUSES:
+        return {"ok": False, "error": f"status must be one of {', '.join(REPORT_STATUSES)}, not {status!r}"}
+    names = [j.name for j in load_jobs(path)[0]]
+    if name not in names:
+        return {"ok": False, "error": f"no job named {name!r}; jobs: {', '.join(names) or 'none'}"}
+    text = " ".join(str(message or "").split())
+    if len(text) > REPORT_MAX:
+        text = text[:REPORT_MAX - 1] + "…"
+    entry = {"status": status, "message": text, "at": now or time.time()}
+    update_state(home, name, report=entry)
+    write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
+    return {"ok": True, "name": name, "report": entry}
+
+
 def scheduler_alive(home: Path, now: float | None = None) -> bool:
     beat = read_state(home).get(HEARTBEAT) or {}
     return _pid_alive(beat.get("pid")) and (now or time.time()) - float(beat.get("at") or 0) < 3 * TICK_S
@@ -955,8 +989,9 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             record = find_session(db_path, job.session) if db_path else None
             item["session_title"] = (record or {}).get("title")
         out.append(item)
-    failed = sum(1 for item in out if str(item.get("result", "")).startswith("failed")
-                 and now - float(item.get("last_run") or 0) < 24 * 3600)
+    # Jobs that need a look: a run failed in the last day, or the latest report is warn or fail (until an ok one).
+    failed = sum(1 for item in out if (str(item.get("result", "")).startswith("failed")
+                                       and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
             "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home)}
 
