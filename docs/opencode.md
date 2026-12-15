@@ -59,8 +59,8 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 
 ## Gaps (not done here)
 
-- **Session list and resume.** The Resume picker and the reopen-after-restart snapshot list Claude and Codex only.
-  opencode keeps sessions in its own database (`opencode session list`); reopen skips `ses_…` ids on purpose, so an
+- **Reopen after a restart.** The Resume picker and Tower control's recent sessions list opencode's sessions (from its
+  own database, `opencode.db`) and resume them with `opencode -s <id>`, but the reopen snapshot skips `ses_…` ids on purpose, so an
   opencode tab is not reopened after a container restart.
 - **Model and context badge** on the tab: needs opencode's token counts (in `message.updated`) and the model's
   window.

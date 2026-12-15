@@ -22,7 +22,9 @@ def claude_project_dirs():
     return [CLAUDE_PROJECTS, *sorted(CLAUDE_PROJECTS.parent.parent.glob(".claude-*/projects"))]
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
 TOWER_DB = Path(os.environ.get("AGENT_TOWER_DB", HOME / ".local/share/agent-tower/tower.db"))
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
+# Claude and Codex use UUIDs, opencode ses_<letters and digits>
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ses_[0-9A-Za-z]{1,64}")
 HEAD_BYTES = 256 * 1024
 TAIL_BYTES = 256 * 1024
 LIMIT = 400
@@ -128,6 +130,20 @@ def codex_sessions() -> list[dict]:
             for thread, cwd, title, thread_name, first_message, branch, updated in rows]
 
 
+def opencode_sessions() -> list[dict]:
+    """opencode's top-level sessions (child sessions are its subagents)."""
+    if not OPENCODE_DB.exists():
+        return []
+    try:
+        with closing(sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute("SELECT id, directory, title, time_updated FROM session WHERE parent_id IS NULL "
+                              f"AND time_archived IS NULL ORDER BY time_updated DESC LIMIT {LIMIT}").fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(tool="opencode", id=sid, cwd=cwd, branch=None, updated=updated / 1000, title=title or "",
+                 first_prompt="") for sid, cwd, title, updated in rows]
+
+
 def tower_notes() -> dict[str, dict]:
     """Session id -> objective and last task the Tower holds for it."""
     try:
@@ -143,13 +159,13 @@ def tower_notes() -> dict[str, dict]:
 def _own_title(item: dict) -> str:
     """The session's title, unless it is only the tool's name (the default tab name)."""
     title = (item.get("title") or "").strip()
-    return "" if title.lower() in ("claude", "codex") else title
+    return "" if title.lower() in ("claude", "codex", "opencode") else title
 
 
 def all_sessions(open_ids=frozenset()) -> list[dict]:
-    """Both tools' sessions, newest first, each with a display label and a lower-case search text."""
+    """All tools' sessions, newest first, each with a display label and a lower-case search text."""
     notes = tower_notes()
-    items = claude_sessions() + codex_sessions()
+    items = claude_sessions() + codex_sessions() + opencode_sessions()
     for item in items:
         note = notes.get(item["id"], {})
         item["objective"] = note.get("objective", "")
@@ -168,7 +184,8 @@ def all_sessions(open_ids=frozenset()) -> list[dict]:
 
 
 def find(tool: str, session_id: str) -> dict | None:
-    sessions = claude_sessions() if tool == "claude" else codex_sessions() if tool == "codex" else []
+    sessions = claude_sessions() if tool == "claude" else codex_sessions() if tool == "codex" else \
+        opencode_sessions() if tool == "opencode" else []
     return next((item for item in sessions if item["id"] == session_id), None)
 
 
@@ -180,7 +197,7 @@ def tab_name(item: dict) -> str:
 
 
 def resume_command(item: dict) -> str:
-    return f"claude --resume {item['id']}" if item["tool"] == "claude" else f"codex resume {item['id']}"
+    return {"claude": "claude --resume", "codex": "codex resume", "opencode": "opencode -s"}[item["tool"]] + f" {item['id']}"
 
 
 MODEL = re.compile(r'"model"\s*:\s*"([^"<]+)"')   # skips Claude's "<synthetic>"

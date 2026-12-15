@@ -389,6 +389,7 @@ CODEX_ID = "01a22db8-e7e2-7510-a8ac-456030af6451"
 @pytest.fixture
 def history(tmp_path, monkeypatch):
     """A fake ~/.claude/projects, Codex state DB and Tower DB."""
+    monkeypatch.setattr(resume, "OPENCODE_DB", tmp_path / "no-opencode.db")
     project = tmp_path / "claude/-home-me-repo"
     project.mkdir(parents=True)
     lines = [
@@ -1132,3 +1133,17 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
     tabs = {tab["id"]: tab for tab in window_bar.windows("s")}
     assert [tabs[i]["web"] for i in ("@1", "@2", "@3", "@4")] == ["/apps/8899/lab?token=ab", None, None, None]
     assert tabs["@1"]["name"] == "nb"
+
+
+def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):
+    path = tmp_path / "opencode.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE session (id, parent_id, directory, title, time_updated, time_archived)")
+        db.executemany("INSERT INTO session VALUES (?,?,'/work',?,?,?)", [
+            ("ses_a1", None, "Fix it", 5000, None), ("ses_b2", "ses_a1", "child", 6000, None),
+            ("ses_c3", None, "archived", 7000, 1)])
+    monkeypatch.setattr(resume, "OPENCODE_DB", path)
+    assert [item["id"] for item in resume.opencode_sessions()] == ["ses_a1"]
+    item = resume.find("opencode", "ses_a1")
+    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "opencode -s ses_a1")
+    assert resume.SESSION_ID.fullmatch("ses_a1") and not resume.SESSION_ID.fullmatch("ses_a1; rm")

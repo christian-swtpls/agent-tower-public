@@ -117,6 +117,11 @@ memory edits, the workspace's repos (branch, uncommitted files, ahead/behind) an
 that arrived since you last had the tab open are marked ●. It refreshes every 30 s; `d` opens the dashboard and
 `agent-tower system` shows the full System view.
 
+**Token use** of every Claude, Codex and opencode session is kept in the Tower's database (`token_usage`: one row per
+session or subagent, hour and model), because Claude Code deletes its transcripts after 30 days. The home pane counts
+every 5 minutes. `agent-tower tokens` prints it by session, `--by day` or `--by model` (`--days 0` = everything), and
+`--csv` writes every row for analysis. "New input" is uncached input plus cache writes; cache reads are listed apart.
+
 The dashboard below reads what agents report. Reporting is off unless `reporting = true` in
 `~/.config/agent-tower/config.toml`; with it off, agents get only a short rules block (name your tab with
 `agent_set_tab`), no reminders and no forced reports.
@@ -451,7 +456,7 @@ short and specific.
   home decides which, and another home pane takes over if that one stops. On a tower without a home pane,
   `agent-tower cron` runs the scheduler on its own, with a status view.
 - **Tower control:** in the browser terminal, the logo tab opens **Tower control**, a page (not a terminal) in
-  sub-tabs: **Overview** (what needs you, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
+  sub-tabs: **Overview** (what needs you, filled up to ten rows with recent sessions and their token use, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
   runs, sessions without a tab), **Cron**, **Changes** (skills and other changes of the last 14 days, by source), **Repos** (the workspace
   checkouts) and **System** (`agent-tower system`). It reads `agent-tower home --json` and `system --json --offline`;
   the release and sign-in checks themselves stay with the terminal home pane, which refreshes them. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the

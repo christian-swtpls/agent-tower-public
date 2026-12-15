@@ -1,0 +1,299 @@
+"""Token use per session, kept for good: Claude Code deletes its transcripts after 30 days by default.
+
+Read-only on the agents' own files, and no hook does this work: the home pane's background thread scans every
+SCAN_EVERY_S (`agent-tower tokens` scans first too). One `token_usage` row per session or subagent, hour and model:
+
+  input            new input the model read without a cache
+  cache_write      new input written to the cache (cache_write_1h: the part kept for an hour, which costs more)
+  cache_read       input served from the cache (usually by far the biggest number, at a fraction of the price)
+  output           everything the model wrote, its thinking included; `thinking` is that part where the tool says so
+
+- Claude: ~/.claude*/projects/**/*.jsonl, read on from the last offset. A reply is written as several consecutive lines
+  with one message id and the same usage, so it counts once. Subagents have their own files under <session>/subagents/.
+- Codex: ~/.codex/sessions/**/rollout-*.jsonl; token_count events carry running totals, so the growth counts.
+- opencode: opencode.db; a session that changed is summed up again from its messages. Child sessions are subagents.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import sqlite3
+import sys
+import threading
+import time
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+SCAN_EVERY_S = 300
+COUNTS = ("replies", "input", "cache_write", "cache_write_1h", "cache_read", "output", "thinking")
+log = logging.getLogger("agent_tower.tokens")
+
+
+def _hour(ts: float) -> int:
+    return int(ts // 3600 * 3600)
+
+
+def _ts(iso) -> float | None:
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _add(conn, tool: str, session: str, agent: str, rows: dict[tuple[int, str], dict]) -> None:
+    for (hour, model), counts in rows.items():
+        conn.execute(
+            f"INSERT INTO token_usage(tool, session_id, agent_id, hour, model, {', '.join(COUNTS)}) "
+            f"VALUES (?,?,?,?,?{',?' * len(COUNTS)}) ON CONFLICT(session_id, agent_id, hour, model) DO UPDATE SET "
+            + ", ".join(f"{c}={c}+excluded.{c}" for c in COUNTS),
+            (tool, session, agent, hour, model, *(counts.get(c, 0) for c in COUNTS)))
+
+
+# ------------------------------------------------------------------ transcripts ----
+
+def _claude_lines(lines, state: dict) -> dict:
+    rows: dict = defaultdict(lambda: dict.fromkeys(COUNTS, 0))
+    for line in lines:
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+            message = entry["message"]
+            usage, model, mid = message["usage"], message["model"], message["id"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        ts = _ts(entry.get("timestamp"))
+        if entry.get("type") != "assistant" or not usage or model == "<synthetic>" or mid == state.get("last") or not ts:
+            continue
+        state["last"] = mid
+        row = rows[_hour(ts), model]
+        row["replies"] += 1
+        row["input"] += usage.get("input_tokens") or 0
+        row["cache_write"] += usage.get("cache_creation_input_tokens") or 0
+        row["cache_write_1h"] += (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+        row["cache_read"] += usage.get("cache_read_input_tokens") or 0
+        row["output"] += usage.get("output_tokens") or 0
+        row["thinking"] += (usage.get("output_tokens_details") or {}).get("thinking_tokens") or 0
+    return rows
+
+
+def _codex_lines(lines, state: dict) -> dict:
+    rows: dict = defaultdict(lambda: dict.fromkeys(COUNTS, 0))
+    for line in lines:
+        if b'"token_count"' not in line and b'"turn_context"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+            payload = entry["payload"]
+            if entry.get("type") == "turn_context":
+                state["model"] = payload.get("model") or state.get("model")
+                continue
+            total = payload["info"]["total_token_usage"] if payload.get("type") == "token_count" else None
+        except (ValueError, KeyError, TypeError):
+            continue   # token_count events without info carry only rate limits
+        ts = _ts(entry.get("timestamp"))
+        if not total or not ts:
+            continue
+        before = state.get("total") or {}
+        if (total.get("total_tokens") or 0) < (before.get("total_tokens") or 0):
+            before = {}   # the running total started over
+        grew = {k: max(0, v - (before.get(k) or 0)) for k, v in total.items() if isinstance(v, int)}
+        state["total"] = total
+        if not any(grew.values()):
+            continue      # the same total again
+        row = rows[_hour(ts), state.get("model") or "unknown"]
+        cached = grew.get("cached_input_tokens", 0)
+        row["replies"] += 1
+        row["input"] += max(0, grew.get("input_tokens", 0) - cached)   # Codex counts cached input in its input
+        row["cache_read"] += cached
+        row["output"] += grew.get("output_tokens", 0)
+        row["thinking"] += grew.get("reasoning_output_tokens", 0)
+    return rows
+
+
+def _transcripts(home: Path):
+    """(tool, file, session id, subagent id or '')."""
+    for projects in (home / ".claude/projects", *sorted(home.glob(".claude-*/projects"))):
+        for path in projects.glob("*/**/*.jsonl"):
+            parts = path.relative_to(projects).parts
+            if "subagents" in parts[2:]:
+                yield "claude", path, parts[1], path.stem.removeprefix("agent-")
+            elif len(parts) == 2:
+                yield "claude", path, path.stem, ""
+    for path in (home / ".codex/sessions").glob("**/rollout-*.jsonl"):
+        yield "codex", path, path.stem[-36:], ""
+
+
+def _scan_file(conn, tool: str, path: Path, session: str, agent: str, known: dict[str, int]) -> bool:
+    if path.stat().st_size <= known.get(str(path), 0):
+        return False
+    conn.execute("BEGIN IMMEDIATE")   # the offset is read under the lock: two scans never count the same lines
+    try:
+        found = conn.execute("SELECT offset, state FROM token_scans WHERE source=?", (str(path),)).fetchone()
+        offset, state = (found[0], json.loads(found[1])) if found else (0, {})
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            lines = handle.readlines()
+        if lines and not lines[-1].endswith(b"\n"):
+            lines.pop()   # still being written: next time
+        _add(conn, tool, session, agent, (_claude_lines if tool == "claude" else _codex_lines)(lines, state))
+        conn.execute("INSERT OR REPLACE INTO token_scans(source, offset, state) VALUES (?,?,?)",
+                     (str(path), offset + sum(map(len, lines)), json.dumps(state)))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return bool(lines)
+
+
+# ------------------------------------------------------------------ opencode ----
+
+def opencode_db(home: Path) -> Path:
+    return home / ".local/share/opencode/opencode.db"
+
+
+def opencode_sessions(home: Path) -> list[dict]:
+    """Its sessions, newest first: id, parent_id, directory, title, updated (seconds)."""
+    path = opencode_db(home)
+    if not path.exists():
+        return []
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+            return [dict(id=i, parent_id=parent, directory=folder, title=title, updated=updated / 1000)
+                    for i, parent, folder, title, updated in db.execute(
+                        "SELECT id, parent_id, directory, title, time_updated FROM session ORDER BY time_updated DESC")]
+    except sqlite3.Error:
+        return []
+
+
+def _scan_opencode(conn, home: Path) -> int:
+    sessions = opencode_sessions(home)
+    parents = {s["id"]: s["parent_id"] for s in sessions}
+    seen = dict(conn.execute("SELECT source, offset FROM token_scans WHERE source LIKE 'opencode:%'").fetchall())
+    changed = [s for s in sessions if int(s["updated"] * 1000) > seen.get("opencode:" + s["id"], 0)]
+    if not changed:
+        return 0
+    with closing(sqlite3.connect(f"file:{opencode_db(home)}?mode=ro", uri=True, timeout=1)) as db:
+        for s in changed:
+            rows: dict = defaultdict(lambda: dict.fromkeys(COUNTS, 0))
+            for created, data in db.execute("SELECT time_created, data FROM message WHERE session_id=?", (s["id"],)):
+                message = json.loads(data)
+                used = message.get("tokens") or {}
+                cache = used.get("cache") or {}
+                counts = {"input": used.get("input") or 0, "cache_write": cache.get("write") or 0,
+                          "cache_read": cache.get("read") or 0, "thinking": used.get("reasoning") or 0,
+                          # opencode keeps thinking apart from its output; Claude and Codex count it in
+                          "output": (used.get("output") or 0) + (used.get("reasoning") or 0)}
+                if message.get("role") != "assistant" or not any(counts.values()):
+                    continue
+                row = rows[_hour(created / 1000), message.get("modelID") or "unknown"]
+                row["replies"] += 1
+                for name, n in counts.items():
+                    row[name] += n
+            root = s["id"]
+            for _ in range(20):
+                if not parents.get(root):
+                    break
+                root = parents[root]
+            agent = "" if root == s["id"] else s["id"]
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("DELETE FROM token_usage WHERE tool='opencode' AND session_id=? AND agent_id=?", (root, agent))
+                _add(conn, "opencode", root, agent, rows)
+                conn.execute("INSERT OR REPLACE INTO token_scans(source, offset, state) VALUES (?,?,'{}')",
+                             ("opencode:" + s["id"], int(s["updated"] * 1000)))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+    return len(changed)
+
+
+# ------------------------------------------------------------------ scan and read ----
+
+def scan(conn, home: Path) -> int:
+    """Count what is new in every agent's files; how many files or sessions had something new."""
+    known = dict(conn.execute("SELECT source, offset FROM token_scans").fetchall())
+    n = 0
+    for tool, path, session, agent in _transcripts(home):
+        try:
+            n += _scan_file(conn, tool, path, session, agent, known)
+        except (OSError, sqlite3.Error):
+            log.exception("token scan of %s failed", path)
+    try:
+        n += _scan_opencode(conn, home)
+    except (OSError, ValueError, sqlite3.Error):
+        log.exception("token scan of opencode failed")
+    return n
+
+
+def start_background(cfg, home: Path) -> threading.Thread:
+    def loop():
+        from . import db
+        while True:
+            try:
+                with closing(db.connect(cfg.db)) as conn:
+                    scan(conn, home)
+            except Exception:   # noqa: BLE001  the next round tries again
+                log.exception("token scan failed")
+            time.sleep(SCAN_EVERY_S)
+    thread = threading.Thread(target=loop, name="tokens", daemon=True)
+    thread.start()
+    return thread
+
+
+def by_session(conn, ids) -> dict[str, dict]:
+    """Session id -> its totals, subagents included."""
+    ids = list(ids)
+    if not ids:
+        return {}
+    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
+    return {row["session_id"]: {c: row[c] for c in COUNTS} for row in conn.execute(
+        f"SELECT session_id, {sums} FROM token_usage WHERE session_id IN ({','.join('?' * len(ids))}) "
+        "GROUP BY session_id", ids)}
+
+
+def _names(conn, home: Path) -> dict[str, tuple[str, str]]:
+    """Session id -> (name, folder)."""
+    names = {s["id"]: (s["title"], s["directory"]) for s in opencode_sessions(home)}
+    for r in conn.execute("SELECT session_id, title, first_prompt, project_path FROM agents WHERE kind='session'"):
+        old = names.get(r["session_id"], ("", ""))
+        names[r["session_id"]] = (r["title"] or old[0] or " ".join((r["first_prompt"] or "").split())[:80],
+                                  r["project_path"] or old[1])
+    return names
+
+
+def short(n: int) -> str:
+    return f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1000 else str(n)
+
+
+def report(conn, home: Path, by: str = "session", days: float = 7, as_csv: bool = False, limit: int = 30,
+           out=None) -> None:
+    """A table by session, day or model; or every stored row as CSV."""
+    out = out or sys.stdout
+    since = time.time() - days * 86400 if days else 0
+    names = _names(conn, home)
+    if as_csv:
+        writer = csv.writer(out)
+        writer.writerow(["hour", "tool", "session_id", "subagent_id", "session", "folder", "model", *COUNTS])
+        for r in conn.execute("SELECT * FROM token_usage WHERE hour>=? ORDER BY hour, session_id, agent_id", (since,)):
+            writer.writerow([datetime.fromtimestamp(r["hour"]).astimezone().isoformat(), r["tool"], r["session_id"],
+                             r["agent_id"], *names.get(r["session_id"], ("", "")), r["model"], *(r[c] for c in COUNTS)])
+        return
+    key = {"session": "session_id", "model": "model", "day": "date(hour, 'unixepoch', 'localtime')"}[by]
+    sums = ", ".join(f"SUM({c}) AS {c}" for c in COUNTS)
+    order = "k DESC" if by == "day" else "SUM(output) DESC"
+    rows = conn.execute(f"SELECT {key} AS k, tool, {sums} FROM token_usage WHERE hour>=? GROUP BY k ORDER BY {order}",
+                        (since,)).fetchall()
+    print(f"{'new input':>10} {'cache read':>10} {'output':>8} {'replies':>8}  {by}", file=out)
+    for r in rows[:limit]:
+        label = r["k"]
+        if by == "session":
+            label = f"{r['tool']:8} {names.get(r['k'], ('', ''))[0] or r['k'][:12]}"[:80]
+        print(f"{short(r['input'] + r['cache_write']):>10} {short(r['cache_read']):>10} {short(r['output']):>8} "
+              f"{r['replies']:>8}  {label}", file=out)
+    if len(rows) > limit:
+        print(f"+ {len(rows) - limit} more (-n {len(rows)})", file=out)

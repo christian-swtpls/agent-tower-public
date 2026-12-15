@@ -268,6 +268,30 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE push_buttons ADD COLUMN asked TEXT;
     """,
+    # 17: token use per session or subagent, hour and model (tokens.py), and how far each source has been counted
+    """
+    CREATE TABLE IF NOT EXISTS token_usage (
+        tool TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL DEFAULT '',
+        hour INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        replies INTEGER NOT NULL DEFAULT 0,
+        input INTEGER NOT NULL DEFAULT 0,
+        cache_write INTEGER NOT NULL DEFAULT 0,
+        cache_write_1h INTEGER NOT NULL DEFAULT 0,
+        cache_read INTEGER NOT NULL DEFAULT 0,
+        output INTEGER NOT NULL DEFAULT 0,
+        thinking INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, agent_id, hour, model)
+    );
+    CREATE INDEX IF NOT EXISTS token_usage_hour ON token_usage(hour);
+    CREATE TABLE IF NOT EXISTS token_scans (
+        source TEXT PRIMARY KEY,
+        offset INTEGER NOT NULL,
+        state TEXT NOT NULL
+    );
+    """,
 ]
 
 

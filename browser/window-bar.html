@@ -657,7 +657,7 @@
       row.title = item.first_prompt || item.label
       const badge = document.createElement('span')
       badge.className = `phone-tab-resume-tool is-${item.tool}`
-      badge.textContent = item.tool === 'claude' ? 'Claude' : 'Codex'
+      badge.textContent = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' }[item.tool] ?? item.tool
       const label = document.createElement('span')
       label.className = 'phone-tab-resume-label'
       label.textContent = item.label

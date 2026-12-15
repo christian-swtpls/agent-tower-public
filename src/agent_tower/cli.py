@@ -143,6 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pane", help="tmux pane of the agent (default: $TMUX_PANE)")
     p.add_argument("--toggle", action="store_true", help="open the pane beside the agent, or close it if open")
     p.add_argument("--width", type=int, default=46, help="pane width in columns (default 46)")
+    p = sub.add_parser("tokens", help="token use of Claude, Codex and opencode sessions (tokens.py)")
+    p.add_argument("--by", choices=("session", "day", "model"), default="session")
+    p.add_argument("--days", type=float, default=7, help="how far back (default 7; 0 = everything)")
+    p.add_argument("--csv", action="store_true", help="every stored row (session or subagent, hour, model) as CSV")
+    p.add_argument("-n", type=int, default=30, help="rows of the table (default 30)")
     sub.add_parser("statusline", help="Claude Code's status line: saves the subscription rate limits for Tower "
                                       "control and prints model, context and 5h/weekly use")
     p = sub.add_parser("bird", help="the drinking bird's frames as JSON (Tower control draws it in the browser)")
@@ -213,6 +218,11 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass   # a status line must always print
         print(subscriptions.statusline_text(payload))
+    elif args.cmd == "tokens":
+        from . import db, tokens
+        conn = db.connect(cfg.db)
+        tokens.scan(conn, Path.home())
+        tokens.report(conn, Path.home(), by=args.by, days=args.days, as_csv=args.csv, limit=args.n)
     elif args.cmd == "bird":
         from .bird import frames_json
         print(json.dumps(frames_json(), separators=(",", ":")))

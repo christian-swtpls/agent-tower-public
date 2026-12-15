@@ -175,3 +175,15 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-bird { width: 60px; height: 48px; image-rendering: pixelated; border-radius: 8px; background: #1b1e24; flex: none; }
 .tc-top h1 { flex: 1; }
 .tc-update-log { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+/* Overview: recent sessions under what needs you */
+.tc-subhead { margin: 14px 0 2px; font-size: 13px; font-weight: 600; color: #9aa3b0; }
+.tc-age .tc-tokens { display: block; margin-top: 2px; }
+.tc-list li .tc-age { text-align: right; }
+.tc-recent .tc-link { text-align: left; }
+@media (max-width: 760px) {   /* name and prompt first, then one line with age, tokens and Resume */
+  .tc-recent li { flex-wrap: wrap; gap: 4px 10px; }
+  .tc-recent .tc-li-main { flex: 1 1 calc(100% - 90px); }
+  .tc-recent li .tc-age { flex: 1; margin-left: 74px; text-align: left; }
+  .tc-recent .tc-age .tc-tokens { display: inline; }
+  .tc-recent .tc-age .tc-tokens::before { content: " · "; }
+}
