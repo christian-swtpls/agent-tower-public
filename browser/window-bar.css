@@ -135,7 +135,11 @@ body.phone-terminal {
 }
 @media (hover: none) { .phone-tab-menu kbd { display: none; } }
 .phone-tab-menu .phone-tab-agents { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
-.phone-tab-menu .phone-tab-agents button { text-align: center; }
+.phone-tab-menu .phone-tab-agents button { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.phone-tab-menu .phone-tab-agents button[hidden] { display: none; }
+.phone-tab-menu .phone-tab-agents kbd { min-width: 1.4em; padding: 0 4px; font-size: 11px; }
+.phone-tab-menu .phone-tab-agent-keys { margin: 0 0 8px; font-size: 12px; opacity: .65; }
+@media (hover: none) { .phone-tab-menu .phone-tab-agent-keys { display: none; } }
 .phone-tab-menu .phone-tab-agents [aria-pressed="true"] { border-color: #cfed94; background: #343d2b; }
 .phone-tab-menu button:disabled { opacity: .38; cursor: default; }
 .phone-tab-menu :is(button,input,textarea):focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
