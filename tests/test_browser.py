@@ -89,6 +89,62 @@ def test_command_builder_for_opencode():
     assert window_bar.opencode_command("a b", '"$(cat f)"') == "AGENT_TOWER_TITLE='a b' opencode --prompt=\"$(cat f)\""
 
 
+@pytest.fixture
+def model_files(monkeypatch, tmp_path):
+    for name, file in (("TOWER_CONFIG", "config.toml"), ("CLAUDE_SETTINGS", "settings.json"),
+                       ("OPENCODE_CONFIG", "opencode.json"), ("OPENCODE_STATE", "model.json")):
+        monkeypatch.setattr(window_bar, name, tmp_path / file)
+    monkeypatch.setattr(window_bar, "CODEX_DIR", tmp_path / "codex")
+    (tmp_path / "codex").mkdir()
+    return tmp_path
+
+
+def ids(agent):
+    return [(m["id"], m["label"]) for m in window_bar.agent_models()[agent]]
+
+
+def test_models_start_with_the_agents_own_default(model_files):
+    assert ids("codex") == ids("opencode") == [("", "Default")]
+    assert ids("claude")[:2] == [("", "Default"), ("opus", "Opus")]
+    (model_files / "settings.json").write_text('{"model": "opus"}')
+    assert ids("claude") == [("", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")]
+    (model_files / "model.json").write_text('{"favorite": [{"providerID": "p", "modelID": "fav"}], '
+                                            '"recent": [{"providerID": "a/b", "modelID": "last"}]}')
+    assert ids("opencode") == [("", "last"), ("p/fav", "fav")]
+    (model_files / "codex/config.toml").write_text('model = "x-1"')
+    (model_files / "codex/models_cache.json").write_text('{"models": [{"slug": "x-1", "visibility": "list"}, '
+                                                         '{"slug": "x-2", "visibility": "list"}, {"slug": "old"}]}')
+    assert ids("codex") == [("", "x-1"), ("x-2", "x-2")]
+
+
+def test_models_from_the_config_replace_the_list_and_broken_files_are_ignored(model_files):
+    (model_files / "config.toml").write_text('[models]\nclaude = ["sonnet", "--bad", "a;b", 3]\ncodex = "x"\n')
+    (model_files / "settings.json").write_text("[1")
+    (model_files / "model.json").write_text('{"recent": null}')
+    assert ids("claude") == [("", "Default"), ("sonnet", "Sonnet")]
+    assert ids("codex") == ids("opencode") == [("", "Default")]
+
+
+@pytest.mark.parametrize("agent,typed", [("claude", "claude --model sonnet -n x"), ("codex", "codex --model sonnet"),
+                                         ("opencode", "AGENT_TOWER_TITLE=x opencode --model sonnet")])
+def test_a_new_tab_starts_on_the_picked_model(tmux, monkeypatch, tmp_path, agent, typed):
+    monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type(
+        "T", (), {"start": lambda self: target(*args)})())
+    monkeypatch.setattr(window_bar, "rename_session_when_idle", lambda *a, **kw: None)
+    monkeypatch.setattr(window_bar, "PROMPTS_DIR", tmp_path)
+    monkeypatch.setattr(window_bar, "suggest_name", lambda prompt: "x")
+    for extra in ({"name": "x"}, {"prompt": "do the thing"}):
+        tmux.clear()
+        assert act({"action": "new", "window": "@1", "agent": agent, "model": "sonnet", **extra})[0] == HTTPStatus.OK
+        assert [call for call in tmux if "-l" in call][0][-1].startswith(typed)
+
+
+def test_a_model_must_look_like_one_and_needs_an_agent(tmux):
+    for agent, model in (("claude", "--resume"), ("claude", "a b"), ("claude", "x;y"), ("claude", 3), ("shell", "opus")):
+        assert act({"action": "new", "window": "@1", "agent": agent, "model": model})[0] == HTTPStatus.BAD_REQUEST
+    assert not tmux
+
+
 def test_an_opencode_prompt_starting_with_a_dash_stays_one_attached_value(tmux, monkeypatch, tmp_path):
     # yargs reads a separate value starting with "-" as flags: "- continue the work" would become an empty prompt
     # plus --continue. Attached (--prompt=...), the whole Markdown bullet list is the prompt.
@@ -620,7 +676,7 @@ def test_prompt_tab_opens_with_a_provisional_name_and_names_it_in_the_background
     new_window = next(call for call in tmux if call[0] == "new-window")
     assert new_window[new_window.index("-n") + 1] == "fix-the-flaky-resume"
     assert started == [(window_bar.start_with_prompt,
-                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume"))]
+                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume", None))]
 
 
 @pytest.fixture

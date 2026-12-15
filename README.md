@@ -512,6 +512,10 @@ in_tool_max_s = 3600
 # reopen lost tabs when the dashboard starts after a tmux restart (default: Docker image only; host installs use restore/)
 reopen_after_restart = true
 reopen_max_age_s = 259200   # skip the reopen if the last list of open tabs is older than this
+
+[models]   # models the browser terminal's new-tab form offers, instead of each agent's built-in list
+claude = ["opus", "sonnet"]
+opencode = ["anthropic/claude-opus-5-5"]
 ```
 
 Env overrides: `AGENT_TOWER_HOME` (data dir, default `~/.local/share/agent-tower`) and `AGENT_TOWER_DB`.
