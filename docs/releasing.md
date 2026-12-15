@@ -44,7 +44,8 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 - **`provenance: false`** keeps a release to the index and its platform manifests (no attestation manifests).
 - **Pulling a private package needs `read:packages`**: `gh auth refresh -h github.com -s read:packages`, then
   `gh auth token | docker login ghcr.io -u <user> --password-stdin`.
-- **The browser is Google Chrome on amd64, Chromium on arm64** (`tower-browser` points at whichever is installed).
+- **The browser is Google Chrome on amd64 and arm64** (`tower-browser`; arm64 had Chromium before Google shipped Chrome
+  for Linux arm64). `smoke` runs on both architectures and fails if it is anything else.
   Debian's Chromium cannot sign in to a Google account (no API keys); while its browser sign-in is on, it signs Google
   websites out at every start, so the image sets the `BrowserSignin: 0` policy for Chromium. Google Chrome signs in and
   syncs passwords and bookmarks normally. A profile carried over from Chromium keeps the name "Your Chromium" until
@@ -57,5 +58,5 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 - **Publish amd64 first** (a separate job or a second `build-push-action` step), arm64 afterwards: amd64 machines get
   the image in ~5 min instead of 20–40.
 - **Native arm64 runners** instead of emulation (fast; may cost money for private repos).
-- **Trim the image** (~5.4 GB unpacked): drop Chromium on amd64 (Chrome replaces it, ~0.3 GB); a slimmer Google Cloud
+- **Trim the image** (~5.4 GB unpacked): drop Chromium (Chrome replaces it, ~0.3 GB); a slimmer Google Cloud
   CLI (0.9 GB); the npm layer with Claude Code, Codex and chrome-devtools-mcp is 1.3 GB.

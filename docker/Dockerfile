@@ -10,7 +10,7 @@ ARG TTYD_VERSION=1.7.7
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 TERM=xterm-256color
 
-# Chromium as the fallback browser (arm64 has no Google Chrome for Linux); amd64 gets Google Chrome below.
+# Chromium is only a spare here; the tower's browser is Google Chrome, installed below.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git less nano openssh-client procps tini tmux jq ripgrep \
       python3 python3-venv nodejs npm \
@@ -26,17 +26,15 @@ RUN curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
     && apt-get update && apt-get install -y --no-install-recommends google-cloud-cli \
     && rm -rf /var/lib/apt/lists/*
 
-# Google Chrome on amd64: unlike Debian's Chromium it can sign in to a Google account (profile + sync, so saved
-# passwords and logins follow the user). arm64 keeps Chromium. tower-browser is whichever is installed.
+# Google Chrome on amd64 and arm64 (Macs with Apple silicon): unlike Debian's Chromium it can sign in to a Google
+# account (profile + sync, so saved passwords and logins follow the user). tower-browser is what the tower starts.
 ARG TARGETARCH
-RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
-      curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
-      && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
-        > /etc/apt/sources.list.d/google-chrome.list \
-      && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable \
-      && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/google-chrome.list \
-      && ln -s /usr/bin/google-chrome-stable /usr/local/bin/tower-browser; \
-    else ln -s /usr/bin/chromium /usr/local/bin/tower-browser; fi \
+RUN curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
+      > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/google-chrome.list \
+    && ln -s /usr/bin/google-chrome-stable /usr/local/bin/tower-browser \
     && mkdir -p /etc/chromium/policies/managed \
     && echo '{"BrowserSignin": 0}' > /etc/chromium/policies/managed/tower.json
 # ^ Chromium only: its browser sign-in can't work (no Google API keys), and while it is on, the account reconcilor

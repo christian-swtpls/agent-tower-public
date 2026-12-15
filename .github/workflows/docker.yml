@@ -16,8 +16,15 @@ permissions:
   packages: write
 
 jobs:
+  # Both architectures on native runners: amd64, and arm64 (what Macs with Apple silicon run).
   smoke:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +36,8 @@ jobs:
           file: docker/Dockerfile
           load: true
           tags: agent-tower:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=smoke-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=smoke-${{ matrix.arch }}
           # One index + one manifest per platform per release; no attestation manifests cluttering the package.
           provenance: false
       - name: Start
@@ -73,7 +80,7 @@ jobs:
           docker exec tower agent-tower doctor
           # Hot rollout plumbing: services run through svc.sh with pid files; claude/codex go through the wrapper.
           docker exec tower tower-update --status
-          # amd64 runs Google Chrome (account sign-in and sync work), not Debian's Chromium.
+          # The browser is Google Chrome (account sign-in and sync work), not Debian's Chromium.
           docker exec tower tower-browser --version | grep -q "Google Chrome"
           test "$(docker exec tower sh -c 'command -v claude')" = /opt/agent-tower/bin/claude
           docker exec tower claude --version
@@ -91,7 +98,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: chrome-frame
+          name: chrome-frame-${{ matrix.arch }}
           path: frame.jpg
           if-no-files-found: ignore
       - name: Logs
@@ -160,7 +167,11 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ env.TAG }}
-          cache-from: type=gha
+          # The smoke jobs just built both platforms natively; reuse their layers instead of emulating arm64.
+          cache-from: |
+            type=gha
+            type=gha,scope=smoke-amd64
+            type=gha,scope=smoke-arm64
           cache-to: type=gha,mode=max
           # One index + one manifest per platform per release; no attestation manifests cluttering the package.
           provenance: false
