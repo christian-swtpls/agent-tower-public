@@ -25,7 +25,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   ```
 
   The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
-- On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab, `R` rename, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `B` Browser, `J` Jupyter, `R` Resume, `T` Tower), `R` rename, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state, one
   of five:

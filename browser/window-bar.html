@@ -22,16 +22,17 @@
   </form>
   <form class="phone-tab-new" hidden>
     <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
-      <button type="button" data-agent="claude" aria-pressed="true">Claude</button>
-      <button type="button" data-agent="codex" aria-pressed="false">Codex</button>
-      <button type="button" data-agent="opencode" aria-pressed="false">OpenCode</button>
-      <button type="button" data-agent="shell" aria-pressed="false">Shell</button>
-      <button type="button" data-agent="sandboxes" aria-pressed="false" aria-expanded="false" hidden>📦 Sandboxes</button>
-      <button type="button" data-agent="browser" aria-pressed="false">Browser</button>
-      <button type="button" data-agent="jupyter" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page">Jupyter</button>
-      <button type="button" data-agent="resume" aria-pressed="false">Resume</button>
-      <button type="button" data-agent="tower" aria-pressed="false" hidden>Tower</button>
+      <button type="button" data-agent="claude" data-key="c" aria-keyshortcuts="Control+Alt+C" aria-pressed="true"><span>Claude</span><kbd>C</kbd></button>
+      <button type="button" data-agent="codex" data-key="x" aria-keyshortcuts="Control+Alt+X" aria-pressed="false"><span>Codex</span><kbd>X</kbd></button>
+      <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="false"><span>OpenCode</span><kbd>O</kbd></button>
+      <button type="button" data-agent="shell" data-key="s" aria-keyshortcuts="Control+Alt+S" aria-pressed="false"><span>Shell</span><kbd>S</kbd></button>
+      <button type="button" data-agent="sandboxes" data-key="k" aria-keyshortcuts="Control+Alt+K" aria-pressed="false" aria-expanded="false" hidden><span>📦 Sandboxes</span><kbd>K</kbd></button>
+      <button type="button" data-agent="browser" data-key="b" aria-keyshortcuts="Control+Alt+B" aria-pressed="false"><span>Browser</span><kbd>B</kbd></button>
+      <button type="button" data-agent="jupyter" data-key="j" aria-keyshortcuts="Control+Alt+J" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page"><span>Jupyter</span><kbd>J</kbd></button>
+      <button type="button" data-agent="resume" data-key="r" aria-keyshortcuts="Control+Alt+R" aria-pressed="false"><span>Resume</span><kbd>R</kbd></button>
+      <button type="button" data-agent="tower" data-key="t" aria-keyshortcuts="Control+Alt+T" aria-pressed="false" hidden><span>Tower</span><kbd>T</kbd></button>
     </div>
+    <p class="phone-tab-agent-keys">Control + Option (Ctrl + Alt) + letter picks one</p>
     <ul class="phone-tab-resume phone-tab-boxes" role="listbox" aria-label="Sandboxes" hidden></ul>
     <label for="phone-tab-new-name" class="phone-tab-new-label">Name or prompt</label>
     <div class="phone-tab-voice-field">
@@ -63,7 +64,7 @@
     <dt>J / K</dt><dd>Previous / next tab</dd>
     <dt>`</dt><dd>🌐 Chrome tab, and back</dd>
     <dt>␣ / M</dt><dd>This tab's menu</dd>
-    <dt>N</dt><dd>New tab after this one</dd>
+    <dt>N</dt><dd>New tab after this one; then C Claude, X Codex, O OpenCode, S Shell… (the letters on its buttons)</dd>
     <dt>R</dt><dd>Rename this tab</dd>
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
@@ -1609,6 +1610,14 @@
   }
   window.addEventListener('keydown', event => {
     if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey || event.repeat) return
+    // In the new-tab form the same chord plus a button's letter picks what to start: plain letters go into its text
+    // box. So Ctrl+Alt held, N then C, is a new Claude tab.
+    if (menu.open && !newForm.hidden && /^Key[A-Z]$/.test(event.code)) {
+      event.preventDefault()
+      event.stopPropagation()
+      newForm.querySelector(`[data-agent][data-key="${event.code.slice(3).toLowerCase()}"]:not([hidden])`)?.click()
+      return
+    }
     const shortcut = shortcutAction(event.code)
     if (!shortcut) return
     event.preventDefault()
