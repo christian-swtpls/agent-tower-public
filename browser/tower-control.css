@@ -61,6 +61,7 @@
 .tc-report-ok .tc-report-dot, .tc-report-ok b { color: #8fd18a; }
 .tc-report-warn .tc-report-dot, .tc-report-warn b { color: #f5d37a; }
 .tc-report-fail .tc-report-dot, .tc-report-fail b { color: #ff8a80; }
+.tc-report-old { opacity: 0.6; }
 .tc-link { background: none; border: 0; padding: 0; color: #9fd3ff; font: inherit; cursor: pointer; text-decoration: underline; }
 .tc-empty { padding: 22px; border: 1px dashed #3c424c; border-radius: 10px; color: #9aa3b0; text-align: center; }
 

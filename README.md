@@ -467,10 +467,11 @@ short and specific.
 
   **Run reports:** at the end of a scheduled run the agent posts one line,
   `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…")` (one line, cut at 200
-  characters). Under the job's "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
-  the message and its age. A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
+  characters). Every run's prompt gets a last line naming its job and asking for this report. Under the job's
+  "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
+  the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
   the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
-  job's `report`) and logged in `cron.log`. An unknown job name or another status is refused.
+  job's `report`; a rename keeps it, a removed job's report is dropped) and logged in `cron.log`. An unknown job name or another status is refused.
 
   **Subscriptions** (Overview, and rows in the System tab): your Claude plan and how much of its 5-hour and
   weekly limits is used, and the same for Codex. Nothing is fetched and no token is sent: Claude Code hands the limits

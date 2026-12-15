@@ -186,7 +186,7 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     [command] = tmux.typed()
     assert command.startswith("claude -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
-    assert open(prompt_file).read() == "say hi and stop"
+    assert open(prompt_file).read() == cron.with_report_hint("hi", "say hi and stop")
     st = cron.read_state(cfg.home)["hi"]
     assert st["pane"] == "%91" and st["last_run"] == 1000.0
     assert "started" in (cfg.home / cron.LOG_FILE).read_text()
@@ -236,7 +236,8 @@ def test_resume_types_into_the_open_tab_once_idle(cfg, monkeypatch):
     runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: delivered.append((pane, text)) or True,
                          background=False)
     what = runner.run(job(session=SID, mode="resume", prompt="look\nagain"), now=2000.0)
-    assert what.startswith("typed") and delivered == [("%7", "look again")]
+    assert what.startswith("typed") and delivered[0][0] == "%7" and delivered[0][1].startswith("look again (Scheduled")
+    assert "\n" not in delivered[0][1]
     assert not [c for c in tmux.calls if c[0] == "new-window"]
     assert cron.read_state(cfg.home)["hi"]["pending"] is False
 
@@ -636,3 +637,39 @@ def test_the_mcp_tool_reports(cfg, tmp_path, monkeypatch):
     assert out["ok"] and cron.read_state(cfg.home)["hi"]["report"]["status"] == "fail"
     assert not mcp_server.cron_jobs(None, action="report", name="hi", status="maybe")["ok"]
     assert not mcp_server.cron_jobs(None, action="report", status="ok")["ok"]
+
+
+def test_a_run_is_told_its_job_name_and_to_report():
+    text = cron.with_report_hint("morning board", "check the board\n")
+    assert text.startswith("check the board\n\n(Scheduled run of cron job 'morning board'")
+    assert 'cron_jobs(action="report", name="morning board"' in text
+
+
+def test_summary_lists_a_job_once_and_survives_a_malformed_report(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("a", "0 8 * * *", "x", folder=str(tmp_path))
+    cron.add_job("b", "0 8 * * *", "x", folder=str(tmp_path))
+    now = ts(2026, 12, 14, 12, 0)
+    cron.update_state(cfg.home, "a", last_run=now - 60, result="failed (scheduled): boom")
+    cron.report(cfg.home, "a", "fail", "bad", now=now)
+    cron.update_state(cfg.home, "b", report={"status": "warn", "message": "odd", "at": "yesterday"})
+    failures = cron.summary(cfg.home, datetime.fromtimestamp(now))["failures"]
+    assert [(name, text) for _, name, text in failures] == [("a", "fail: bad"), ("b", "warn: odd")]
+    listed = {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now)["jobs"]}
+    assert listed["b"]["report"]["at"] == 0
+    cron.update_state(cfg.home, "b", report="garbage")
+    assert "report" not in {j["name"]: j for j in cron.listing(cfg.home, FakeTmux(), now=now)["jobs"]}["b"]
+
+
+def test_rename_keeps_the_report_and_remove_drops_it(cfg, tmp_path, monkeypatch):
+    path = tmp_path / "jobs.toml"
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
+    cron.add_job("old", "0 8 * * *", "x", folder=str(tmp_path))
+    cron.report(cfg.home, "old", "warn", "slow", now=100.0)
+    out = cron.save_job({"old_name": "old", "name": "new", "when": "0 8 * * *", "prompt": "x", "mode": "open",
+                         "folder": str(tmp_path)}, path, home=cfg.home)
+    assert out["ok"] and cron.read_state(cfg.home)["new"]["report"]["message"] == "slow"
+    assert "old" not in cron.read_state(cfg.home)
+    assert cron.remove_job("new", path, home=cfg.home)["ok"]
+    cron.add_job("new", "0 8 * * *", "x", folder=str(tmp_path))
+    assert cron.listing(cfg.home, FakeTmux(), now=200.0)["failed"] == 0

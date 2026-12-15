@@ -69,12 +69,16 @@
   }
   // A run's own one-line outcome (cron_jobs action="report"): coloured dot and word, the message, its age.
   const REPORT_WORDS = { ok: 'ok', warn: 'warn', fail: 'fail' }
-  function reportLine(rep, cls = 'tc-sub') {
+  // `lastRun`: a report older than the last run belongs to the run before (the new one has not reported yet).
+  function reportLine(rep, cls = 'tc-sub', lastRun = 0) {
     if (!rep || !REPORT_WORDS[rep.status]) return null
-    return h('span', { class: cls + ' tc-report tc-report-' + rep.status, title: rep.message || '' },
+    const at = typeof rep.at === 'number' && rep.at > 0 ? rep.at : 0
+    const previous = at && lastRun && at < lastRun
+    return h('span', { class: cls + ' tc-report tc-report-' + rep.status + (previous ? ' tc-report-old' : ''),
+      title: (previous ? 'Report of the run before: ' : '') + (rep.message || '') },
       h('span', { class: 'tc-report-dot', 'aria-hidden': 'true' }),
       h('b', {}, REPORT_WORDS[rep.status]), rep.message ? ' ' + rep.message : '',
-      rep.at ? h('span', { class: 'tc-muted' }, ' · ' + ago(rep.at)) : null)
+      at ? h('span', { class: 'tc-muted' }, ' · ' + ago(at) + (previous ? ' (run before)' : '')) : null)
   }
   const reportAlert = job => ['warn', 'fail'].includes(job.report?.status)
   const button = (text, onclick, cls = '', title) => h('button', { type: 'button', class: 'tc-btn ' + cls, onclick, title }, text)
@@ -379,7 +383,7 @@
     const tower = home.tower
     const jobs = data?.jobs ?? []
     const upcoming = jobs.filter(j => !j.paused && j.next_run).sort((a, b) => a.next_run.localeCompare(b.next_run))
-    const failedJobs = jobs.filter(j => String(j.result || '').startsWith('failed') && !reportAlert(j))
+    const failedJobs = jobs.filter(j => String(j.result || '').startsWith('failed'))
     const reportedJobs = jobs.filter(reportAlert)
     return h('div', { class: 'tc-overview' },
       card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
@@ -553,7 +557,7 @@
         h('td', { 'data-l': 'Last run' },
           job.last_run ? ago(job.last_run) : 'not yet',
           job.result ? h('span', { class: 'tc-sub' + (failed ? ' tc-result-failed' : ''), title: job.result }, job.result) : null,
-          reportLine(job.report),
+          reportLine(job.report, 'tc-sub', job.last_run),
           job.skipped_at && job.skipped_at > (job.last_run || 0) ? h('span', { class: 'tc-sub', title: job.skipped }, 'skipped ' + ago(job.skipped_at)) : null,
           target ? h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, 'go to its tab') : null),
         h('td', { class: 'tc-actions' },
