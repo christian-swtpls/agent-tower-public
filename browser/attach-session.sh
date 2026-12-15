@@ -22,7 +22,14 @@ view="${session}__$3"
 if /usr/bin/tmux has-session -t "=$view" 2>/dev/null; then
   exec /usr/bin/tmux attach-session -t "=$view"
 fi
+# The view goes when its client drops (a phone asleep, a lost connection), and the page reconnects with the same id:
+# a hook notes the view's tab on every switch, in a server option that outlives it. A new view, or one whose tab has
+# been closed since, opens on the tab the session is showing.
+seen="@view_tab_$3"
+current=$(/usr/bin/tmux show-options -gqv "$seen")
+if [ -z "$current" ] || ! /usr/bin/tmux list-windows -t "=$session:" -F '#{window_id}' | grep -qxF "$current"; then
+  current=$(/usr/bin/tmux display-message -p -t "=$session:" '#{window_id}')
+fi
 # destroy-unattached is set once attached: set on a detached session it would destroy it at once.
-# A new view opens on the tab the session is showing, not on its first tab.
-current=$(/usr/bin/tmux display-message -p -t "=$session:" '#{window_id}')
-exec /usr/bin/tmux new-session -t "=$session" -s "$view" \; set-option destroy-unattached on \; select-window -t "$current"
+exec /usr/bin/tmux new-session -t "=$session" -s "$view" \; set-option destroy-unattached on \; \
+  set-hook session-window-changed "set-option -gF $seen '#{window_id}'" \; select-window -t "$current"
