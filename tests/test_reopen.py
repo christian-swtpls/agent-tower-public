@@ -145,9 +145,26 @@ def test_tab_names_are_tmux_safe():
     assert ";" not in name and "\n" not in name and len(name) == 48 and name.endswith("…")
 
 
-def test_opencode_sessions_are_not_snapshotted_so_never_resumed_as_claude(conn, monkeypatch):
-    # opencode session ids (ses_...) are not Claude/Codex ids: reopening one as `claude --resume` would be wrong.
-    monkeypatch.setattr(reopen, "pid_alive", lambda pid: True)
-    agent(conn, SID)
-    agent(conn, "ses_d8a376556ffe7BQMreYZVkeA0A")
-    assert [t["session_id"] for t in reopen.open_now(conn)] == [SID]
+def test_opencode_tabs_are_reopened_with_opencode(conn, cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    cfg.reopen_after_restart = True
+    oc = "ses_d8a376556ffe7BQMreYZVkeA0A"
+    agent(conn, SID, title="claude tab", pid=11)
+    agent(conn, oc, title="opencode tab", folder=str(tmp_path), pid=12)
+    live(monkeypatch, 11, 12)
+    assert [t["session_id"] for t in reopen.open_now(conn)] == [SID, oc]
+    reopen.snapshot(conn, cfg, FakeTmux(start=OLD), now=OLD + 100)
+    tmux = FakeTmux()
+    assert reopen.reopen_once(cfg, tmux, now=NOW, running={SID}) == ["opencode tab"]   # the claude one runs again
+    assert tmux.typed() == [f"opencode -s {oc}"]
+    assert reopen.tool_of({"session_id": oc}) == "opencode" and not reopen.SESSION_ID.match("ses_x; rm -rf ~")
+
+
+def test_running_opencode_sessions_are_not_reopened_twice(tmp_path):
+    proc = tmp_path / "proc"
+    for pid, comm, args in [("10", "opencode", ["opencode", "-s", "ses_abc123"]), ("11", "bash", ["ses_zzz"])]:
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "comm").write_text(comm + "\n")
+        (proc / pid / "cmdline").write_bytes("\0".join(args).encode() + b"\0")
+    assert reopen.running_sessions(proc) == {"ses_abc123"}

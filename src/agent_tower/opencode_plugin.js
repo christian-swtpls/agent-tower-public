@@ -18,6 +18,9 @@
 //   session.error (aborted)    -> Interrupt
 //   session.deleted, exit      -> SessionEnd
 // Context the hook prints (the Tower's reporting rules) goes into that session's system prompt.
+// Renaming: the Tower cannot type /rename into opencode, so it leaves the wanted name on the tab's pane as the tmux
+// option @opencode_title (agent_set_tab, or the tab renamed in the browser); the plugin looks every few seconds,
+// titles the current session with it through opencode's API, and clears the option.
 
 import { spawn, spawnSync } from "node:child_process"
 
@@ -25,6 +28,8 @@ const BIN = "__AGENT_TOWER_BIN__"
 const HOOK_ARGS = ["hook", "--opencode"]
 const TIMEOUT_MS = 5000
 const DEFAULT_TITLE = /^New session - \d{4}-\d\d-\d\dT/
+const TITLE_OPTION = "@opencode_title"
+const TITLE_POLL_MS = 2000
 
 const TOOL_NAMES = {
   bash: "Bash", edit: "Edit", write: "Write", read: "Read", grep: "Grep", glob: "Glob", list: "LS",
@@ -79,7 +84,24 @@ function makeRunner(bin = BIN, env = process.env) {
   })
 }
 
-function createTower({ run = makeRunner(), runSync, client, env = process.env } = {}) {
+// tmux(args) -> its stdout, "" on any failure. Replaceable in tests.
+function runTmux(args) {
+  return new Promise((resolve) => {
+    let out = ""
+    let child
+    try {
+      child = spawn("tmux", args, { stdio: ["ignore", "pipe", "ignore"] })
+    } catch {
+      return resolve("")
+    }
+    const timer = setTimeout(() => { try { child.kill() } catch {} }, 2000)
+    child.stdout.on("data", (chunk) => { out += chunk })
+    child.on("error", () => { clearTimeout(timer); resolve("") })
+    child.on("close", (code) => { clearTimeout(timer); resolve(code === 0 ? out : "") })
+  })
+}
+
+function createTower({ run = makeRunner(), runSync, client, env = process.env, tmux = runTmux } = {}) {
   const parents = new Map()     // session id -> parent session id (subagents)
   const titles = new Map()      // session id -> title
   const dirs = new Map()        // session id -> directory
@@ -91,6 +113,8 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env } 
   const context = new Map()     // session id -> {start, turn}: text for the system prompt
   let queue = Promise.resolve()
   let wantedTitle = env.AGENT_TOWER_TITLE || ""   // the tab's name, for the first session this opencode starts
+  let current = ""              // the root session this TUI shows, the one a rename from the Tower is for
+  let renaming = false
 
   const rootOf = (sid) => {
     let id = sid
@@ -140,6 +164,23 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env } 
     if (info.directory) dirs.set(info.id, info.directory)
   }
 
+  // The name the Tower left on this pane (TITLE_OPTION), if any: title the current session with it.
+  async function takeTitle() {
+    const pane = env.TMUX_PANE
+    if (renaming || !pane || !current) return
+    renaming = true
+    try {
+      const title = (await tmux(["show-options", "-pqv", "-t", pane, TITLE_OPTION])).trim()
+      if (!title) return
+      await tmux(["set-option", "-pu", "-t", pane, TITLE_OPTION])
+      titles.set(current, title)
+      await client?.session?.update?.({ path: { id: current }, body: { title } })
+    } catch {
+    } finally {
+      renaming = false
+    }
+  }
+
   async function nameSession(info) {
     if (!wantedTitle || info.parentID) return
     const title = wantedTitle
@@ -160,6 +201,7 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env } 
         if (info.parentID) {
           send("SubagentStart", info.id, { agent_type: info.agent ?? "subagent" }, "start")
         } else if (!started.has(info.id)) {
+          current = info.id
           started.add(info.id)
           ended.delete(info.id)
           const model = info.model ? [info.model.providerID, info.model.id].filter(Boolean).join("/") : undefined
@@ -237,12 +279,14 @@ function createTower({ run = makeRunner(), runSync, client, env = process.env } 
   return {
     rootOf,
     context,
+    takeTitle,
     flush: () => queue,
     event: async ({ event }) => { try { await onEvent(event) } catch {} },
     "chat.message": async (input, output) => {
       try {
         const sid = input?.sessionID
         if (!sid || parents.get(sid) || output?.message?.role === "assistant") return
+        current = sid
         ensureStarted(sid)
         const prompt = (output?.parts ?? []).filter((p) => p.type === "text" && !p.synthetic)
           .map((p) => p.text).join("\n")
@@ -292,7 +336,8 @@ function defaultRunSync(p) {
 
 // opencode calls every exported function as a plugin, so this is the only export; tests reach the rest through it.
 export const AgentTower = async (input) => {
-  const { context, rootOf, flush, ...hooks } = createTower({ client: input?.client })
+  const { context, rootOf, flush, takeTitle, ...hooks } = createTower({ client: input?.client })
+  if (process.env.TMUX_PANE) setInterval(() => { takeTitle() }, TITLE_POLL_MS).unref?.()
   return hooks
 }
 AgentTower.internals = { createTower, makeRunner, toolName, toolInput }

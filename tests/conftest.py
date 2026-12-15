@@ -2,7 +2,7 @@ import functools
 
 import pytest
 
-from agent_tower import db, sysinfo
+from agent_tower import db, prices, sysinfo
 from agent_tower.config import Config
 
 
@@ -15,6 +15,9 @@ def tower_paths(tmp_path, monkeypatch):
         image_root=tmp_path / "tower-image"))
     # cron jobs (cron.py): never the real ~/.config/agent-tower/jobs.toml
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    # opencode's model catalog (prices.py): never the real ~/.cache/opencode/models.json
+    monkeypatch.setattr(prices, "OPENCODE_MODELS", tmp_path / "opencode-models.json")
+    monkeypatch.setattr(prices, "_catalog", [None, {}])
 
 
 @pytest.fixture

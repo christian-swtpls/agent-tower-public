@@ -671,7 +671,7 @@ def start_in(pane, command):
 
 AGENTS = ("claude", "codex", "opencode")
 # Agents whose session /rename can type once idle. opencode's input box has no prompt character to read, so an
-# opencode tab gets its name at launch instead (AGENT_TOWER_TITLE, set by the Tower's opencode plugin).
+# opencode tab gets its name at launch (AGENT_TOWER_TITLE) and later names through a pane option (rename_opencode).
 RENAMEABLE = ("claude", "codex")
 PROMPT_LINE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[\u276f\u203a]")   # Claude ❯, Codex ›
 DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
@@ -735,6 +735,17 @@ def rename_sessions_in_window(session, window, name):
         pane, _, command = row.partition("\t")
         if command in RENAMEABLE:
             Thread(target=rename_session_when_idle, args=(pane, name, still_wanted), daemon=True).start()
+        elif command == "opencode":
+            rename_opencode(pane, name)
+
+
+OPENCODE_TITLE = "@opencode_title"
+
+
+def rename_opencode(pane, name):
+    """opencode's input box can't be read, so /rename is never typed into it: the Tower's plugin inside opencode
+    picks the name up from this pane option within a few seconds, even mid-turn, and titles the session."""
+    run_tmux("set-option", "-p", "-t", pane, OPENCODE_TITLE, name)
 
 
 PROMPT_MAX = 8000
