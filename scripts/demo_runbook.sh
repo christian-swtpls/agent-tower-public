@@ -31,7 +31,8 @@ AGENT
 printf '#!/bin/sh\n# Pretends to deploy.\nfor i in 1 2 3 4 5 6 7 8; do echo "copying part $i of 8"; sleep 1; done\necho "version $2 is live"\n' > "$dir/work/deploy.sh"
 chmod +x "$dir/work/deploy.sh"
 tmux -f /dev/null new-session -d -x 180 -y 50 -s main -n release -c "$dir/work" "$dir/bin/claude $dir/agent.sh"
-tmux set-option -g mouse on ; set-option -g status off
+tmux set-option -g mouse on
+tmux set-option -g status off
 pane=$(tmux list-panes -a -F '#{pane_id}')
 "$root/.venv/bin/python" - "$pane" "$dir/work" "$(tmux display -p -t "$pane" '#{pane_pid}')" <<'PY'
 import sys
