@@ -28,19 +28,16 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
 - On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `B` Browser, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
-- Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state, one
-  of five:
+- Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 
   | Dot | State |
   |---|---|
   | yellow (red after 15 min) | needs you: a permission prompt or question is open, a pane set `@needs_you`, or the agent reported a blocker and sits idle |
-  | blue | working: generating, in a tool, or background shells / subagents that resume by themselves (the tooltip says which) |
-  | grey ring | idle: the turn finished, waiting for your next message |
-  | grey | stale: says working, but no events for 15 min |
-  | grey square | dead: the agent process is gone |
+  | blue | working: generating, in a tool, or background shells / subagents that resume by themselves (the tooltip says which); it pulses while a Bash command or background shell runs |
+  | none | nothing runs: idle, no events for 15 min, or the agent process is gone (the tooltip says which) |
 
   The **top bar** is attention only: yellow / red when you are needed, white (and a **bold** name) when a turn
-  finished since you last had the tab open. Nothing animates. The line under the name is the `@needs_you` text,
+  finished since you last had the tab open. The line under the name is the `@needs_you` text,
   else the open prompt, else the blocker, else the agent's last question (or the first line of its answer); the
   model and context use move to the tooltip then. Renaming a tab from its menu locks the name, so agents'
   `agent_set_tab` leaves it alone.
