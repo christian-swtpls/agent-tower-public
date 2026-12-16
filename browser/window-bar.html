@@ -308,13 +308,11 @@
   function saveCollapsedGroups() {
     try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...collapsedGroups])) } catch {}
   }
-  // A group's fold is remembered under its key: the cron group's is "cron" (its first tab changes as cron tabs come
-  // and go), a /delegate group's is its supervisor's window id.
-  const foldKey = tab => !tab.group ? null : tab.group_kind === 'cron' ? 'cron' : tab.group
-  // Folded into a collapsed group, unless it is the tab you are on.
-  const foldedAway = tab => Boolean(tab.group) && tab.group !== tab.id && collapsedGroups.has(foldKey(tab)) && !tab.active
+  // Not in the bar, unless it is the tab you are on: a tab folded into a collapsed group, and every cron tab outside a
+  // group (the ⏰ tab stands for them, tower-control.js).
+  const foldedAway = tab => !tab.active && (tab.group ? tab.group !== tab.id && collapsedGroups.has(tab.group) : Boolean(tab.cron))
   function toggleFold(tab) {
-    const key = foldKey(tab)
+    const key = tab.group
     if (!key) return
     if (collapsedGroups.has(key)) collapsedGroups.delete(key)
     else collapsedGroups.add(key)
@@ -584,7 +582,7 @@
     feedback.textContent = ''
   }
 
-  // The tabs of `tab`'s group (the cron group or a /delegate group), in the order shown; [] when it is in none.
+  // The tabs of `tab`'s group (a /delegate group), in the order shown; [] when it is in none.
   const groupOf = tab => tab?.group ? windows.filter(other => other.group === tab.group) : []
 
   function openMenu(id) {
@@ -606,11 +604,10 @@
     const grouped = groupOf(windows[index])
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
-    foldButton.querySelector('span').textContent = collapsedGroups.has(foldKey(windows[index])) ? 'Show group' : 'Fold group'
+    foldButton.querySelector('span').textContent = collapsedGroups.has(windows[index].group) ? 'Show group' : 'Fold group'
     const closeGroup = menu.querySelector('[data-action="close-group"]')
     closeGroup.hidden = grouped.length < 1
     closeGroup.disabled = grouped.length >= windows.length
-    closeGroup.querySelector('span').textContent = windows[index].group_kind === 'cron' ? 'Close all cron tabs…' : 'Close group…'
     refreshPushState()
     nameInput.value = windows[index].name
     // The Chrome tabs this tab's agents opened (chrome-window.js fills the section and the close warning).
@@ -1079,11 +1076,8 @@
       button.classList.toggle('phone-tab-home', home)
       button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
       button.setAttribute('aria-label', home ? 'Tower home' : '')
-      // A cron tab is small: ⏰ (window-bar.css), its job's name cut short, the state dot. The rest is in its tooltip.
-      const cron = window.group_kind === 'cron'
-      if (cron) button.setAttribute('aria-label', window.index + ' ' + window.name)
-      else if (!home) button.removeAttribute('aria-label')
-      const label = home ? '' : cron ? window.name.replace(/^⏰\s*/, '') : window.index + ' ' + window.name
+      if (!home) button.removeAttribute('aria-label')
+      const label = home ? '' : window.index + ' ' + window.name
       const title = button.firstElementChild
       if (home && !title.querySelector('.phone-tab-logo')) {
         const logo = document.createElement('img')
@@ -1096,7 +1090,7 @@
           title.querySelector('.phone-tab-doing') ?? '')
       }
       // What runs now, from hooks: tool calls and background shells (⚙), subagents (🤖).
-      const count = home || cron ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
+      const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
         .filter(Boolean).join(' ')
       let badge = title.querySelector('.phone-tab-count')
       if (count && !badge) {
@@ -1110,18 +1104,18 @@
       if (badge) badge.title = runningLines.join('\n')
       // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
       let doing = title.querySelector('.phone-tab-doing')
-      if (!home && !cron && !doing) {
+      if (!home && !doing) {
         doing = document.createElement('span')
         doing.className = 'phone-tab-doing'
         title.append(doing)
       }
-      if (doing && (home || cron)) doing.remove()
+      if (doing && home) doing.remove()
       else if (doing && doing.textContent !== (window.doing || '\u00a0')) doing.textContent = window.doing || '\u00a0' 
       // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
       const model = (window.models ?? []).map(name => name.replace(/^Claude /, '')).join(' · ')
       let small = title.querySelector('small')
       // Under the name: what the session wants or is doing (hooks), else the model.
-      const sub = home || cron ? '' : window.line || model
+      const sub = home ? '' : window.line || model
       if (sub && !small) {
         small = document.createElement('small')
         title.insertBefore(small, title.querySelector('.phone-tab-doing'))
@@ -1139,7 +1133,7 @@
       button.classList.toggle('phone-tab-shell', Boolean(window.shell))
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
-      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [cron ? window.index + ' ' + window.name : '', window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
+      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
             stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
@@ -1157,12 +1151,12 @@
     showAttention()
   }
 
-  // Group colour, the bar joining a group's tabs, and the supervisor tab's (or the first cron tab's) chip that folds the group into it
+  // Group colour, the bar joining a group's tabs, and the supervisor tab's chip that folds the group into it
   // ("+2", which also carries the folded tabs' dot: yellow/red when one needs you, blue while one works).
   function renderGroups() {
-    // Forget a fold only once its supervisor's tab is closed (the cron group's: never). A poll that misses a group for
+    // Forget a fold only once its supervisor's tab is closed. A poll that misses a group for
     // a moment (the hooks' delegation data lagging) must not unfold it.
-    const live = new Set(['cron', ...windows.map(tab => tab.id)])
+    const live = new Set(windows.map(tab => tab.id))
     if ([...collapsedGroups].some(id => !live.has(id))) {
       for (const id of [...collapsedGroups]) if (!live.has(id)) collapsedGroups.delete(id)
       saveCollapsedGroups()
@@ -1174,9 +1168,7 @@
       const button = buttons.get(tab.id)
       if (!button) continue
       const root = Boolean(tab.group) && tab.group === tab.id
-      for (let color = 0; color < 6; color++) button.classList.toggle('phone-tab-group-' + color, tab.group_color === color)
-      const cron = tab.group_kind === 'cron'
-      button.classList.toggle('phone-tab-cron', cron)
+      for (let color = 0; color < 5; color++) button.classList.toggle('phone-tab-group-' + color, tab.group_color === color)
       button.classList.toggle('phone-tab-grouped', Boolean(tab.group))
       button.classList.toggle('phone-tab-group-root', root)
       button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
@@ -1203,11 +1195,11 @@
         button.firstElementChild.after(chip)
       }
       chip.dataset.group = tab.id
-      const collapsed = collapsedGroups.has(foldKey(tab))
+      const collapsed = collapsedGroups.has(tab.group)
       const folded = windows.filter(other => other.group === tab.id && other.id !== tab.id && foldedAway(other))
       const text = collapsed ? '+' + tab.group_size : '‹'
       if (chip.textContent !== text) chip.textContent = text
-      const what = (cron ? 'other cron ' : 'delegated ') + (tab.group_size === 1 ? 'tab' : 'tabs')
+      const what = 'delegated ' + (tab.group_size === 1 ? 'tab' : 'tabs')
       chip.title = collapsed ? `Show the ${tab.group_size} ${what}` : `Fold the ${tab.group_size} ${what} into this tab`
       chip.setAttribute('aria-label', chip.title)
       chip.setAttribute('aria-expanded', String(!collapsed))
@@ -1215,12 +1207,12 @@
       chip.classList.toggle('phone-long-wait', folded.some(other => other.long_wait))
       chip.classList.toggle('phone-tab-working', folded.some(other => other.state === 'working'))
       chip.classList.toggle('phone-tab-unread', folded.some(other => other.unread))
-      if (!cron && !button.title.includes('Supervises'))
+      if (!button.title.includes('Supervises'))
         button.title = [button.title, `Supervises ${tab.group_size} ${what}`].filter(Boolean).join('\n')
     }
   }
 
-  // The logo tab and the first cron tab stay at the bar's left while the others scroll under them (window-bar.css;
+  // The logo tab and the ⏰ tab stay at the bar's left while the others scroll under them (window-bar.css;
   // in a very narrow bar only the logo).
   const isPinned = tab => {
     const button = buttons.get(tab.id)
@@ -1228,7 +1220,10 @@
   }
   // Where the scrolling tabs start: the end of the last pinned tab (the bar's own start without one).
   function pinnedEnd() {
-    return Math.max(along(bar).start, ...windows.filter(isPinned).map(tab => along(buttons.get(tab.id)).end))
+    const clock = bar.querySelector('.phone-cron-tab')
+    const pinned = windows.filter(isPinned).map(tab => buttons.get(tab.id))
+    if (clock && getComputedStyle(clock).position === 'sticky') pinned.push(clock)
+    return Math.max(along(bar).start, ...pinned.map(button => along(button).end))
   }
   // Scroll a tab into the part of the bar the pinned tabs leave free; a pinned one is always in view.
   function revealTab(id, behavior = 'auto') {

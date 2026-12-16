@@ -592,7 +592,7 @@ def tab_name(text: str) -> str:
 
 
 def mark_cron_tab(window: str, job: str, tmux: Tmux) -> None:
-    """Tag the tab with the window option @cron = job name: the browser bar groups these tabs on its left."""
+    """Tag the tab with the window option @cron = job name: new cron tabs open after it (cron_anchor)."""
     try:
         tmux("set-option", "-w", "-t", window, "@cron", job)
     except (subprocess.SubprocessError, OSError):
