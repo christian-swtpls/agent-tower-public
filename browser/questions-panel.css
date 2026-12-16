@@ -65,3 +65,35 @@
   z-index: 7; left: 50%; bottom: 76px; margin: 0; max-width: calc(100vw - 32px); padding: 9px 16px; box-sizing: border-box;
   color: #eaedf2; background: #272c34; border: 1px solid #3c424c; box-shadow: 0 2px 10px #0008;
 }
+
+/* Over the terminal (a phone): one question at a time, everything within reach of the thumb. */
+.questions-panel textarea[hidden] { display: none; }
+.questions-cover { border-left: 0; font-size: 16px; }
+.questions-cover header { padding: 6px 8px 6px 16px; }
+.questions-cover h2 { color: #aeb6c2; font-size: 15px; }
+.questions-panel.questions-cover .questions-close { width: 44px; min-height: 44px; background: none; border-color: transparent; }
+.questions-cover h3 { font-size: 18px; }
+.questions-cover h3 span { display: none; }
+.questions-cover .questions-item { border-bottom: 0; }
+.questions-panel.questions-cover .questions-why { margin-top: 6px; font-size: 14.5px; }
+.questions-cover .questions-options { gap: 8px; margin-top: 14px; }
+.questions-cover .questions-option { min-height: 52px; padding: 12px; }
+.questions-cover .questions-option input { width: 20px; height: 20px; margin-top: 2px; }
+.questions-cover .questions-option small { font-size: 14px; }
+.questions-cover textarea { margin-top: 10px; resize: none; }
+.questions-panel.questions-cover .questions-choice { min-height: 44px; padding: 4px 12px; border-color: #3c424c; font-size: 14px; }
+.questions-panel.questions-cover .questions-choice[aria-pressed="true"] { border-color: #cfed94; }
+.questions-cover footer { padding: 8px 12px max(8px, env(safe-area-inset-bottom)); }
+.questions-cover footer button { min-height: 48px; font-size: 16px; }
+.questions-next { flex: 1; }
+.questions-panel .questions-next.questions-ready { color: #20291a; background: #cfed94; border-color: #cfed94; }
+.questions-panel .questions-accept { display: block; min-height: 44px; margin: 0 16px 16px; color: #b6e3a8; background: none; }
+.questions-panel .questions-answer {
+  display: block; width: 100%; padding: 12px 16px; text-align: left; white-space: normal; overflow-wrap: anywhere;
+  background: none; border: 0; border-bottom: 1px solid #2a2f37; border-radius: 0;
+}
+.questions-answer span { display: block; color: #aeb6c2; font-weight: 400; }
+.questions-answer b { font-size: 16px; }
+.questions-answer.questions-open b { color: #f5d547; }
+.questions-answer ~ .questions-accept { margin-top: 16px; }
+.questions-chip.questions-corner { min-height: 34px; padding: 0 12px; transform: translateX(-100%); }

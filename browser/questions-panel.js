@@ -1,5 +1,5 @@
 // The questions panel: a session's open decisions (the ask_user tool, agent_tower/questions.py) as a clickable list
-// beside its terminal; on a narrow screen it covers it. It opens by itself on the tab that asks, without taking the
+// beside its terminal; on a narrow screen it covers it, one question at a time with a check at the end. It opens by itself on the tab that asks, without taking the
 // keyboard, and stays closed once the user closed it (a chip brings it back). Picks and text are kept per browser
 // (localStorage) until they are sent. The Tower types the answers into the session once the agent is idle.
 (() => {
@@ -31,6 +31,10 @@
   let wanted = null           // a set the user asked for from another tab's menu
   let busy = false
   let taken = 0               // the width the panel takes from the terminal
+  let cover = false           // the panel covers the terminal: one question at a time
+  let step = 0                // which one; after the last comes the check of all answers
+  let checked = false         // the user was at that check: an answer changed from there leads back to it
+  let touched = 0             // when the panel was last tapped or clicked
 
   const plural = n => `${n} question${n === 1 ? '' : 's'}`
   const offered = () => tab?.questions && !finished.has(tab.questions.id) ? tab.questions : null
@@ -63,12 +67,74 @@
 
   const button = (text, className, onclick) => h('button', { type: 'button', className, textContent: text, onclick })
 
+  const stepped = () => cover && current.state !== 'failed'
+  const steps = () => current.questions.length > 1 ? current.questions.length + 1 : 1
+  const firstOpen = () => {
+    const open = draft.findIndex(a => !answered(a))
+    return open < 0 ? steps() - 1 : open
+  }
+
+  function go(to) {
+    const focused = panel.contains(document.activeElement)
+    step = Math.max(0, Math.min(to, steps() - 1))
+    if (step && step === steps() - 1) checked = true
+    render()
+    panel.querySelector('.questions-list').scrollTop = 0
+    if (focused) panel.focus({ preventScroll: true })
+  }
+  const next = () => go(checked ? steps() - 1 : step + 1)
+
+  // A tapped answer leads on by itself, after a moment in which it shows. Not for the arrow keys, which pick as they move.
+  function leadOn() {
+    if (!stepped() || steps() === 1 || Date.now() - touched > 1000) return
+    const { id } = current
+    const from = step
+    window.setTimeout(() => { if (current?.id === id && step === from && stepped() && answered(draft[from])) next() }, 250)
+  }
+
+  function renderStep(close) {
+    const total = current.questions.length
+    const check = step === total
+    const head = h('header', {}, h('div', {},
+      h('h2', { id: 'questions-title', textContent: check ? 'Check your answers' : total > 1 ? `Question ${step + 1} of ${total}` : '1 question' })), close)
+    const list = h('div', { className: 'questions-list' })
+    const foot = h('footer')
+    const status = h('p', { className: 'questions-status' })
+    status.setAttribute('role', 'status')
+    foot.append(status)
+    if (check) list.append(...current.questions.map(drawAnswer))
+    else list.append(drawQuestion(current.questions[step], step))
+    const left = current.questions.filter((question, i) => !answered(draft[i]) && question.options.some(o => o.recommended)).length
+    if (total > 1 && left && (check || !step)) {
+      list.append(button(`Accept ${left} recommended`, 'questions-accept', () => { acceptRecommended(); go(total) }))
+    }
+    if (step && !check) foot.append(button('Back', '', () => go(step - 1)))
+    if (!step || check) foot.append(button('Dismiss', 'questions-quiet', dismiss))
+    foot.append(check || total === 1 ? button('Send answers', 'questions-go', () => act('send'))
+      : button(checked ? 'Done' : 'Next', 'questions-next', next))
+    panel.replaceChildren(head, list, foot)
+  }
+
+  function drawAnswer(question, index) {
+    const a = draft[index]
+    const said = a.choice === 'you' ? 'You decide' : a.choice === 'skip' ? 'Skipped'
+      : [a.picked.map(i => question.options[i].label).join(', '), a.text.trim()].filter(Boolean).join(' + ')
+    return h('button', { type: 'button', className: `questions-answer${said ? '' : ' questions-open'}`, onclick: () => go(index) },
+      h('span', { textContent: question.question }), h('b', { textContent: said || 'Not answered' }))
+  }
+
   function render() {
     const scroll = panel.querySelector('.questions-list')?.scrollTop ?? 0
     const failed = current.state === 'failed'
     const close = button('✕', 'questions-close', () => api.close())
     close.title = failed ? 'Close' : 'Close, keep my answers'
     close.setAttribute('aria-label', close.title)
+    if (stepped()) {
+      renderStep(close)
+      panel.querySelector('.questions-list').scrollTop = scroll
+      refresh()
+      return
+    }
     const head = h('header', {}, h('div', {},
       h('h2', { id: 'questions-title', textContent: failed ? 'Answers not delivered' : plural(current.questions.length) }),
       h('p', { textContent: tab?.name ?? '' })), close)
@@ -98,13 +164,15 @@
     const id = `question-${current.id}-${index}`
     const options = question.options.map((option, i) => {
       const input = h('input', { type: question.multi ? 'checkbox' : 'radio', name: id, value: String(i) })
-      // A second click on the picked option takes it back, which radio buttons don't do by themselves.
+      // A second click on the picked option takes it back, which radio buttons don't do by themselves. One question
+      // at a time it confirms it instead and leads on.
       input.addEventListener('click', () => {
         const a = draft[index]
         const had = a.picked.includes(i)
-        a.picked = question.multi ? (had ? a.picked.filter(p => p !== i) : [...a.picked, i].sort((x, y) => x - y)) : had ? [] : [i]
+        a.picked = question.multi ? (had ? a.picked.filter(p => p !== i) : [...a.picked, i].sort((x, y) => x - y)) : had && !stepped() ? [] : [i]
         a.choice = ''
         changed()
+        if (!question.multi && a.picked.length) leadOn()
       })
       return h('label', { className: 'questions-option' }, input, h('span', {}, h('b', { textContent: option.label }),
         option.recommended ? h('em', { textContent: 'Recommended' }) : null,
@@ -124,10 +192,15 @@
         a.choice = a.choice === value ? '' : value
         if (a.choice) { a.picked = []; a.text = ''; text.value = '' }
         changed()
+        if (a.choice) leadOn()
       })
       b.dataset.choice = value
       return b
     }
+    // On a phone the note is a button until it is wanted.
+    const adds = stepped() && options.length && !draft[index].text
+      ? button('Add a note', 'questions-choice', () => { adds.remove(); text.hidden = false; text.focus() }) : null
+    text.hidden = Boolean(adds)
     const group = h('div', { className: 'questions-options' }, ...options)
     group.setAttribute('role', 'group')
     group.setAttribute('aria-labelledby', id)
@@ -135,7 +208,7 @@
       h('h3', { id }, h('span', { textContent: `${index + 1} ` }), question.question),
       question.why ? h('p', { className: 'questions-why', textContent: question.why }) : null,
       options.length ? group : null, text,
-      h('div', { className: 'questions-choices' }, choice('you', 'You decide'), choice('skip', 'Skip')))
+      h('div', { className: 'questions-choices' }, adds, choice('you', 'You decide'), choice('skip', 'Skip')))
     section.dataset.index = String(index)
     return section
   }
@@ -145,11 +218,11 @@
     for (const section of panel.querySelectorAll('.questions-item')) {
       const a = draft[Number(section.dataset.index)]
       for (const input of section.querySelectorAll('input')) input.checked = a.picked.includes(Number(input.value))
-      for (const b of section.querySelectorAll('.questions-choice')) b.setAttribute('aria-pressed', String(a.choice === b.dataset.choice))
+      for (const b of section.querySelectorAll('[data-choice]')) b.setAttribute('aria-pressed', String(a.choice === b.dataset.choice))
     }
     const status = panel.querySelector('.questions-status')
-    const go = panel.querySelector('.questions-go')
-    if (!status || !go) return
+    const send = panel.querySelector('.questions-go')
+    if (!status) return
     for (const b of panel.querySelectorAll('footer button')) b.disabled = busy
     status.classList.toggle('questions-problem', Boolean(problem))
     if (current.state === 'failed') {
@@ -157,13 +230,19 @@
       return
     }
     const count = draft.filter(answered).length
-    if (!count) go.disabled = true
+    if (!count && send) send.disabled = true
+    panel.querySelector('.questions-next')?.classList.toggle('questions-ready', answered(draft[step] ?? draft[0]))
+    if (stepped() && (!send || steps() === 1)) {
+      status.textContent = problem
+      return
+    }
     status.textContent = problem || (count === draft.length ? 'All answered. Sent when the agent is idle.'
       : `${count} of ${draft.length} answered.` + (count ? ' The rest go as not answered.' : ''))
   }
   function changed() {
     saveDraft()
-    panel.querySelector('.questions-quiet').textContent = 'Dismiss'
+    const quiet = panel.querySelector('.questions-quiet')
+    if (quiet) quiet.textContent = 'Dismiss'
     refresh()
   }
 
@@ -192,14 +271,30 @@
     const width = show && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
     panel.hidden = !show
     if (show) {
-      Object.assign(panel.style, { top: `${box.top}px`, height: `${box.height}px`,
+      let { top, bottom } = box
+      const seen = window.visualViewport
+      if (!width && seen && seen.scale < 1.05) {   // iOS lays its keyboard over the page: stay above it
+        bottom = Math.min(bottom, seen.offsetTop + seen.height)
+        top = bottom - Math.max(top, seen.offsetTop) < 360 ? seen.offsetTop : Math.max(top, seen.offsetTop)   // little room: over the tabs too
+      }
+      if (cover !== !width) {
+        cover = !width
+        panel.classList.toggle('questions-cover', cover)
+        step = firstOpen()
+        render()
+      }
+      const height = `${bottom - top}px`
+      const typing = panel.style.height !== height && document.activeElement?.matches?.('.questions-panel textarea')
+      Object.assign(panel.style, { top: `${top}px`, height,
         left: `${box.left + full - (width || full)}px`, width: `${width || full}px` })
+      if (typing) document.activeElement.scrollIntoView({ block: 'nearest' })
     }
     const set = offered()
     chip.hidden = !here || show || !set
     if (!chip.hidden) {
       chip.textContent = set.state === 'failed' ? 'Answers not delivered' : plural(set.count)
-      Object.assign(chip.style, { top: `${box.top + 10}px`, left: `${box.left + full / 2}px` })
+      Object.assign(chip.style, { top: `${box.top + 10}px`, left: `${full < NARROW ? box.left + full - 8 : box.left + full / 2}px` })
+      chip.classList.toggle('questions-corner', full < NARROW)
     }
     if (here && width !== taken) {
       taken = width
@@ -210,6 +305,7 @@
   }
   new ResizeObserver(place).observe(terminal)
   window.addEventListener('resize', place)
+  for (const event of ['resize', 'scroll']) window.visualViewport?.addEventListener(event, place)
 
   let noteTimer = 0
   function say(text) {
@@ -240,8 +336,13 @@
         place()
         return
       }
+      const had = current?.id === data.id ? current.questions.length : 0
       current = data
       draft = loadDraft(data)
+      if (data.questions.length !== had) {
+        checked = false
+        step = firstOpen()
+      }
       render()
       place()
       if (focus) panel.focus({ preventScroll: true })
@@ -321,6 +422,7 @@
     act('dismiss')
   }
 
+  panel.addEventListener('pointerdown', () => { touched = Date.now() })
   panel.addEventListener('keydown', event => {
     if (event.isComposing) return
     if (event.key === 'Escape') api.close()
