@@ -562,9 +562,10 @@ def running_lines(item):
 
 
 def runs_shell(item):
-    """True while a Bash command runs, in the turn or as a background shell: the tab's blue dot pulses."""
+    """True while a Bash command runs, in the turn, as a background shell or in a subagent: the tab's blue dot pulses."""
     return (item.get("in_tool") or {}).get("tool") == "Bash" \
-        or any(b.get("type") == "shell" for b in item.get("background") or [])
+        or any(b.get("type") == "shell" for b in item.get("background") or []) \
+        or any(runs_shell(child) for child in item.get("children") or [])
 
 
 def tab_state(session, window):

@@ -1272,6 +1272,8 @@ def test_a_running_bash_command_or_background_shell_marks_the_tab(monkeypatch):
     runs = window_bar.runs_shell
     assert runs({"in_tool": {"tool": "Bash"}}) and runs({"background": [{"type": "subagent"}, {"type": "shell"}]})
     assert not runs({}) and not runs({"in_tool": {"tool": "Read"}, "background": [{"type": "subagent"}]})
+    assert runs({"background": [{"type": "subagent"}], "children": [{"in_tool": None}, {"in_tool": {"tool": "Bash"}}]})
+    assert not runs({"children": [{"in_tool": {"tool": "Read"}, "background": [], "children": []}]})
     base = {"state": "working", "open": [], "unread": 0, "unread_body": None, "tool": ""}
     monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ["%1", "%2"], "@2": ["%1"]})
     monkeypatch.setattr(window_bar, "pane_info", lambda: {

@@ -441,8 +441,8 @@ def running(conn, v) -> dict:
         return {"tools": 0, "subagents": 0}
     calls = [t for t in view.open_tools(conn, v.key) if t["tool"] not in SUBAGENT_TOOLS] \
         if v.row["status"] in ("working", "waiting") else []
-    shells = [t for t in v.background if t.get("type") != "agent"]
-    background_agents = sum(1 for t in v.background if t.get("type") == "agent")
+    shells = [t for t in v.background if t.get("type") not in view.AGENT_TASK_TYPES]
+    background_agents = sum(1 for t in v.background if t.get("type") in view.AGENT_TASK_TYPES)
     return {"tools": len(calls) + len(shells), "subagents": max(v.running_children, background_agents)}
 
 
