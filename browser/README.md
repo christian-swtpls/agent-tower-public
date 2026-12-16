@@ -6,6 +6,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 
 **Tabs for tmux windows**
 - One tab per window; tap to switch, drag a tab to reorder it.
+- **+** after the last tab opens the new-tab form: the new tab comes after the open one and starts in its folder, like `Ctrl + Alt + N`. It stays in view while the tabs scroll, at the right of the bar or at the bottom of the list (tabs at the left); on a phone it scrolls with them.
 - A session dropdown at the left switches the page to another tmux session of the same workspace: folders listed under `workspaces` in Agent Tower's config (e.g. a second identity's `~/research_projects`) are kept apart, so a session started in one sees only that workspace's sessions, waiting dots, Resume list and Tower. Each browser tab keeps its own session in the URL (`?arg=<session>`).
 - Long-press a tab (or right-click, or hold the mouse half a second) for its menu: rename, new tab (Claude, Codex, OpenCode, Shell or Browser, with a session name; Resume a past session; Tower, which brings back the logo tab, shows only while that tab is closed), split side by side or top/bottom, unsplit, close. Single-key shortcuts work while the menu is open.
 - A split tab (2+ panes) shows a small ✕ in the top-right corner of every pane (click or tap). A shell pane closes at once; a pane running Claude or Codex asks first. The page places the buttons from `GET /tmux-windows?layout=<window id>` (tmux's pane geometry) and the terminal's cell size; `close-pane` is a tab action that runs `tmux kill-pane`.
