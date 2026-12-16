@@ -13,10 +13,11 @@ page, tower-seed, the Tower dashboard and hooks) can run from a "live" copy in t
     tower-update --auto      switch to the followed ref if it moved (at most hourly; tower-seed --update runs it)
 
 Only the services whose files changed are restarted; tmux and Chrome never are, so running Claude and Codex
-sessions survive and the page reconnects by itself. A version that needs other Python dependencies or a new
-entrypoint needs a new image instead (`docker compose pull && docker compose up -d`); tower-update says so and
-switches nothing. A live copy built on another image is dropped when the container starts, so a newer image is never
-shadowed by older live code.
+sessions survive and the page reconnects by itself. A version whose code can't run on this image (BLOCKING: other
+Python dependencies, another way to start the services, a higher docker/image-level) needs a new image instead;
+tower-update says which one and switches nothing. Changes to what only runs when the container starts (DEFERRED) don't
+hold the rest back: the code switches, and they come with the next image. A live copy built on another image is
+dropped when the container starts, so a newer image is never shadowed by older live code.
 """
 from __future__ import annotations
 
@@ -46,10 +47,12 @@ STATE = Path(os.environ.get("TOWER_STATE", HOME / ".local" / "share" / "browser-
 REPO = os.environ.get("TOWER_REPO", "christian-swtpls/agent-tower-public")
 SESSION = os.environ.get("TOWER_SESSION", "main")
 
-# Files that only a new image can change: dependencies, the entrypoint, the image build itself.
-IMAGE_ONLY = ("pyproject.toml", "uv.lock", "docker/Dockerfile", "docker/entrypoint.sh", "docker/run-forever.sh",
-              "docker/svc.sh", "docker/tool-shim.sh", "docker/agent-wrapper.sh", "docker/tmux.conf")
-DOCKER_FILES = ("Caddyfile", "tower_seed.py", "tower_update.py", "tower-link", "first-run.md")
+# Only a new image can change these, and the live code needs them: a difference refuses the switch. docker/image-level
+# is a number to raise when live code needs anything else from a new image (docs/releasing.md).
+BLOCKING = ("pyproject.toml", "uv.lock", "docker/svc.sh", "docker/tool-shim.sh", "docker/image-level")
+# Only a new image can change these too, but the live code runs without the change: switch, and say what is missing.
+DEFERRED = ("docker/entrypoint.sh", "docker/run-forever.sh", "docker/agent-wrapper.sh", "docker/tmux.conf")
+DOCKER_FILES = ("Caddyfile", "tower_seed.py", "tower_update.py", "tower-link", "first-run.md", "agent-wrapper.sh")
 
 
 def log(message: str) -> None:
@@ -102,24 +105,49 @@ def fetch() -> None:
     git("fetch", "-q", "--tags", "--force", "origin")
 
 
+def image_file(rel: str) -> Path:
+    """Where the image keeps a file of the repo."""
+    if rel == "docker/tmux.conf":
+        return Path("/etc/tmux.conf")
+    return IMAGE / rel if rel.startswith("docker/") else IMAGE / "src" / rel
+
+
+def image_level(path: Path) -> int:
+    """The number in docker/image-level; images from before the file are level 1."""
+    return int(path.read_text().strip()) if path.exists() else 1
+
+
+def differs(rel: str) -> bool:
+    new, ours = CODE / rel, image_file(rel)
+    if rel == "docker/image-level":
+        return image_level(new) > image_level(ours)   # a newer image runs older code
+    if rel == "docker/agent-wrapper.sh" and ours.exists() and "live/docker/agent-wrapper.sh" in ours.read_text():
+        return False   # this image's wrapper runs the live copy
+    return new.exists() != ours.exists() or (new.exists() and not filecmp.cmp(new, ours, shallow=False))
+
+
 def image_mismatches() -> list[str]:
-    """Files of the checkout that differ from the image and that only a new image can bring."""
-    image_copy = {
-        "pyproject.toml": IMAGE / "src" / "pyproject.toml",
-        "uv.lock": IMAGE / "src" / "uv.lock",
-        "docker/entrypoint.sh": IMAGE / "docker" / "entrypoint.sh",
-        "docker/run-forever.sh": IMAGE / "docker" / "run-forever.sh",
-        "docker/svc.sh": IMAGE / "docker" / "svc.sh",
-        "docker/tool-shim.sh": IMAGE / "docker" / "tool-shim.sh",
-        "docker/agent-wrapper.sh": IMAGE / "docker" / "agent-wrapper.sh",
-        "docker/tmux.conf": Path("/etc/tmux.conf"),
-    }
-    differ = []
-    for rel, ours in image_copy.items():
-        new = CODE / rel
-        if new.exists() != ours.exists() or (new.exists() and not filecmp.cmp(new, ours, shallow=False)):
-            differ.append(rel)
-    return differ
+    """Files of the checkout that differ from the image and without which its code can't run."""
+    return [rel for rel in BLOCKING if differs(rel)]
+
+
+def deferred_changes() -> list[str]:
+    """Files of the checkout that differ from the image and can wait for the next one."""
+    return [rel for rel in DEFERRED if differs(rel)]
+
+
+def image_for_checkout() -> str:
+    """The image to set for the checked-out code. Only releases have one, so an untagged commit gets the newest."""
+    tag = git("describe", "--tags", "--exact-match", "--match", "v*", "HEAD", check=False)
+    if not RELEASE.fullmatch(tag):
+        try:
+            tag = latest_release()
+        except RuntimeError:
+            tag = "latest"
+    name = os.environ.get("TOWER_IMAGE", "").split("@")[0]
+    head, _, last = name.rpartition("/")   # the registry's host may have a port, so cut the tag off the last part
+    name = f"{head}/{last.split(':')[0]}" if head else f"ghcr.io/{REPO}"
+    return f"{name}:{tag}"
 
 
 def build(dest: Path) -> None:
@@ -222,9 +250,11 @@ def switch(ref: str) -> int:
         log(str(error))
         return 1
     if blocked := image_mismatches():
-        log(f"{ref} ({commit}) needs a new image: {', '.join(blocked)} changed. "
-            f"Run `docker compose pull && docker compose up -d` with an image of {ref}. Nothing switched.")
+        log(f"{ref} ({commit}) needs a new image: {', '.join(blocked)} changed. On the host, set the image to "
+            f"{image_for_checkout()} (TOWER_IMAGE in .env, or compose.yaml), then run `docker compose pull && "
+            "docker compose up -d`; that ends running sessions. Nothing switched.")
         return 1
+    deferred = deferred_changes()
     staging = BASE / "live.new"
     build(staging)
     old = current_tree()
@@ -238,7 +268,8 @@ def switch(ref: str) -> int:
         restart(service)
     shown = git("describe", "--tags", "--exact-match", check=False) if ref == "latest" else ""
     log(f"now on {ref}{f' = {shown}' if shown else ''} ({commit}); "
-        f"restarted: {', '.join(services) or 'nothing (no changes)'}")
+        f"restarted: {', '.join(services) or 'nothing (no changes)'}"
+        + (f". Comes with the next image: {', '.join(deferred)}" if deferred else ""))
     return 0
 
 

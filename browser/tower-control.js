@@ -292,7 +292,7 @@
   function updateRow() {
     if (!update?.available) return null
     const last = update.log?.length ? update.log[update.log.length - 1] : ''
-    const failed = /error|fail|refus|cannot|could not/i.test(last)
+    const failed = /error|fail|refus|cannot|could not|nothing switched/i.test(last)
     return [h('dt', {}, 'Update'), h('dd', {},
       button(update.running ? 'Pulling…' : `Pull newest ${update.ref}`, update.running ? null : pullMaster, 'tc-small',
         `Runs tower-update ${update.ref}: the tower then runs ${update.ref} and follows it`),

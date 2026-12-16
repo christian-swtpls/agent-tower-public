@@ -100,6 +100,57 @@ def test_image_only_change_switches_nothing(tu):
     assert "uv.lock" in tu.image_mismatches()
 
 
+def test_startup_changes_do_not_hold_the_code_back(tu, capsys):
+    (tu.CODE / "docker/entrypoint.sh").write_text("e2")
+    (tu.CODE / "docker/agent-wrapper.sh").write_text("w2")
+    (tu.CODE / "browser/window-bar.html").write_text("h2")
+    assert tu.main(["v0.9"]) == 0
+    assert tu.restarted == ["window-bar"]
+    assert (tu.LIVE / "docker/agent-wrapper.sh").read_text() == "w2"
+    last = capsys.readouterr().err.splitlines()[-1]                    # the line Tower control shows
+    assert "now on v0.9" in last and "next image: docker/entrypoint.sh, docker/agent-wrapper.sh" in last
+
+
+def test_wrapper_is_not_deferred_once_the_image_runs_the_live_one(tu):
+    (tu.CODE / "docker/agent-wrapper.sh").write_text("w2")
+    assert "docker/agent-wrapper.sh" in tu.deferred_changes()
+    (tu.IMAGE / "docker/agent-wrapper.sh").write_text((ROOT / "docker/agent-wrapper.sh").read_text())
+    assert "docker/agent-wrapper.sh" not in tu.deferred_changes()
+
+
+def test_image_level(tu):
+    level = tu.CODE / "docker/image-level"
+    level.write_text("1\n")                                            # images without the file are level 1
+    assert tu.image_mismatches() == []
+    level.write_text("2\n")
+    assert tu.main(["v0.9"]) == 1 and not tu.LIVE.exists()
+    (tu.IMAGE / "docker/image-level").write_text("3\n")                # a newer image runs older code
+    assert tu.image_mismatches() == []
+
+
+@pytest.mark.parametrize("env,expected", [
+    (None, "ghcr.io/christian-swtpls/agent-tower-public:v0.9.0"),
+    ("ghcr.io/acme/tower:v0.4.0", "ghcr.io/acme/tower:v0.9.0"),
+    ("localhost:5000/tower", "localhost:5000/tower:v0.9.0"),
+    ("ghcr.io/acme/tower:v0.4.0@sha256:ab", "ghcr.io/acme/tower:v0.9.0"),
+])
+def test_refusal_names_the_image_to_set(tu, monkeypatch, capsys, env, expected):
+    monkeypatch.setattr(tu, "REPO", "christian-swtpls/agent-tower-public")
+    monkeypatch.delenv("TOWER_IMAGE", raising=False)
+    if env:
+        monkeypatch.setenv("TOWER_IMAGE", env)
+    monkeypatch.setattr(tu, "git", lambda *a, **k: "v0.9.0" if a[0] == "describe" else "")
+    (tu.CODE / "uv.lock").write_text("new deps")
+    assert tu.main(["master"]) == 1
+    err = capsys.readouterr().err
+    assert f"set the image to {expected} (" in err and "Nothing switched" in err
+
+
+def test_sysinfo_has_the_same_blocking_files(tu):
+    from agent_tower import sysinfo
+    assert sysinfo.BLOCKING == tu.BLOCKING
+
+
 def test_drop_stale_live_code(tu, monkeypatch):
     monkeypatch.setattr(tu, "image_mismatches", lambda: [])
     assert tu.main(["v0.5"]) == 0

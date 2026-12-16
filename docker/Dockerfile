@@ -69,6 +69,7 @@ COPY browser /opt/browser-tmux
 # first.
 COPY docker/Caddyfile docker/entrypoint.sh docker/run-forever.sh docker/svc.sh docker/first-run.md \
      docker/tower_seed.py docker/tower_update.py docker/tower-link docker/tool-shim.sh docker/agent-wrapper.sh \
+     docker/image-level \
      /opt/agent-tower/docker/
 COPY docker/tmux.conf /etc/tmux.conf
 ARG TOWER_COMMIT=dev
