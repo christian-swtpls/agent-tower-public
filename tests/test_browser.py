@@ -664,7 +664,7 @@ def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_pa
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body><script>ttyd()</script></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css"):
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -892,7 +892,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css"):
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()

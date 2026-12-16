@@ -125,7 +125,7 @@ def test_viewers_only_counts_sixel_clients_on_this_window(monkeypatch):
 def test_page_turns_on_sixel(monkeypatch, tmp_path):
     sys.path.insert(0, str(ROOT / "browser"))
     import window_bar
-    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "web-tabs.js",
+    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "web-tabs.js", "questions-panel.js", "questions-panel.css",
                  "chrome-window.js", "device-tabs.js", "tower-control.js"):
         (tmp_path / name).write_text("")
     (tmp_path / "terminal.html").write_text('<html><head></head><body><script>o={enableSixel:!1,x:1}</script>'

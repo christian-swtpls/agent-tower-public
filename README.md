@@ -356,6 +356,12 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
 - **Hand the user a command:** the [user-run skill](skills/user-run/SKILL.md) opens a split beside the agent with
   the command typed but not run (logins, sudo, MFA). Until the agent closes it, the tab shows needs input with the
   step: `press Enter: <cmd>`, `running: …`, `done (exit N): tell Claude`.
+- **Answer an agent's questions by clicking:** `/questions` (the [questions skill](skills/questions/SKILL.md)), Ctrl+Alt+Q
+  or the tab menu → **Ask for open questions** has the agent collect its open decisions, also ones it settled by
+  assumption. Agents with several decisions for you send them on their own (`ask_user` MCP tool). They show as a list
+  beside the terminal: pick, type, skip or leave it to the agent. The answers are typed into the session as your next
+  message (`[answers #12] 1. Deploy window: tonight · …`) once it is idle. The agent is not blocked meanwhile. For
+  Claude and Codex sessions in a tab; opencode asks in its reply (the Tower cannot tell whether its input box is empty).
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is

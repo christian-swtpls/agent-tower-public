@@ -135,6 +135,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("keys", nargs="*", help="read: session keys whose notifications the user has seen")
     p.add_argument("--unread", action="store_true", help="list: only unread or still open")
     p.add_argument("-n", type=int, default=30)
+    p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
+                                         "show ID, or ask (JSON list on stdin)")
+    p.add_argument("action", choices=("ask", "show", "send", "resend", "dismiss", "deliver", "request", "request-worker"))
+    p.add_argument("args", nargs="*", help="the question list's id; request: a tmux pane")
+    p.add_argument("--json", action="store_true", help="show: as JSON")
+    p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
+    p.add_argument("--session", help="ask: session key (default: the calling session)")
     p = sub.add_parser("tab-rename", help="type /rename NAME into an agent pane once it is idle (agent_set_tab's worker)")
     p.add_argument("pane")
     p.add_argument("name")
@@ -234,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "cron":
         from . import cron
         return cron.cli(cfg, args)
+    elif args.cmd == "questions":
+        from . import questions
+        return questions.cli(cfg, args)
     elif args.cmd == "tab-rename":
         from . import tabs
         return 0 if tabs.rename_when_idle(args.pane, args.name) else 1
@@ -359,9 +369,10 @@ def whoami(conn, pane: str | None = None) -> str | None:
 
 def snapshot(conn, cfg, roots, include_finished=False) -> dict:
     """Everything a supervisor needs in one read: sessions (observed vs reported), signals, background work, runs."""
-    from . import codex_panes, inbox, runs, view
+    from . import codex_panes, inbox, questions, runs, view
     now = time.time()
     notes = inbox.by_session(conn)
+    asked = questions.by_session(conn)
 
     def agent(v):
         r = v.row
@@ -395,6 +406,7 @@ def snapshot(conn, cfg, roots, include_finished=False) -> dict:
             "state": hook_state(v, notes.get(v.key)),
             "running": running(conn, v) if r["kind"] == "session" else None,
             "notifications": notes.get(v.key) if r["kind"] == "session" else None,
+            "questions": asked.get(v.key) if r["kind"] == "session" else None,
         }
     sessions = [agent(v) for v in roots if include_finished or v.is_active]
     delegated: dict[str, list[dict]] = {}

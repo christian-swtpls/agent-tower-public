@@ -128,7 +128,7 @@ def tower_panes():
                               "tools": counts.get("tools", 0), "subagents": counts.get("subagents", 0),
                               "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
-                              "blockers": blockers,
+                              "blockers": blockers, "questions": item.get("questions"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
@@ -591,6 +591,9 @@ def tab_state(session, window):
             "running": running, "shell": any(f.get("shell") for f in found),
             "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
+            # Its list of questions for the user (questions-panel.js), and whether there is an agent to ask for one.
+            "questions": next((f["questions"] for f in found if f.get("questions")), None),
+            "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
 
 
@@ -1376,7 +1379,7 @@ def paste_image(session, data, kind):
 TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
-              "web-tabs.js", "web-tabs.css")
+              "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css")
 
 
 def page_version():
@@ -1395,7 +1398,7 @@ def page():
     for default, wanted in TERMINAL_OPTIONS:
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
-                                                                  "tower-control.css", "web-tabs.css"))
+                                                                  "tower-control.css", "web-tabs.css", "questions-panel.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1413,7 +1416,8 @@ def page():
                  '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icon-192.png">'
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = (ROOT / "window-bar.html").read_text() + "".join(
-        f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js"))
+        f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
+                                                                         "questions-panel.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -1473,6 +1477,37 @@ def tower_cron(action="list", name=None, job=None):
     if not data.get("ok"):
         return HTTPStatus.BAD_REQUEST, data
     return HTTPStatus.OK, tower_cron()[1]
+
+
+def agent_pane(session, window):
+    """The tab's agent to talk to: the selected pane if an agent runs there, else the first one that has one."""
+    tower_panes()
+    info = pane_info()
+    if not re.fullmatch(r"@[0-9]+", str(window or "")):
+        return None
+    rows = run_tmux("list-panes", "-t", f"={session}:{window}", "-F", "#{pane_active}\t#{pane_id}").splitlines()
+    panes = [row.partition("\t")[2] for row in sorted(rows, key=lambda row: not row.startswith("1"))]
+    return next((pane for pane in panes if info.get(pane, {}).get("state", "dead") != "dead"), None)
+
+
+def tower_questions(action, set_id=None, pane=None, answers=None):
+    """`agent-tower questions`: the list a session sent the user (show), what they did with it (send, resend,
+    dismiss), or a request for one (request). The Tower decides; its `text` is shown to the user."""
+    global _tower_cache
+    if action == "request":
+        args = ["request", pane]
+    elif action in ("show", "send", "resend", "dismiss") and type(set_id) is int and set_id > 0:
+        args = [action, str(set_id)] + (["--json"] if action == "show" else [])
+    else:
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown questions action."}
+    try:
+        r = subprocess.run([TOWER, "questions", *args], input=json.dumps({"answers": answers}), capture_output=True,
+                           text=True, timeout=15)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. Your answers are still here."}
+    _tower_cache = (0.0, _tower_cache[1])   # the next poll shows the tab without its dot
+    return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
 
 
 TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"],
@@ -1631,6 +1666,9 @@ def handler(default_session, origin):
                 self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models()})
             elif url.path == "/cron":
                 self.send(*tower_cron())
+            elif url.path == "/questions":
+                set_id = query.get("id", [""])[0]
+                self.send(*tower_questions("show", int(set_id) if re.fullmatch(r"[0-9]{1,12}", set_id) else None))
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state()) if part == "update" else tower_info(part)))
@@ -1693,6 +1731,9 @@ def handler(default_session, origin):
             if url.path == "/cron":
                 self.cron_action()
                 return
+            if url.path == "/questions":
+                self.questions_action()
+                return
             if url.path == "/tower":   # Tower control's "Pull newest master"
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
                     self.send(HTTPStatus.FORBIDDEN, {})
@@ -1738,6 +1779,33 @@ def handler(default_session, origin):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
             self.send(*tower_cron(payload.get("action"), payload.get("name"), payload.get("job")))
+
+        def questions_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 262144:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            action, pane = payload.get("action"), None
+            if action == "show":
+                action = None   # reading is GET
+            if action == "request":
+                try:
+                    pane = agent_pane(resolve_session(payload.get("session"), default_session), payload.get("window"))
+                except (subprocess.SubprocessError, OSError):
+                    pass
+                if pane is None:
+                    self.send(HTTPStatus.CONFLICT, {"text": "No agent runs in this tab."})
+                    return
+            self.send(*tower_questions(action, payload.get("id"), pane, payload.get("answers")))
 
         def push_action(self, action):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

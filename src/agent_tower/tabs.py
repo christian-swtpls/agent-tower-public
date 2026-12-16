@@ -118,7 +118,8 @@ def type_when_idle(pane: str, command: str, timeout: float = 4 * 3600, settle: f
         elif time.monotonic() - since >= settle:
             tmux("send-keys", "-t", pane, "-l", command)
             time.sleep(0.5)   # let the slash-command popup settle before Enter
-            if (_prompt(pane) or "").startswith(command[:40]):   # a long message wraps past the prompt line
+            shown = _prompt(pane) or ""   # its first line: a long message wraps, after a few words in a phone-sized pane
+            if shown.startswith(command[:40]) or (len(shown) >= 15 and command.startswith(shown)):
                 tmux("send-keys", "-t", pane, "Enter")
                 return True
             tmux("send-keys", "-t", pane, "C-u")

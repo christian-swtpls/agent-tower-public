@@ -292,6 +292,22 @@ MIGRATIONS: list[str] = [
         state TEXT NOT NULL
     );
     """,
+    # 18: lists of questions agents sent the user (questions.py), with the answers
+    """
+    CREATE TABLE IF NOT EXISTS question_sets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: the user's drafts and "[answers #12]" name it
+        session_key TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        questions TEXT NOT NULL,            -- JSON [{question, title, why, options: [{label, detail, recommended}], multi}]
+        answers TEXT,                       -- JSON, one per question: {choice: you|skip} or {picked: [index], text}
+        state TEXT NOT NULL,                -- open | answered | delivered | failed | closed
+        answered_at REAL,
+        delivered_at REAL,
+        closed_at REAL,
+        error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS question_sets_session ON question_sets(session_key, state);
+    """,
 ]
 
 
