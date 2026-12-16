@@ -110,6 +110,10 @@ def child_shells(pid: int | None) -> int | None:
     return n
 
 
+# How a background subagent is listed in background_tasks: Claude Code says "subagent"; "agent" is kept as well.
+AGENT_TASK_TYPES = ("agent", "subagent")
+
+
 def verified_background(r: dict) -> list[dict]:
     """Background tasks listed at the last turn end that are plausibly still running.
     Shell/monitor tasks are capped by the live shells under the claude process; agents are trusted."""
@@ -119,8 +123,8 @@ def verified_background(r: dict) -> list[dict]:
         tasks = json.loads(r["background"])
     except Exception:
         return []
-    procs = [t for t in tasks if t.get("type") != "agent"]
-    agents = [t for t in tasks if t.get("type") == "agent"]
+    procs = [t for t in tasks if t.get("type") not in AGENT_TASK_TYPES]
+    agents = [t for t in tasks if t.get("type") in AGENT_TASK_TYPES]
     live = child_shells(r.get("pid"))
     if live is not None:
         procs = procs[:live]
