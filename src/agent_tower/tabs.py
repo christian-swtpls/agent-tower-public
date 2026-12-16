@@ -14,11 +14,13 @@ this package.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
 import sys
 import time
+import uuid
 
 log = logging.getLogger("agent_tower.tabs")
 
@@ -26,6 +28,8 @@ NAME_PATTERN = re.compile(r"[^;\x00-\x1f\x7f]{1,48}")
 AGENTS = ("claude", "codex", "opencode")
 TYPED_RENAME = ("claude", "codex")   # agents that get /rename typed; opencode reads OPENCODE_TITLE
 OPENCODE_TITLE = "@opencode_title"
+OPENCODE_MESSAGE = "@opencode_message"       # what the Tower's plugin inside opencode sends to its session
+OPENCODE_TAKES = "@opencode_takes_messages"  # set by a plugin that can (a session older than it can't)
 PROMPT_LINE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[❯›]")   # Claude ❯, Codex ›
 DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
@@ -39,13 +43,36 @@ def tmux(*args: str) -> str:
         return ""
 
 
+def command_in(pane: str) -> str:
+    """The pane's foreground command, with Codex seen behind its launcher."""
+    command = tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip()
+    return behind_node(tmux("display", "-p", "-t", pane, "#{pane_tty}").strip()) if command == "node" else command
+
+
+def behind_node(tty: str) -> str:
+    """Codex from npm runs behind a `node` launcher, which is all tmux reports: `codex` if that is what it is."""
+    return "codex" if tty and "codex" in _foreground(tty) else "node"
+
+
+def _foreground(tty: str) -> set[str]:
+    try:
+        r = subprocess.run(("ps", "-t", tty.removeprefix("/dev/"), "-o", "stat=,comm="), capture_output=True, text=True,
+                           timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    rows = (line.split(None, 1) for line in r.stdout.splitlines())
+    return {row[1].strip() for row in rows if len(row) == 2 and "+" in row[0]}
+
+
 def window_of(pane: str) -> dict | None:
     """The pane's window: id, name, whether the user locked its name, and how many agent panes it holds."""
     line = tmux("display", "-p", "-t", pane, "#{window_id}\t#{@name_locked}\t#{window_name}").rstrip("\n")
     parts = line.split("\t", 2)
     if len(parts) != 3 or not parts[0].startswith("@"):
         return None
-    commands = tmux("list-panes", "-t", parts[0], "-F", "#{pane_current_command}").split()
+    rows = (line.partition("\t") for line in
+            tmux("list-panes", "-t", parts[0], "-F", "#{pane_current_command}\t#{pane_tty}").splitlines())
+    commands = [behind_node(tty) if command == "node" else command for command, _, tty in rows]
     return {"id": parts[0], "locked": parts[1] == "1", "name": parts[2],
             "agents": sum(1 for c in commands if c in AGENTS)}
 
@@ -65,7 +92,7 @@ def set_tab(pane: str | None, name: str) -> dict:
     if window["agents"] <= 1 and window["name"] != name:
         tmux("rename-window", "-t", window["id"], "--", name)
         renamed_tab = True
-    if tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() == "opencode":
+    if command_in(pane) == "opencode":
         tmux("set-option", "-p", "-t", pane, OPENCODE_TITLE, name)
         title = f"the session is titled {name} within a few seconds"
     else:
@@ -94,7 +121,7 @@ def _prompt(pane: str) -> str | None:
 
 def idle(pane: str) -> bool:
     """Not mid-turn, and the input box holds nothing the user typed."""
-    if tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() not in TYPED_RENAME:
+    if command_in(pane) not in TYPED_RENAME:
         return False
     return _prompt(pane) == ""
 
@@ -126,3 +153,55 @@ def type_when_idle(pane: str, command: str, timeout: float = 4 * 3600, settle: f
             since = None
         time.sleep(poll)
     return False
+
+
+def agent_in(pane: str) -> str | None:
+    """The agent in this pane that a message can be sent to, or None."""
+    command = command_in(pane)
+    if command in TYPED_RENAME:
+        return command
+    if command == "opencode" and tmux("show-options", "-pqv", "-t", pane, OPENCODE_TAKES).strip():
+        return command
+    return None
+
+
+def send_when_idle(pane: str, text: str, timeout: float = 4 * 3600, session: str | None = None) -> bool:
+    """`text` as the user's next message once the agent is idle: typed into Claude and Codex, handed to opencode's
+    plugin, which sends it to `session` (an opencode session id; None: the one on screen)."""
+    if agent_in(pane) == "opencode":
+        return hand_to_opencode(pane, text, timeout=timeout, session=session)
+    return type_when_idle(pane, text, timeout=timeout)
+
+
+def hand_to_opencode(pane: str, text: str, timeout: float, session: str | None = None, poll: float = 1) -> bool:
+    message = {"id": uuid.uuid4().hex, "text": text} | ({"session": session} if session else {})
+
+    def state() -> str | None:
+        try:
+            left = json.loads(tmux("show-options", "-pqv", "-t", pane, OPENCODE_MESSAGE) or "{}")
+        except ValueError:
+            return None
+        return left.get("state", "waiting") if left.get("id") == message["id"] else None
+    deadline = time.monotonic() + timeout
+    while '"text"' in tmux("show-options", "-pqv", "-t", pane, OPENCODE_MESSAGE):   # one at a time
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+    # ASCII: tmux replaces other characters when its client has no UTF-8 locale.
+    tmux("set-option", "-p", "-t", pane, OPENCODE_MESSAGE, json.dumps(message))
+    while (now := state()) == "waiting" and time.monotonic() < deadline:
+        time.sleep(poll)
+    if now == "waiting":   # take it back, unless the plugin takes it at this very moment
+        tmux("set-option", "-pu", "-t", pane, OPENCODE_MESSAGE)
+        time.sleep(poll)
+        now = state()
+    for _ in range(30):
+        if now != "taken":
+            break
+        time.sleep(poll)
+        now = state()
+    if now is not None:
+        tmux("set-option", "-pu", "-t", pane, OPENCODE_MESSAGE)
+    if now == "failed":
+        time.sleep(10)   # the caller tries again
+    return now in ("sent", "taken")   # taken and never confirmed: it may have arrived, and twice is worse

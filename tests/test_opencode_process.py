@@ -34,7 +34,7 @@ def _agent_pid_under_opencode(tmp_path, with_tty: bool) -> list[str]:
     src = str(Path(hook.__file__).resolve().parents[1])
     check = (f"import sys, os; sys.path.insert(0, {src!r}); from agent_tower import hook; "
              "print(hook.agent_pid(opencode=True) == os.getppid(), hook.agent_pid(opencode=True) is None, "
-             "hook.agent_pid() is None)")
+             "hook.agent_pid() != os.getppid())")   # not `is None`: the tests may run inside a Claude session
     # `; true` keeps bash as the parent instead of exec-ing python in its place.
     line = f"{sys.executable} -c \"{check}\" > {out}; true"
     if not with_tty:

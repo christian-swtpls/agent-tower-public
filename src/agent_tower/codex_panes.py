@@ -29,7 +29,7 @@ def find_pane(session_id: str) -> str | None:
     titles = {}
     for line in result.stdout.splitlines():
         fields = line.split("\t", 2)
-        if len(fields) == 3 and fields[1] == "codex":
+        if len(fields) == 3 and fields[1] in ("codex", "node"):   # node: the npm launcher
             titles[fields[0]] = _TITLE_ACTIVITY.sub("", fields[2]).strip()
 
     # Codex truncates the session-id title item to 32 characters, including the ellipsis.

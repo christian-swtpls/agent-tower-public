@@ -361,7 +361,7 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   assumption. Agents with several decisions for you send them on their own (`ask_user` MCP tool). They show as a list
   beside the terminal: pick, type, skip or leave it to the agent. The answers are typed into the session as your next
   message (`[answers #12] 1. Deploy window: tonight · …`) once it is idle. The agent is not blocked meanwhile. For
-  Claude and Codex sessions in a tab; opencode asks in its reply (the Tower cannot tell whether its input box is empty).
+  Claude, Codex and opencode sessions in a tab. Codex needs the Tower's hooks approved once (it asks at its start).
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
