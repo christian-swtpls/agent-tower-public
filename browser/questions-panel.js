@@ -180,9 +180,14 @@
   // Beside the terminal: the terminal gives up `taken` pixels at its right and the panel fills them, wherever the
   // terminal is (tabs on top or at the left, Chrome split beside it). No terminal on screen, no panel.
   function place() {
+    // Measured without the panel's share: in a window made narrow with the panel open that share can be all of it,
+    // and a terminal of 0 px must not be taken for one that is off screen.
+    const { width: given, marginLeft } = terminal.style
+    if (taken) Object.assign(terminal.style, { width: '', marginLeft: '' })
     const box = terminal.getBoundingClientRect()
+    if (taken) Object.assign(terminal.style, { width: given, marginLeft })
     const here = box.width > 0 && box.height > 0
-    const full = box.width + (here ? taken : 0)
+    const full = box.width
     const show = Boolean(current) && here
     const width = show && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
     panel.hidden = !show
@@ -262,7 +267,7 @@
       return
     }
     const typing = document.activeElement?.matches?.('#terminal-container textarea')
-    const covers = terminal.getBoundingClientRect().width < NARROW
+    const covers = terminal.getBoundingClientRect().width + taken < NARROW
     if (closed[set.id] === undefined || set.count > closed[set.id]) {
       if (!(covers && typing)) load(set, false)   // never cover the terminal under someone's fingers
     }
