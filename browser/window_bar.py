@@ -126,7 +126,7 @@ def tower_panes():
                 counts = item.get("running") or {}
                 info[pane] = {"key": item["key"], "state": item.get("state"), "delegated_by": item.get("delegated_by"),
                               "tools": counts.get("tools", 0), "subagents": counts.get("subagents", 0),
-                              "running": running_lines(item),
+                              "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
                               "blockers": blockers,
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
@@ -583,6 +583,12 @@ def running_lines(item):
     return lines
 
 
+def runs_shell(item):
+    """True while a Bash command runs, in the turn or as a background shell: the tab's blue dot pulses."""
+    return (item.get("in_tool") or {}).get("tool") == "Bash" \
+        or any(b.get("type") == "shell" for b in item.get("background") or [])
+
+
 def tab_state(session, window):
     """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
     shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
@@ -603,7 +609,8 @@ def tab_state(session, window):
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
     return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
-            "running": running, "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
+            "running": running, "shell": any(f.get("shell") for f in found),
+            "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
 

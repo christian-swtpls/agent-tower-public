@@ -274,7 +274,8 @@ body.phone-terminal {
 /* Two channels per tab. The dot is the agent's state, one of five: yellow (red after 15 min) when something waits for
    you, blue while it works (generating, in a tool, or background work that resumes by itself), a grey ring when idle,
    grey when stale, a grey square when the agent is gone. The top bar is attention only: yellow / red when you are
-   needed, white when a turn finished since you last looked (that tab's name is bold too). No animation. */
+   needed, white when a turn finished since you last looked (that tab's name is bold too). The only animation: the
+   blue dot pulses while a Bash command or background shell runs. */
 .phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
 .phone-tabs button.phone-tab-needs-input { --tab-state: inset 0 3px 0 #f5d547; }
 .phone-tabs button.phone-long-wait { --tab-state: inset 0 3px 0 #ff5c57; }
@@ -293,6 +294,9 @@ body.phone-terminal {
   box-sizing: border-box;
 }
 .phone-tabs button.phone-tab-working .phone-tab-dot { background: #7fb3ff; }
+.phone-tabs button.phone-tab-working.phone-tab-shell .phone-tab-dot { animation: phone-tab-shell-pulse 1.4s ease-in-out infinite; }
+@keyframes phone-tab-shell-pulse { 50% { opacity: .35; transform: scale(.7); } }
+@media (prefers-reduced-motion: reduce) { .phone-tabs button.phone-tab-working.phone-tab-shell .phone-tab-dot { animation: none; } }
 .phone-tabs button.phone-tab-idle .phone-tab-dot { background: transparent; border: 2px solid #8b8f98; }
 .phone-tabs button.phone-tab-stale .phone-tab-dot { background: #8b8f98; }
 .phone-tabs button.phone-tab-dead .phone-tab-dot { background: transparent; border: 2px solid #8b8f98; border-radius: 2px; }

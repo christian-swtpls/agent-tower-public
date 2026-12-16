@@ -34,7 +34,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   | Dot | State |
   |---|---|
   | yellow (red after 15 min) | needs you: a permission prompt or question is open, a pane set `@needs_you`, or the agent reported a blocker and sits idle |
-  | blue | working: generating, in a tool, or background shells / subagents that resume by themselves (the tooltip says which) |
+  | blue | working: generating, in a tool, or background shells / subagents that resume by themselves (the tooltip says which); it pulses while a Bash command or background shell runs |
   | grey ring | idle: the turn finished, waiting for your next message |
   | grey | stale: says working, but no events for 15 min |
   | grey square | dead: the agent process is gone |

@@ -1137,6 +1137,8 @@
       for (const state of ['working', 'idle', 'stale', 'dead']) {
         button.classList.toggle('phone-tab-' + state, window.state === state && !window.needs_input)
       }
+      // A Bash command or background shell runs: the blue dot pulses.
+      button.classList.toggle('phone-tab-shell', Boolean(window.shell))
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
       button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [cron ? window.index + ' ' + window.name : '', window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'

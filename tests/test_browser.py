@@ -1268,3 +1268,15 @@ def test_renaming_an_opencode_tab_leaves_the_name_for_its_plugin(monkeypatch):
     window_bar.rename_sessions_in_window("s", "@1", "new name")
     assert started == ["%1"]
     assert ("set-option", "-p", "-t", "%2", "@opencode_title", "new name") in calls
+
+
+def test_a_running_bash_command_or_background_shell_marks_the_tab(monkeypatch):
+    runs = window_bar.runs_shell
+    assert runs({"in_tool": {"tool": "Bash"}}) and runs({"background": [{"type": "subagent"}, {"type": "shell"}]})
+    assert not runs({}) and not runs({"in_tool": {"tool": "Read"}, "background": [{"type": "subagent"}]})
+    base = {"state": "working", "open": [], "unread": 0, "unread_body": None, "tool": ""}
+    monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ["%1", "%2"], "@2": ["%1"]})
+    monkeypatch.setattr(window_bar, "pane_info", lambda: {
+        "%1": base | {"key": "a", "shell": False}, "%2": base | {"key": "b", "shell": True}})
+    assert window_bar.tab_state("s", "@1")["shell"] is True
+    assert window_bar.tab_state("s", "@2")["shell"] is False
