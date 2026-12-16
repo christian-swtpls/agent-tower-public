@@ -458,3 +458,4 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   position: relative; left: auto; z-index: auto; flex: none; min-height: 34px; text-align: left; --tab-cover: initial;
 }
 .tabs-side .phone-cron-tab .phone-cron-label { display: inline; }
+.tabs-side .phone-cron-tab .phone-cron-short { display: none; }

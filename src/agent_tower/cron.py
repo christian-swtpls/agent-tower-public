@@ -48,6 +48,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import tomllib
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -400,7 +401,7 @@ def remove_job(name: str, path: Path | None = None, home: Path | None = None) ->
             return {"ok": False, "error": f"no job named {name!r}"}
         write_raw(kept, path)
     if home:
-        drop_report(home, name)   # a job added later under this name starts without the old alert
+        drop_history(home, name)   # a job added later under this name starts without the old alert and runs
     return {"ok": True, "removed": name}
 
 
@@ -481,14 +482,15 @@ def rename_state(home: Path, old: str, new: str) -> None:
             _write_state(home, state)
 
 
-def drop_report(home: Path, name: str) -> None:
+def drop_history(home: Path, name: str) -> None:
     home = Path(home)
     if not (home / STATE_FILE).exists():
         return
     with _locked(home / (STATE_FILE + ".lock")):
         state = read_state(home)
-        if isinstance(state.get(name), dict) and "report" in state[name]:
-            del state[name]["report"]
+        if isinstance(state.get(name), dict) and {"report", "runs"} & state[name].keys():
+            state[name].pop("report", None)
+            state[name].pop("runs", None)
             _write_state(home, state)
 
 
@@ -501,6 +503,36 @@ def update_state(home: Path, name: str, **fields) -> dict:
         state[name] = entry
         _write_state(home, state)
     return entry
+
+
+RUNS_KEPT = 10   # per job, newest last
+
+
+def record_run(home: Path, name: str, at: float | None = None, **fields) -> None:
+    """Keep a job's last runs: `at`, `session` (its Claude session), `result`, `report`. The run started at `at` is
+    updated or added; without `at`, the newest run is updated (a report knows only its job)."""
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = read_state(home)
+        entry = state.setdefault(name, {})
+        runs = entry["runs"] = clean_runs(entry.get("runs"))
+        if at is None:
+            found = runs[-1] if runs else None
+        else:
+            found = next((r for r in runs if r["at"] == at), None)
+            if found is None:
+                found = {"at": at}
+                runs.append(found)
+        if found is None:
+            return
+        found.update(fields)
+        del runs[:-RUNS_KEPT]
+        _write_state(home, state)
+
+
+def clean_runs(runs) -> list[dict]:
+    """The stored runs without unreadable ones (state edited by hand)."""
+    return [r for r in runs if isinstance(r, dict) and _num(r.get("at"))] if isinstance(runs, list) else []
 
 
 def write_log(home: Path, job: str, what: str, now: float | None = None) -> None:
@@ -768,8 +800,9 @@ class Runner:
             background
         self.home.mkdir(parents=True, exist_ok=True)
 
-    def _done(self, job: Job, what: str, now: float, **fields) -> str:
+    def _done(self, job: Job, what: str, now: float, session: str | None = None, **fields) -> str:
         update_state(self.home, job.name, last_run=now, result=what, **fields)
+        record_run(self.home, job.name, now, session=session, result=what)
         write_log(self.home, job.name, what, now)
         return what
 
@@ -791,10 +824,11 @@ class Runner:
         folder = str(Path(job.folder).expanduser())
         if not Path(folder).is_dir():
             return self._done(job, f"failed ({why}): folder {job.folder} does not exist", now, pane=None, window=None)
-        command = (f"claude -n {shlex.quote(tab_name(job.name))} "
+        session = str(uuid.uuid4())   # chosen here, so the run's session is known whatever happens to its tab
+        command = (f"claude --session-id {session} -n {shlex.quote(tab_name(job.name))} "
                    f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
-        return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
+        return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
 
     def _resume(self, job: Job, now: float, why: str) -> str:
@@ -804,6 +838,7 @@ class Runner:
             text = " ".join(with_report_hint(job.name, job.prompt).split())   # typed into a live prompt: one line
             update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
                          pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
+            record_run(self.home, job.name, now, session=job.session, result=f"waiting ({why}) for {pane} to be idle")
             write_log(self.home, job.name, f"waiting ({why}) for its open tab {pane} to be idle", now)
 
             t0 = time.time()
@@ -823,6 +858,7 @@ class Runner:
                         f"failed ({why}): {pane} closed or stayed busy for {DELIVER_TIMEOUT_S // 60} min"
                     fields = {"started": now + time.time() - t0, "grace": TYPED_GRACE_S} if ok else {}
                     update_state(self.home, job.name, pending=False, result=what, **fields)
+                    record_run(self.home, job.name, now, result=what)
                     write_log(self.home, job.name, what)
             if self.background:
                 threading.Thread(target=deliver, daemon=True).start()
@@ -837,7 +873,7 @@ class Runner:
             folder = str(Path.home())
         command = f"claude --resume {job.session} {prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}"
         window, pane = open_tab(job.name, folder, command, self.tmux)
-        return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, pane=pane, window=window,
+        return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, job.session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
 
 
@@ -1002,6 +1038,7 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         text = text[:REPORT_MAX - 1] + "…"
     entry = {"status": status, "message": text, "at": now or time.time()}
     update_state(home, name, report=entry)
+    record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
     return {"ok": True, "name": name, "report": entry}
 
@@ -1043,6 +1080,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             except (subprocess.SubprocessError, OSError):
                 pass
         item["queued"] = bool(st.get("run_requested"))
+        item["runs"] = [{**run, "report": clean_report(run.get("report"))} for run in reversed(clean_runs(st.get("runs")))]
         item["when_text"] = when_text(job.schedule)
         if job.session:
             record = find_session(db_path, job.session) if db_path else None

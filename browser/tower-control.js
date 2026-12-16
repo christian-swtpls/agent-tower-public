@@ -3,7 +3,7 @@
 //             sessions), the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
 //   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): table, add/edit form with the next runs as
 //             you type, a read-only Peek at a job's session (its tab's screen, or its last turns once the tab is
-//             closed: `agent-tower cron peek`), problems in jobs.toml, the run log
+//             closed: `agent-tower cron peek`), its previous runs with their sessions, problems in jobs.toml, the run log
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
 //   System    the rows of `agent-tower system`
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
@@ -184,19 +184,24 @@
   }
 
   // ---- the ⏰ tab: one fixed tab for all cron tabs (named "⏰ …"), which the bar leaves out ----------------------
-  // It shows how many of them work right now, turns yellow when one needs you, and opens the Cron section.
+  // It shows how many jobs there are and how many cron tabs work right now, turns yellow when one needs you, and opens the Cron section.
   let cronTabs = []
   const cronTab = h('button', { type: 'button', class: 'phone-cron-tab' },
-    h('span', {}, '⏰', h('span', { class: 'phone-cron-label' }, ' Cron'), ' ', h('b', {}, '0')),
+    h('span', {}, '⏰', h('span', { class: 'phone-cron-label' }), h('span', { class: 'phone-cron-short' })),
     h('span', { class: 'phone-tab-dot', 'aria-hidden': 'true' }))
   bar.insertBefore(cronTab, bar.querySelector('.phone-tabs-status'))
   function drawCronTab() {
     const active = cronTabs.filter(t => t.state === 'working').length
     const waiting = cronTabs.filter(t => t.needs_input).length
-    cronTab.querySelector('b').textContent = active
+    const jobs = data?.jobs ?? []
+    const paused = jobs.filter(job => job.paused).length
+    const total = `${jobs.length} job${jobs.length === 1 ? '' : 's'}`
+    // With the tabs at the left there is room for words; on top it is running/total. Until the jobs are loaded: only running.
+    cronTab.querySelector('.phone-cron-label').textContent = ` Cron · ${data ? total + ' · ' : ''}${active} running`
+    cronTab.querySelector('.phone-cron-short').textContent = ` ${active}${data ? '/' + jobs.length : ''}`
     cronTab.classList.toggle('phone-tab-needs-input', waiting > 0)
     cronTab.classList.toggle('phone-long-wait', cronTabs.some(t => t.long_wait))
-    cronTab.title = ['Cron jobs', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
+    cronTab.title = ['Cron', data ? total + (paused ? ` (${paused} paused)` : '') : '', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
       `${cronTabs.length} open tab${cronTabs.length === 1 ? '' : 's'}`].filter(Boolean).join('\n')
     cronTab.setAttribute('aria-label', cronTab.title.replaceAll('\n', ', '))
   }
@@ -210,7 +215,7 @@
     if (!cronTabs.length) return null
     return h('section', { class: 'tc-section' },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Open cron tabs'), h('span', { class: 'tc-muted' }, 'click one to go to it')),
-      h('table', { class: 'tc-log' }, h('tbody', {}, cronTabs.map(t => h('tr', {},
+      h('table', { class: 'tc-log tc-runs' }, h('tbody', {}, cronTabs.map(t => h('tr', {},
         h('td', {}, goToTab(t.name, t.id) || t.name),
         h('td', { class: t.needs_input ? 'tc-bad-text' : 'tc-muted' }, t.needs_input ? 'needs you'
           : t.state === 'working' ? 'running' : t.unread ? 'finished, not looked at yet' : 'not running'),
@@ -218,6 +223,7 @@
   }
 
   function markLogo() {
+    drawCronTab()
     cronTab.classList.toggle('tower-control-active', showing && tab === 'cron')
     const home = bar.querySelector('button.phone-tab-home')
     if (!home) return
@@ -714,6 +720,26 @@
     return h('div', {}, parts)
   }
 
+  // ---- a job's earlier runs: when, how it ended, and the session it ran in --------------------------------------
+  let history = null        // the name of the job whose runs are open
+  // Goes to the session's tab while it is open, else brings it back in a new tab.
+  const sessionLink = (id, text) => h('button', { type: 'button', class: 'tc-link',
+    title: 'Goes to its tab, or opens the session again in a new tab', onclick: () => resumeSession({ tool: 'claude', id }) }, text)
+  function runsPanel(job) {
+    return h('div', { class: 'tc-peek' },
+      h('div', { class: 'tc-head' }, h('strong', {}, 'Previous runs: ' + job.name),
+        h('span', { class: 'tc-muted' }, job.session ? 'every run uses the same session' : 'each run has its own session'),
+        job.session ? sessionLink(job.session, 'open session') : null),
+      h('table', { class: 'tc-log tc-runs' }, h('tbody', {}, job.runs.map(run => {
+        const failed = String(run.result || '').startsWith('failed')
+        return h('tr', {},
+          h('td', {}, new Date(run.at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
+          h('td', {}, run.session && run.session !== job.session ? sessionLink(run.session, 'open session') : null),
+          h('td', {}, run.report ? reportLine({ ...run.report, at: 0 }, '')
+            : h('span', { class: failed ? 'tc-result-failed' : 'tc-muted' }, failed ? run.result : 'no report')))
+      }))))
+  }
+
   function table(jobs) {
     const rows = []
     for (const job of jobs) {
@@ -736,7 +762,12 @@
           job.result ? h('span', { class: 'tc-sub' + (failed ? ' tc-result-failed' : ''), title: job.result }, job.result) : null,
           reportLine(job.report, 'tc-sub', job.last_run),
           job.skipped_at && job.skipped_at > (job.last_run || 0) ? h('span', { class: 'tc-sub', title: job.skipped }, 'skipped ' + ago(job.skipped_at)) : null,
-          target ? h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, 'go to its tab') : null),
+          target ? h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, 'go to its tab')
+            : job.runs?.[0]?.session ? sessionLink(job.runs[0].session, 'open last session')
+            : job.session && job.last_run ? sessionLink(job.session, 'open its session') : null,
+          job.runs?.length ? h('div', {}, h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(history === job.name),
+            onclick: () => { history = history === job.name ? null : job.name; draw() } },
+          history === job.name ? 'hide previous runs' : `previous runs (${job.runs.length})`)) : null),
         h('td', { class: 'tc-actions' },
           button(peeking?.name === job.name ? 'Hide peek' : 'Peek', () => togglePeek(job.name),
             'tc-small' + (peeking?.name === job.name ? ' tc-on' : ''),
@@ -745,6 +776,7 @@
           button(job.paused ? 'Resume' : 'Pause', () => act(job.paused ? 'unpause' : 'pause', job.name), 'tc-small'),
           button('Edit', () => openForm(job), 'tc-small'))))
       if (peeking && peeking.name === job.name) rows.push(h('tr', { class: 'tc-peek-row' }, h('td', { colSpan: 6 }, peekPanel())))
+      if (history === job.name && job.runs?.length) rows.push(h('tr', { class: 'tc-peek-row' }, h('td', { colSpan: 6 }, runsPanel(job))))
       if (editing && editing.name === job.name) rows.push(h('tr', {}, h('td', { colSpan: 6 }, form())))
     }
     return h('table', { class: 'tc-table' },

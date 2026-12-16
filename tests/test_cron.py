@@ -184,7 +184,9 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     assert "-d" in new and new[new.index("-t") + 1] == "=main:" and new[new.index("-c") + 1] == str(tmp_path)
     assert new[new.index("-n") + 1] == "⏰ hi"
     [command] = tmux.typed()
-    assert command.startswith("claude -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
+    [run] = cron.read_state(cfg.home)["hi"]["runs"]
+    assert run["at"] == 1000.0 and run["result"] == what
+    assert command.startswith(f"claude --session-id {run['session']} -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
     assert open(prompt_file).read() == cron.with_report_hint("hi", "say hi and stop")
     st = cron.read_state(cfg.home)["hi"]
@@ -240,6 +242,7 @@ def test_resume_types_into_the_open_tab_once_idle(cfg, monkeypatch):
     assert "\n" not in delivered[0][1]
     assert not [c for c in tmux.calls if c[0] == "new-window"]
     assert cron.read_state(cfg.home)["hi"]["pending"] is False
+    assert cron.read_state(cfg.home)["hi"]["runs"] == [{"at": 2000.0, "session": SID, "result": what}]
 
 
 def test_resume_waiting_for_idle_blocks_the_next_run(cfg, monkeypatch):
@@ -673,3 +676,21 @@ def test_rename_keeps_the_report_and_remove_drops_it(cfg, tmp_path, monkeypatch)
     assert cron.remove_job("new", path, home=cfg.home)["ok"]
     cron.add_job("new", "0 8 * * *", "x", folder=str(tmp_path))
     assert cron.listing(cfg.home, FakeTmux(), now=200.0)["failed"] == 0
+
+
+def test_the_last_runs_are_kept_with_their_session_and_report(cfg, tmp_path, monkeypatch):
+    path = tmp_path / "jobs.toml"
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
+    cron.add_job("hi", "0 8 * * *", "x", folder=str(tmp_path))
+    cron.report(cfg.home, "hi", "ok", "before any run")
+    assert cron.read_state(cfg.home)["hi"].get("runs", []) == []
+    for i in range(cron.RUNS_KEPT + 2):
+        cron.Runner(cfg.home, cfg.db, FakeTmux()).run(job(folder=str(tmp_path)), now=1000.0 * (i + 1))
+        cron.report(cfg.home, "hi", "ok", f"run {i}")
+    [listed] = cron.listing(cfg.home, FakeTmux(), now=99999.0)["jobs"]
+    runs = listed["runs"]
+    assert len(runs) == cron.RUNS_KEPT and [r["report"]["message"] for r in runs[:2]] == ["run 11", "run 10"]
+    assert len({r["session"] for r in runs}) == cron.RUNS_KEPT   # a session of its own for every run
+    cron.update_state(cfg.home, "hi", runs=["junk", {"at": "x"}, {"at": 5.0}])
+    assert cron.listing(cfg.home, FakeTmux())["jobs"][0]["runs"] == [{"at": 5.0, "report": None}]
+    assert cron.remove_job("hi", path, home=cfg.home)["ok"] and "runs" not in cron.read_state(cfg.home)["hi"]
