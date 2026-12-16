@@ -60,3 +60,14 @@ def test_one_shot_commands_skip_the_refresh(box, name, args):
 def test_claude_flags_do_not_leak_to_opencode(box):
     # `-p` is Claude's print mode; for opencode it is not a one-shot command, so the refresh runs.
     assert box("opencode", "-p")[0] == "tower-seed --update"
+
+
+def test_live_wrapper_wins_unless_it_does_not_parse(box, tmp_path):
+    live = tmp_path / "home/.local/share/agent-tower/live/docker/agent-wrapper.sh"
+    live.parent.mkdir(parents=True)
+    live.write_text(WRAPPER.read_text())                  # the same wrapper: no loop, the name and arguments survive
+    assert box("codex", "a b") == ["tower-seed --update", "codex a b"]
+    live.write_text('echo "live $(basename "$0") $*" >> "$(dirname "$HOME")/calls.log"; exit 0\n')
+    assert box("claude", "x") == ["live claude x"]
+    live.write_text("if then\n")
+    assert box("claude", "x")[-1] == "claude x"

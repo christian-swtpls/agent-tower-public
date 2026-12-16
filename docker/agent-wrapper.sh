@@ -3,6 +3,12 @@
 # the seed's skill repos and links (tower-seed --update), waiting at most 5 s and at most once every 5 minutes, so a
 # skill pushed to the skill repo is there when the next Claude, Codex or opencode starts. The update is never killed:
 # if it takes longer, it finishes in the background. Then the real CLI runs with the same arguments.
+# The live copy (tower-update) wins over the image's. It is sourced, so $0 still says which agent to start; one that
+# doesn't parse is skipped, so a bad update can't keep agents from starting.
+live=$HOME/.local/share/agent-tower/live/docker/agent-wrapper.sh
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [ -f "$live" ] && bash -n "$live" 2>/dev/null; then
+  . "$live"
+fi
 name=$(basename "$0")
 self_dir=$(cd "$(dirname "$0")" && pwd)
 real=""

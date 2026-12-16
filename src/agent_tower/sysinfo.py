@@ -22,9 +22,8 @@ RELEASE_CACHE = BASE / "release-check.json"
 RELEASE_CHECK_S = 3600
 ACCESS_CHECK_S = 600
 SEED_PULL_WARN_S = 6 * 3600
-# Files only a new image can change (same list as docker/tower_update.py IMAGE_ONLY).
-IMAGE_ONLY = ("pyproject.toml", "uv.lock", "docker/Dockerfile", "docker/entrypoint.sh", "docker/run-forever.sh",
-              "docker/svc.sh", "docker/tool-shim.sh", "docker/agent-wrapper.sh", "docker/tmux.conf")
+# Files that make tower-update refuse a version until there is a new image (same list as docker/tower_update.py).
+BLOCKING = ("pyproject.toml", "uv.lock", "docker/svc.sh", "docker/tool-shim.sh", "docker/image-level")
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -192,13 +191,13 @@ def latest_release(p: Paths, now: float, force: bool = False, current: str | Non
 
 
 def needs_image(p: Paths, current: str | None, target: str) -> bool | None:
-    """True if image-only files differ between the two refs (tower-update would refuse); None if unknown."""
+    """True if blocking files differ between the two refs (tower-update would refuse); None if unknown."""
     code = p.base / "code"
     if not current or not (code / ".git").is_dir():
         return None
     if _run("git", "-C", str(code), "fetch", "-q", "--tags", "--force", "origin", timeout=30) is None:
         return None
-    r = _run("git", "-C", str(code), "diff", "--quiet", current, target, "--", *IMAGE_ONLY)
+    r = _run("git", "-C", str(code), "diff", "--quiet", current, target, "--", *BLOCKING)
     if r is None or r.returncode not in (0, 1):
         return None
     return r.returncode == 1
@@ -222,7 +221,7 @@ def image_row(image: str | None, rel: dict) -> Row:
         return Row("tower", "image", detail)
     latest = rel["latest"]
     if rel.get("image_needs"):
-        return Row("tower", "image", f"{detail} · {latest} needs a new image: set it in compose.yaml, then "
+        return Row("tower", "image", f"{detail} · {latest} needs a new image: set it (TOWER_IMAGE in .env, or compose.yaml), then "
                    "docker compose pull && docker compose up -d (ends running sessions)", rel.get("checked_at"), "warn")
     return Row("tower", "image", f"{detail} · {latest} released; recreate the container when convenient "
                "(tower-update covers the code)", rel.get("checked_at"), "info")
@@ -242,7 +241,8 @@ def code_rows(p: Paths, now: float, check_release: bool) -> list[Row]:
         checked = rel.get("checked_at")
         if rel.get("update"):
             ni = rel.get("needs_image")
-            how = ("new image: docker compose pull && docker compose up -d (ends running sessions)" if ni
+            how = (f"new image: set {rel['latest']} (TOWER_IMAGE in .env, or compose.yaml), then docker compose pull && "
+                   "docker compose up -d (ends running sessions)" if ni
                    else "comes by itself within the hour; now: tower-update latest (sessions survive)"
                    if followed(p) == "latest"
                    else f"run: tower-update {rel['latest']} (sessions survive)" if ni is False

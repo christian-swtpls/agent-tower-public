@@ -7,10 +7,20 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 | Change | How it reaches running towers | Release? |
 |---|---|---|
 | Seed, guide, skills, plugins (a seed repo) | `tower-seed --update`: hourly and on each `claude`/`codex`/`opencode` start | no |
-| Tower code: `browser/`, `src/`, `docker/Caddyfile`, `tower_seed.py`, `tower_update.py`, `tower-link`, `first-run.md` | tag; seeded towers follow the newest release by themselves within the hour (`tower-seed --update` runs `tower-update --auto`), others need `tower-update vX` (or `TOWER_REF`); restarts only changed services, sessions survive | tag only (the image need not change for running towers) |
-| `pyproject.toml`/`uv.lock`, `entrypoint.sh`, `run-forever.sh`, `svc.sh`, `tool-shim.sh`, `agent-wrapper.sh`, `tmux.conf`, `Dockerfile`, system packages, browsers | a new image; recreating the container ends running sessions (files and logins stay in the volume) | yes, and tell users |
+| Tower code: `browser/`, `src/`, `docker/Caddyfile`, `tower_seed.py`, `tower_update.py`, `tower-link`, `first-run.md`, `agent-wrapper.sh` | tag; seeded towers follow the newest release by themselves within the hour (`tower-seed --update` runs `tower-update --auto`), others need `tower-update vX` (or `TOWER_REF`); restarts only changed services, sessions survive | tag only (the image need not change for running towers) |
+| `entrypoint.sh`, `run-forever.sh`, `tmux.conf`, `Dockerfile`, system packages, browsers | the next image; running towers still get the tower code of the same release, and `tower-update` names the changed start-up files it left out | yes |
+| `pyproject.toml`/`uv.lock`, `svc.sh`, `tool-shim.sh`, a higher `docker/image-level` | a new image; recreating the container ends running sessions (files and logins stay in the volume). Until then `tower-update` refuses this version **and every later one** | yes, and tell users |
 
-`tower-update` refuses a version whose image-only files differ from the running image, so it is safe to try.
+`tower-update` refuses a version whose code can't run on the running image, so it is safe to try.
+
+**Raise `docker/image-level` by one when tower code needs something only a new image has**: a file the new
+`entrypoint.sh` writes and the `Caddyfile` imports, say, or a new system package. Nothing else tells running towers.
+If the code can check for it and do without, do that instead: raising the level stops updates on every tower until
+someone recreates its container.
+
+Images before `agent-wrapper.sh` ran the live copy keep their own wrapper until the next image. Towers whose
+`tower-update` is from before this rule still refuse any start-up change. Run the new one once, inside the tower:
+`tower-update master; python3 ~/.local/share/agent-tower/code/docker/tower_update.py master` (the first fetches it).
 
 ## How to release
 
