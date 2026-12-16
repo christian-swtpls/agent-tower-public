@@ -276,3 +276,40 @@ console.log(JSON.stringify([a, b, c]))
     assert out[1]["permission"]["skill"]["docs"] == "allow" and out[1]["permission"]["bash"] == "ask"
     assert out[1]["permission"]["external_directory"] == {"*": "ask", memory: "allow"}
     assert out[2]["permission"]["*"] == "ask"
+
+
+def test_a_message_left_on_the_pane_is_sent_once_when_its_session_is_idle():
+    out = node("""
+const prompts = [], marks = []
+let option = "", answer = {}
+const tmux = async (args) => {
+  if (args[0] === "show-options") return args.at(-1) === "@opencode_message" ? option + "\\n" : ""
+  if (args.at(-2) === "@opencode_message") { option = args.at(-1); marks.push(JSON.parse(option)) }
+  return ""
+}
+const client = { session: { promptAsync: async (req) => { prompts.push(req); return answer } } }
+const tower = createTower({ run: async () => "", client, tmux, env: { TMUX_PANE: "%9" } })
+const leave = (message) => { option = JSON.stringify(message) }
+const created = (id) => tower.event({ event: { type: "session.created", properties: { info: { id, directory: "/w", title: "x" } } } })
+const idle = (id) => tower.event({ event: { type: "session.idle", properties: { sessionID: id } } })
+const user = (id) => tower["chat.message"]({ sessionID: id },
+  { message: { role: "user", agent: "plan", model: { providerID: "p", modelID: "m" } }, parts: [] })
+leave({ id: "1", session: "ses_a", text: "answers" })
+await tower.takeMessage()                     // not a session of this opencode
+await created("ses_a"); await user("ses_a")
+await tower.takeMessage()                     // mid-turn
+const early = prompts.length
+await idle("ses_a"); await created("ses_b")   // another session is on screen: the answers go to the one that asked
+await tower.takeMessage(); await tower.takeMessage()
+leave({ id: "2", text: "button" })            // no session named: the one on screen
+answer = { error: { name: "x" } }
+await tower.takeMessage()
+console.log(JSON.stringify({ early, prompts, marks }))
+""")
+    assert out["early"] == 0
+    text = lambda t: [{"type": "text", "text": t}]   # noqa: E731
+    assert out["prompts"] == [
+        {"path": {"id": "ses_a"}, "body": {"agent": "plan", "model": {"providerID": "p", "modelID": "m"}, "parts": text("answers")}},
+        {"path": {"id": "ses_b"}, "body": {"parts": text("button")}}]
+    assert out["marks"] == [{"id": "1", "state": "taken"}, {"id": "1", "state": "sent"},
+                            {"id": "2", "state": "taken"}, {"id": "2", "state": "failed"}]

@@ -23,6 +23,10 @@
 // Renaming: the Tower cannot type /rename into opencode, so it leaves the wanted name on the tab's pane as the tmux
 // option @opencode_title (agent_set_tab, or the tab renamed in the browser); the plugin looks every few seconds,
 // titles the current session with it through opencode's API, and clears the option.
+// Messages (the user's answers from the questions panel): likewise, as the option @opencode_message, a JSON object
+// {id, session, text}. The plugin sends it to that session (none named: the current one) once it is idle, as the user's
+// next message, and puts {id, state} in its place: "taken" before sending, then "sent" or "failed". What the user has
+// half typed stays as it is. @opencode_takes_messages on the pane says that this plugin can do it.
 
 import { spawn, spawnSync } from "node:child_process"
 import { homedir } from "node:os"
@@ -38,6 +42,8 @@ const TIMEOUT_MS = 5000
 const DEFAULT_TITLE = /^New session - \d{4}-\d\d-\d\dT/
 const TITLE_OPTION = "@opencode_title"
 const TITLE_POLL_MS = 2000
+const MESSAGE_OPTION = "@opencode_message"
+const TAKES_OPTION = "@opencode_takes_messages"
 
 const TOOL_NAMES = {
   bash: "Bash", edit: "Edit", write: "Write", read: "Read", grep: "Grep", glob: "Glob", list: "LS",
@@ -137,6 +143,9 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
   let wantedTitle = env.AGENT_TOWER_TITLE || ""   // the tab's name, for the first session this opencode starts
   let current = ""              // the root session this TUI shows, the one a rename from the Tower is for
   let renaming = false
+  let handing = false
+  const busy = new Set()        // root sessions in a turn
+  const modes = new Map()       // session id -> {agent, model} of the user's latest message, kept for handed ones
 
   const rootOf = (sid) => {
     let id = sid
@@ -200,6 +209,30 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     } catch {
     } finally {
       renaming = false
+    }
+  }
+
+  // The message the Tower left on this pane (MESSAGE_OPTION), if any: send it to its session once that is idle.
+  async function takeMessage() {
+    const pane = env.TMUX_PANE
+    if (handing || !pane) return
+    handing = true
+    try {
+      const left = JSON.parse((await tmux(["show-options", "-pqv", "-t", pane, MESSAGE_OPTION])).trim() || "{}")
+      const sid = left.session || current
+      if (!left.text || !sid || !started.has(sid) || busy.has(sid)) return
+      const mark = (state) => tmux(["set-option", "-p", "-t", pane, MESSAGE_OPTION, JSON.stringify({ id: left.id, state })])
+      await mark("taken")
+      let ok = false
+      try {
+        const answer = await client.session.promptAsync({ path: { id: sid },
+          body: { ...modes.get(sid), parts: [{ type: "text", text: left.text }] } })
+        ok = !answer?.error
+      } catch {}
+      await mark(ok ? "sent" : "failed")
+    } catch {
+    } finally {
+      handing = false
     }
   }
 
@@ -278,12 +311,14 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       }
       case "session.idle": {
         if (!sid) return
+        busy.delete(sid)
         const last = clip(lastText.get(sid), 1500)
         if (parents.get(sid)) send("SubagentStop", sid, { last_assistant_message: last })
         else if (started.has(sid)) send("Stop", sid, { last_assistant_message: last })
         return
       }
       case "session.error":
+        busy.delete(sid)
         if (sid && !parents.get(sid) && props.error?.name === "MessageAbortedError") send("Interrupt", sid, {})
         return
       case "session.deleted": {
@@ -302,6 +337,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     rootOf,
     context,
     takeTitle,
+    takeMessage,
     flush: () => queue,
     event: async ({ event }) => { try { await onEvent(event) } catch {} },
     "chat.message": async (input, output) => {
@@ -309,6 +345,9 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         const sid = input?.sessionID
         if (!sid || parents.get(sid) || output?.message?.role === "assistant") return
         current = sid
+        busy.add(sid)
+        const { agent, model, variant } = output?.message ?? {}
+        modes.set(sid, { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(variant ? { variant } : {}) })
         ensureStarted(sid)
         const prompt = (output?.parts ?? []).filter((p) => p.type === "text" && !p.synthetic)
           .map((p) => p.text).join("\n")
@@ -368,9 +407,14 @@ function defaultRunSync(p) {
 
 // opencode calls every exported function as a plugin, so this is the only export; tests reach the rest through it.
 export const AgentTower = async (input) => {
-  const { context, rootOf, flush, takeTitle, ...hooks } = createTower({ client: input?.client,
+  const { context, rootOf, flush, takeTitle, takeMessage, ...hooks } = createTower({ client: input?.client,
     directory: input?.directory })
-  if (process.env.TMUX_PANE) setInterval(() => { takeTitle() }, TITLE_POLL_MS).unref?.()
+  if (process.env.TMUX_PANE) {
+    // A message left for an opencode that ran here before is not for this one.
+    runTmux(["set-option", "-pqu", "-t", process.env.TMUX_PANE, MESSAGE_OPTION, ";",
+      "set-option", "-p", "-t", process.env.TMUX_PANE, TAKES_OPTION, "1"])
+    setInterval(() => { takeTitle(); takeMessage() }, TITLE_POLL_MS).unref?.()
+  }
   return hooks
 }
 AgentTower.internals = { createTower, makeRunner, toolName, toolInput, applyConfig }

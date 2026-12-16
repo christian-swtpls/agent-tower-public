@@ -2,7 +2,7 @@
 
 The agent sends them with the `ask_user` MCP tool (or `agent-tower questions ask`) and keeps working. The browser bar
 shows them in a panel beside the session's terminal (browser/questions-panel.js); the answers are typed into the
-session as the user's next message once it is idle:
+session (opencode: handed to it by the Tower's plugin) as the user's next message once it is idle:
 
   [answers #12] 1. Deploy window: tonight · 2. Fallback: you decide · 3. Alert: skipped
 
@@ -260,27 +260,26 @@ def dismiss(conn: sqlite3.Connection, set_id: int, *, now: float | None = None) 
 
 
 def pane_of(conn: sqlite3.Connection, key: str) -> str | None:
-    """The tmux pane the session can be typed into, or None: ended, not in tmux, or an agent we don't type into."""
+    """The tmux pane the session can be sent a message in, or None: ended, or not in tmux."""
     from . import codex_panes
     a = conn.execute("SELECT * FROM agents WHERE key=?", (key,)).fetchone()
     if a is None or a["ended_at"]:
         return None
     pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"])
-    if not pane or tabs.tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() not in tabs.TYPED_RENAME:
-        return None
-    return pane
+    return pane if pane and tabs.agent_in(pane) else None
 
 
-def deliver(conn: sqlite3.Connection, set_id: int, *, type_text=tabs.type_when_idle,
+def deliver(conn: sqlite3.Connection, set_id: int, *, type_text=tabs.send_when_idle,
             timeout: float = DELIVER_TIMEOUT_S) -> bool:
     """The detached worker: type the answers once the session is idle, and record how it went. It looks the session up
     again every CHECK_S: after `/clear` or a restart, the agent in that pane is another one, and not asked anything."""
     s = load(conn, set_id)
     if s is None or s["state"] != "answered":
         return False
+    agent = conn.execute("SELECT session_id FROM agents WHERE key=?", (s["session_key"],)).fetchone()
     deadline, ok = time.monotonic() + timeout, False
     while (pane := pane_of(conn, s["session_key"])) and not ok:
-        ok = type_text(pane, message(s), timeout=CHECK_S)
+        ok = type_text(pane, message(s), timeout=CHECK_S, session=agent["session_id"])
         if time.monotonic() >= deadline:
             break
     if ok:
@@ -295,8 +294,10 @@ def deliver(conn: sqlite3.Connection, set_id: int, *, type_text=tabs.type_when_i
 def request(pane: str, *, now: float | None = None, spawn=None) -> dict:
     """The user wants this pane's open questions: ask its agent for them, once it is idle."""
     now = now or time.time()
-    if tabs.tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip() not in tabs.TYPED_RENAME:
-        return {"ok": False, "text": "No Claude or Codex session in this tab."}
+    if tabs.agent_in(pane) is None:
+        old = tabs.command_in(pane) == "opencode"
+        return {"ok": False, "text": "Restart this OpenCode session once: it started before it could take questions." if old
+                else "No Claude, Codex or OpenCode session in this tab."}
     try:
         asked = float(tabs.tmux("show-options", "-p", "-v", "-t", pane, REQUESTED).strip() or 0)
     except ValueError:
@@ -308,7 +309,7 @@ def request(pane: str, *, now: float | None = None, spawn=None) -> dict:
     return {"ok": True, "text": "Asked. The questions open here once the agent has collected them."}
 
 
-def request_worker(pane: str, *, type_text=tabs.type_when_idle) -> bool:
+def request_worker(pane: str, *, type_text=tabs.send_when_idle) -> bool:
     try:
         return type_text(pane, REQUEST, timeout=REQUEST_TIMEOUT_S)
     finally:
@@ -373,7 +374,7 @@ def cli(cfg, args) -> int:
 def ask_for(conn, key: str, questions, *, replace: bool = False, push=None) -> dict:
     """ask(), for a session whose user can see them: checks its tab, and pings if the session has an `input` rule."""
     if questions and pane_of(conn, key) is None:
-        return {"ok": False, "error": "this session has no Claude or Codex tab in the browser terminal, so the panel "
+        return {"ok": False, "error": "this session has no tab in the browser terminal that takes answers, so the panel "
                                       "can't reach you: ask in your reply (or with AskUserQuestion) instead"}
     result = ask(conn, key, questions, replace=replace)
     if result.get("added") and push is not None:

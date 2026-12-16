@@ -142,7 +142,7 @@ def test_delivery_types_into_the_session_and_keeps_answers_it_could_not_type(con
     typed = []
 
     def type_text(ok):
-        return lambda pane, text, timeout: typed.append((pane, text)) or ok
+        return lambda pane, text, timeout, session: typed.append((pane, text)) or ok
     assert not questions.deliver(conn, set_id, type_text=type_text(False), timeout=0)
     assert questions.by_session(conn)["s1"]["state"] == "failed"
     assert open_notes(conn) == ["Your answers were not delivered"]
@@ -165,7 +165,7 @@ def test_another_session_in_the_same_pane_never_gets_the_answers(conn, pane, spa
     set_id = questions.ask(conn, "s1", [ALERT])["id"]
     questions.send(conn, set_id, [{"text": "me"}], spawn=spawned[1])
 
-    def busy_then_cleared(pane, text, timeout):
+    def busy_then_cleared(pane, text, timeout, session):
         store.ingest_hook(conn, hook("SessionEnd", reason="clear"), ctx={"tmux_pane": "%5"}, ts=50)
         store.ingest_hook(conn, hook("SessionStart", sid="s2"), ctx={"tmux_pane": "%5"}, ts=51)
         return False
@@ -253,3 +253,71 @@ def test_request_goes_to_the_selected_agent_pane(monkeypatch):
     window_bar._pane_info["%2"] = {"state": "working"}
     assert window_bar.agent_pane("s", "@1") == "%2"
     assert window_bar.agent_pane("s", "@1; kill-server") is None
+
+
+# ---------------------------------------------------------------- opencode: handed over, not typed
+
+
+@pytest.fixture
+def opencode(pane, monkeypatch):
+    """Pane %5 runs opencode; `plugin` is what its plugin does with the message each time the Tower waits."""
+    pane["command"] = "opencode"
+    pane["options"][tabs.OPENCODE_TAKES] = "1"
+    seen = []
+
+    def tmux(*args):
+        if args[0] == "display":
+            return pane["command"] + "\n"
+        if args[0] == "show-options":
+            return pane["options"].get(args[-1], "")
+        assert args[0] == "set-option", f"nothing is typed into opencode: {args}"
+        if "-pu" in args or "-u" in args:
+            pane["options"].pop(args[-1], None)
+        else:
+            pane["options"][args[-2]] = args[-1]
+        return ""
+
+    def sleep(_):
+        left = json.loads(pane["options"].get(tabs.OPENCODE_MESSAGE) or "{}")
+        if "text" in left and pane.get("plugin"):
+            seen.append(left)
+            pane["options"][tabs.OPENCODE_MESSAGE] = json.dumps({"id": left["id"], "state": pane["plugin"]})
+    monkeypatch.setattr(tabs, "tmux", tmux)
+    monkeypatch.setattr(tabs.time, "sleep", sleep)
+    return pane, seen
+
+
+@pytest.mark.parametrize("plugin, state", [("sent", "delivered"), ("failed", "failed"), (None, "failed")])
+def test_opencode_gets_the_answers_from_its_plugin(conn, opencode, spawned, monkeypatch, plugin, state):
+    pane, seen = opencode
+    pane["plugin"] = plugin
+    monkeypatch.setattr(questions, "CHECK_S", .01)
+    assert questions.ask_for(conn, "s1", [ALERT])["ok"]
+    questions.send(conn, 1, [{"text": "Zoë; me"}], spawn=spawned[1])
+    assert questions.deliver(conn, 1, timeout=0) is (state == "delivered")
+    assert questions.load(conn, 1)["state"] == state
+    assert tabs.OPENCODE_MESSAGE not in pane["options"]   # nothing left for the plugin to find later
+    if plugin:
+        assert [(m["session"], m["text"]) for m in seen] == [("s1", "[answers #1] 1. Alert: Zoë; me")]
+
+
+def test_the_button_asks_the_session_on_screen_in_opencode(opencode, spawned):
+    pane, seen = opencode
+    pane["plugin"] = "sent"
+    assert questions.request("%5", now=1000, spawn=spawned[1])["ok"]
+    assert questions.request_worker("%5")
+    assert [(m.get("session"), m["text"]) for m in seen] == [(None, questions.REQUEST)]
+
+
+def test_an_opencode_older_than_the_plugin_is_told_to_restart(conn, opencode, spawned):
+    pane, _ = opencode
+    del pane["options"][tabs.OPENCODE_TAKES]
+    assert "Restart" in questions.request("%5", now=1000, spawn=spawned[1])["text"]
+    assert "ask in your reply" in questions.ask_for(conn, "s1", [ALERT])["error"]
+
+
+@pytest.mark.parametrize("foreground, agent", [({"node", "codex"}, "codex"), ({"node"}, None)])
+def test_codex_is_found_behind_its_node_launcher(pane, monkeypatch, foreground, agent):
+    pane["command"] = "node"
+    monkeypatch.setattr(tabs, "_foreground", lambda tty: foreground)
+    assert tabs.agent_in("%5") == agent
