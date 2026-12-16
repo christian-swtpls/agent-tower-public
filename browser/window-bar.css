@@ -319,6 +319,18 @@ body.phone-terminal {
   --tab-cover: 0 0 0 6px #181b20, calc(-8px - var(--bar-pad-left)) 0 0 6px #181b20;
 }
 .phone-tabs:has(.phone-tab-home) button.phone-cron-tab { left: calc(var(--home-width) + 6px); z-index: 1; --tab-cover: 0 0 0 6px #181b20; }
+/* "+" (new tab) comes after the last tab and is pinned at the bar's right while the tabs scroll under it. */
+.phone-tabs button.phone-tab-plus {
+  position: sticky; right: 0; z-index: 1; box-sizing: border-box; width: 44px; padding: 0; justify-content: center;
+  color: #9aa3b0; --tab-cover: 0 0 0 6px #181b20, 8px 0 0 6px #181b20;
+}
+.phone-tabs button.phone-tab-plus:hover { color: #eaedf2; }
+.phone-tabs button.phone-tab-plus > span:first-child { font-size: 22px; font-weight: 500; line-height: 1; }
+.phone-tab-plus .phone-tab-plus-label { display: none; }
+/* On a phone a third pinned button would leave room for one tab: there "+" scrolls with the tabs, at their end. */
+@container (max-width: 480px) {
+  .phone-tabs button.phone-tab-plus { position: relative; right: auto; --tab-cover: initial; }
+}
 /* A very narrow bar (a phone with the session list beside it) has no room for two pinned tabs: only the logo stays. */
 @container (max-width: 300px) {
   .phone-tabs button.phone-cron-tab.phone-cron-tab.phone-cron-tab { position: relative; left: auto; --tab-cover: initial; }
@@ -460,3 +472,9 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 }
 .tabs-side .phone-cron-tab .phone-cron-label { display: inline; }
 .tabs-side .phone-cron-tab .phone-cron-short { display: none; }
+/* "+" is one line with its name, pinned at the list's bottom. */
+.tabs-side .phone-tabs button.phone-tab-plus {
+  position: sticky; right: auto; bottom: 0; flex: none; width: 100%; min-height: 34px; padding: 0 10px; gap: 8px; justify-content: flex-start;
+  --tab-cover: 0 0 0 5px #181b20, 0 8px 0 5px #181b20;
+}
+.tabs-side .phone-tab-plus .phone-tab-plus-label { display: inline; }

@@ -204,7 +204,14 @@
   const status = document.createElement('span')
   status.className = 'phone-tabs-status'
   status.setAttribute('role', 'status')
-  bar.append(status)
+  // "+": a new tab beside the open one. Last in the bar, and it stays at the bar's end while the tabs scroll under it.
+  const plus = document.createElement('button')
+  plus.type = 'button'
+  plus.className = 'phone-tab-plus'
+  plus.title = 'New tab'
+  plus.setAttribute('aria-label', plus.title)
+  plus.innerHTML = '<span aria-hidden="true">+</span><span class="phone-tab-plus-label" aria-hidden="true">New tab</span>'
+  bar.append(status, plus)
   const menu = document.querySelector('.phone-tab-menu')
   const options = menu.querySelector('.phone-tab-options')
   const rename = menu.querySelector('.phone-tab-rename')
@@ -629,6 +636,20 @@
     menu.showModal()
   }
 
+  // The bar's "+": the new-tab form straight away, for a tab after the open one and in its folder.
+  function openNewTab() {
+    const active = windows.find(window => window.active)
+    if (!active) return
+    openMenu(active.id)
+    if (!menu.open) return
+    menu.querySelector('h2').textContent = 'New tab'
+    const where = menu.querySelector('.phone-tab-model')
+    where.textContent = `After “${active.name}”, in its folder`
+    where.hidden = false
+    options.querySelector('[data-action="new-form"]').click()
+  }
+  plus.addEventListener('click', openNewTab)
+
   // From the tab menu or Ctrl+Alt+Q. Another tab's questions open once that tab is selected.
   async function openQuestions(tab) {
     if (menu.open) menu.close()
@@ -1005,7 +1026,7 @@
     if (position) {
       const edge = 30
       const at = side ? drag.y : drag.x
-      const step = at < pinnedEnd() + edge ? -8 : at > bounds.end - edge ? 8 : 0
+      const step = at < pinnedEnd() + edge ? -8 : at > freeEnd() - edge ? 8 : 0
       if (step) bar.scrollBy(side ? 0 : step, side ? step : 0)
       const length = bounds.far - bounds.near - 10 + 'px'
       Object.assign(marker.style, side
@@ -1245,6 +1266,8 @@
     if (clock && getComputedStyle(clock).position === 'sticky') pinned.push(clock)
     return Math.max(along(bar).start, ...pinned.map(button => along(button).end))
   }
+  // Where they end: at the "+" while it is pinned, else at the bar's own end.
+  const freeEnd = () => getComputedStyle(plus).position === 'sticky' ? along(plus).start : along(bar).end
   // Scroll a tab into the part of the bar the pinned tabs leave free; a pinned one is always in view.
   function revealTab(id, behavior = 'auto') {
     const tab = windows.find(window => window.id === id)
@@ -1252,14 +1275,16 @@
     const start = pinnedEnd() + 6
     const bounds = along(bar)
     const box = along(buttons.get(id))
-    bar.style.scrollPadding = sideTabs() ? `${start - bounds.start}px 0 0` : `0 0 0 ${start - bounds.start}px`
+    const end = freeEnd() - 6
+    bar.style.scrollPadding = sideTabs() ? `${start - bounds.start}px 0 ${bounds.end - end}px`
+      : `0 ${bounds.end - end}px 0 ${start - bounds.start}px`
     // A tab wider than the free part shows its start (its name), not its end.
-    const fits = box.end - box.start <= bounds.end - start
+    const fits = box.end - box.start <= end - start
     buttons.get(id).scrollIntoView({ block: 'nearest', inline: fits || sideTabs() ? 'nearest' : 'start', behavior })
   }
 
   function hiddenWaitingTabs() {
-    const { end } = along(bar)
+    const end = freeEnd()
     const start = pinnedEnd()
     return shownWindows().filter(window => window.needs_input && !isPinned(window)).map(window => buttons.get(window.id)).filter(button => {
       const box = button && along(button)
