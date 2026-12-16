@@ -225,6 +225,23 @@ def notify_user(ctx: Context, message: str, title: str | None = None, buttons: l
 
 
 @mcp.tool()
+def ask_user(ctx: Context, questions: list[dict | str], replace: bool = False, agent_key: str | None = None) -> dict:
+    """Show the user a list of questions as a clickable panel beside this session's terminal (see the questions skill).
+    Use it when you have two or more decisions for them, or when they ask for your open questions. It returns at once
+    and blocks nothing: go on with work that doesn't depend on the answers, or end your turn. The answers arrive as the
+    user's next message: "[answers #12] 1. Deploy window: tonight · 2. Fallback: you decide · 3. Alert: skipped".
+    Each question: {"title": "Deploy window" (1-3 words, names it in the answers), "question": "When should it go out?",
+    "why": one line the user needs to decide, "options": [{"label", "detail", "recommended": true}], "multi": false}.
+    They can always type their own answer, skip, or leave it to you, so don't add such options; no options makes it a
+    text question. Recommend at most one option (several with multi), and only if you mean it.
+    Calling again while questions are open adds to them; replace=true starts over, with [] it withdraws them (do that
+    when the user answered in the chat)."""
+    from . import questions as q
+    with _conn() as conn:
+        return q.ask_for(conn, _session(conn, _key(conn, agent_key, ctx)), questions, replace=replace, push=push)
+
+
+@mcp.tool()
 def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None = None, delay_s: float | None = None,
                once: bool = False, hours: float | None = 24, note: str | None = None, everyone: bool = False,
                agent_key: str | None = None) -> dict:

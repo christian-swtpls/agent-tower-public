@@ -26,7 +26,12 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   ```
 
   The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
-- On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `B` Browser, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `B` Browser, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `Q` questions, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- **Questions panel** (`questions-panel.js`): an agent's list of questions opens beside its terminal, or over it on a
+  narrow screen. It never takes the keyboard, and while you type in a narrow terminal it waits behind a yellow chip.
+  ✕ closes it and keeps your answers in this browser; the chip, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
+  Ctrl/Cmd+Enter sends. With no questions open, the same key asks the agent for its open ones. Answers that could not
+  be typed into the session stay in the panel with **Send again**.
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 

@@ -407,7 +407,7 @@ def _record(conn, session_key: str | None, kind: str, body: str, now: float, out
     if not session_key:
         return
     try:
-        target = inbox.latest(conn, session_key, inbox.BLOCKING if kind == "input" else ("turn_done",)) \
+        target = inbox.latest(conn, session_key, (*inbox.BLOCKING, inbox.QUESTIONS) if kind == "input" else ("turn_done",)) \
             if kind in ("input", "done") else None
         if target is not None:
             conn.execute("UPDATE notifications SET push=? WHERE id=?", (outcome, target["id"]))

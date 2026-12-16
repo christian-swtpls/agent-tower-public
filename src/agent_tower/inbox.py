@@ -1,13 +1,15 @@
 """Notifications: what each session asked of the user, and whether the user has seen it.
 
-Written by hooks only, never from an agent's own reports, so they hold without the agent's cooperation.
+Written by hooks only (except `questions`), never from an agent's own reports, so they hold without the agent's cooperation.
 
   permission  a permission prompt is open (PermissionRequest, or a permission_prompt Notification)
   question    the agent asked through AskUserQuestion or ExitPlanMode, or an MCP elicitation dialog is open
   turn_done   a turn finished; the body is the agent's last question, else the first line of its last message
+  questions   the agent sent the user a list of questions (questions.py, the ask_user tool); the one kind no hook
+              writes or closes: it outlives turns, until the user answers or dismisses it or the agent withdraws it
   ping        a push the agent sent itself (notify_user)
 
-permission and question stay *open* until answered (resolved_at): they put the dot on the session's tab.
+permission, question and questions stay *open* until answered (resolved_at): they put the dot on the session's tab.
 turn_done and ping stay *unread* until the user has the tab open (read_at): they make the tab bold.
 Rows older than KEEP_S are deleted.
 """
@@ -18,6 +20,7 @@ import sqlite3
 from typing import Iterable
 
 BLOCKING = ("permission", "question")
+QUESTIONS = "questions"   # not in BLOCKING: a finished turn or a new prompt must not close it
 UNREAD = ("turn_done", "ping")
 INPUT_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 # A subagent's permission prompt, shown on its main session (opencode: the TUI is blocked on it). Pushes about it
@@ -153,7 +156,7 @@ def by_session(conn: sqlite3.Connection, keys: Iterable[str] | None = None) -> d
     def entry(key):
         return out.setdefault(key, {"open": [], "unread": 0, "unread_body": None, "unread_at": None})
     for r in conn.execute("SELECT session_key, kind, body, created_at FROM notifications"
-                          f" WHERE resolved_at IS NULL AND kind IN ('permission','question'){where} ORDER BY id",
+                          f" WHERE resolved_at IS NULL AND kind IN ('permission','question','questions'){where} ORDER BY id",
                           keys or ()):
         entry(r["session_key"])["open"].append({"kind": r["kind"], "body": r["body"], "since": r["created_at"]})
     for r in conn.execute("SELECT session_key, body, created_at FROM notifications"
@@ -168,7 +171,7 @@ def by_session(conn: sqlite3.Connection, keys: Iterable[str] | None = None) -> d
 def recent(conn: sqlite3.Connection, limit: int = 30, unread_only: bool = False) -> list[dict]:
     """Newest first, for the 🔔 inbox: unread or still open, or everything with unread_only=False."""
     where = " WHERE (read_at IS NULL AND kind IN ('turn_done','ping')) OR (resolved_at IS NULL AND kind IN" \
-            " ('permission','question'))" if unread_only else ""
+            " ('permission','question','questions'))" if unread_only else ""
     return [dict(r) for r in conn.execute(f"SELECT * FROM notifications{where} ORDER BY id DESC LIMIT ?", (limit,))]
 
 

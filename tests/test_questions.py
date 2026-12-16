@@ -1,0 +1,255 @@
+"""Questions for the user (questions.py): asking, answering once, what is typed into the session, and the browser bar."""
+import json
+import sys
+from http import HTTPStatus
+from pathlib import Path
+
+import pytest
+from conftest import hook
+
+from agent_tower import cli, inbox, questions, store, tabs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "browser"))
+import window_bar  # noqa: E402
+
+from test_browser import post  # noqa: E402
+
+DEPLOY = {"title": "Deploy", "question": "When should it go out?", "why": "It restarts the sync.",
+          "options": [{"label": "Today", "detail": "after a dry run", "recommended": True}, "Next week"]}
+CHECKS = {"title": "Checks", "question": "Which checks?", "multi": True,
+          "options": [{"label": "Parity", "recommended": True}, {"label": "Latency", "recommended": True}, "Manual"]}
+ALERT = {"title": "Alert", "question": "Who gets the alert?"}
+
+
+def open_notes(conn, key="s1"):
+    return [n["body"] for n in inbox.by_session(conn).get(key, {"open": []})["open"]]
+
+
+@pytest.fixture
+def spawned():
+    calls = []
+    return calls, lambda *args: calls.append(args)
+
+
+@pytest.fixture
+def pane(conn, monkeypatch):
+    """Session s1 runs Claude in pane %5."""
+    store.ingest_hook(conn, hook("SessionStart"), ctx={"tmux_pane": "%5"}, ts=1)
+    state = {"command": "claude", "options": {}}
+
+    def tmux(*args):
+        if args[0] == "display":
+            return state["command"] + "\n"
+        if args[0] == "show-options":
+            return state["options"].get(args[-1], "")
+        if args[0] == "set-option":
+            if "-u" in args:
+                state["options"].pop(args[-1], None)
+            else:
+                state["options"][args[-2]] = args[-1]
+        return ""
+    monkeypatch.setattr(tabs, "tmux", tmux)
+    return state
+
+
+def test_asking_opens_a_dot_that_outlives_turns_and_prompts(conn):
+    r = questions.ask(conn, "s1", [DEPLOY, ALERT], now=10)
+    assert r["open_questions"] == 2 and open_notes(conn) == ["2 questions for you"]
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Asked."), ts=11)
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="one more thing"), ts=12)
+    assert open_notes(conn) == ["2 questions for you"]
+    assert questions.by_session(conn) == {"s1": {"id": r["id"], "count": 2, "state": "open"}}
+
+
+def test_asking_again_adds_and_keeps_the_order_the_user_already_answers_in(conn):
+    first = questions.ask(conn, "s1", [DEPLOY], now=10)
+    second = questions.ask(conn, "s1", [DEPLOY, ALERT], now=20)
+    assert second["id"] == first["id"] and second["added"] == 1
+    assert [q["title"] for q in questions.load(conn, first["id"])["questions"]] == ["Deploy", "Alert"]
+    assert open_notes(conn) == ["2 questions for you"]
+
+
+def test_replace_starts_over_and_an_empty_list_withdraws(conn, spawned):
+    old = questions.ask(conn, "s1", [DEPLOY])["id"]
+    new = questions.ask(conn, "s1", [ALERT], replace=True)["id"]
+    assert new != old and open_notes(conn) == ["1 question for you"]
+    assert questions.send(conn, old, [{"picked": [0]}], spawn=spawned[1])["gone"]
+    assert questions.ask(conn, "s1", [], replace=True) == {"ok": True, "withdrawn": True}
+    assert open_notes(conn) == [] and questions.by_session(conn) == {} and spawned[0] == []
+
+
+@pytest.mark.parametrize("bad", [
+    "text", [], [{}], [{"question": " "}], [{"question": "a?", "options": [{}]}], [{"question": "a?", "options": "yes"}],
+    [{"question": "a?", "options": [str(i) for i in range(9)]}], [{"question": f"{i}?"} for i in range(21)],
+    [{"question": "a?", "options": [{"label": "x", "recommended": True}, {"label": "y", "recommended": True}]}]])
+def test_bad_questions_are_refused_and_leave_nothing_behind(conn, bad):
+    with pytest.raises(ValueError):
+        questions.ask(conn, "s1", bad)
+    assert questions.by_session(conn) == {} and open_notes(conn) == []
+    assert not conn.in_transaction
+
+
+def test_answers_are_taken_once_and_typed_as_one_line(conn, spawned):
+    calls, spawn = spawned
+    set_id = questions.ask(conn, "s1", [DEPLOY, CHECKS, ALERT, {"question": "Anything else?"}])["id"]
+    answers = [{"picked": [0], "text": "before 18:00"}, {"picked": [1, 0]}, {"choice": "you"}, {"choice": "skip"}]
+    assert questions.send(conn, set_id, answers, spawn=spawn)["ok"]
+    assert questions.send(conn, set_id, answers, spawn=spawn)["gone"]
+    assert calls == [("deliver", str(set_id))] and open_notes(conn) == []
+    assert questions.message(questions.load(conn, set_id)) == (
+        f"[answers #{set_id}] 1. Deploy: Today + before 18:00 · 2. Checks: Parity + Latency · 3. Alert: you decide"
+        " · 4. Anything else?: skipped")
+
+
+@pytest.mark.parametrize("answers", [
+    None, [{"picked": [5]}], [{"picked": [0, 1]}], [{"picked": ["0"]}], [{"picked": [True]}], [{}, {}]])
+def test_answers_that_do_not_fit_are_refused_and_the_questions_stay_open(conn, spawned, answers):
+    set_id = questions.ask(conn, "s1", [DEPLOY])["id"]
+    assert not questions.send(conn, set_id, answers, spawn=spawned[1])["ok"]
+    assert questions.load(conn, set_id)["state"] == "open" and spawned[0] == []
+
+
+def test_questions_added_while_the_user_answers_are_not_sent_unseen(conn, spawned):
+    set_id = questions.ask(conn, "s1", [DEPLOY])["id"]
+    questions.ask(conn, "s1", [ALERT])
+    assert questions.send(conn, set_id, [{"picked": [0]}], spawn=spawned[1])["grown"]
+    assert questions.load(conn, set_id)["state"] == "open"
+
+
+def test_long_or_multiline_answers_are_read_with_the_cli_instead(conn, spawned, cfg, capsys, monkeypatch):
+    for text in ("x" * 600, "first\nsecond"):
+        set_id = questions.ask(conn, "s1", [ALERT])["id"]
+        questions.send(conn, set_id, [{"text": text}], spawn=spawned[1])
+        typed = questions.message(questions.load(conn, set_id))
+        assert "\n" not in typed and len(typed) < 200 and f"agent-tower questions show {set_id}" in typed
+    monkeypatch.setattr(cli, "load_config", lambda *a, **k: cfg, raising=False)
+    args = type("A", (), {"action": "show", "args": [str(set_id)], "json": False})
+    assert questions.cli(cfg, args) == 0
+    assert "Who gets the alert?\n   Answer: first\n   second" in capsys.readouterr().out
+
+
+def test_typed_text_has_no_control_characters_and_no_trailing_semicolon(conn, spawned):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    questions.send(conn, set_id, [{"text": "me\x1b[31m\r\x03;"}], spawn=spawned[1])
+    typed = questions.message(questions.load(conn, set_id))
+    assert typed.isprintable() and typed.endswith("; ")
+
+
+def test_delivery_types_into_the_session_and_keeps_answers_it_could_not_type(conn, pane, spawned):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    assert not questions.deliver(conn, set_id, type_text=lambda *a, **k: pytest.fail("not answered yet"))
+    questions.send(conn, set_id, [{"text": "me"}], spawn=spawned[1])
+    typed = []
+
+    def type_text(ok):
+        return lambda pane, text, timeout: typed.append((pane, text)) or ok
+    assert not questions.deliver(conn, set_id, type_text=type_text(False), timeout=0)
+    assert questions.by_session(conn)["s1"]["state"] == "failed"
+    assert open_notes(conn) == ["Your answers were not delivered"]
+    assert questions.resend(conn, set_id, spawn=spawned[1])["ok"] and not questions.resend(conn, set_id, spawn=spawned[1])["ok"]
+    assert questions.deliver(conn, set_id, type_text=type_text(True))
+    assert open_notes(conn) == []
+    assert typed[-1] == ("%5", f"[answers #{set_id}] 1. Alert: me") and questions.by_session(conn) == {}
+    assert not questions.deliver(conn, set_id, type_text=lambda *a, **k: pytest.fail("typed twice"))
+
+
+def test_a_shell_left_after_the_agent_never_gets_the_answers(conn, pane, spawned):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    questions.send(conn, set_id, [{"text": "rm -rf /"}], spawn=spawned[1])
+    pane["command"] = "bash"
+    assert not questions.deliver(conn, set_id, type_text=lambda *a, **k: pytest.fail("typed into a shell"))
+    assert questions.load(conn, set_id)["error"] == "the session is gone"
+
+
+def test_another_session_in_the_same_pane_never_gets_the_answers(conn, pane, spawned):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    questions.send(conn, set_id, [{"text": "me"}], spawn=spawned[1])
+
+    def busy_then_cleared(pane, text, timeout):
+        store.ingest_hook(conn, hook("SessionEnd", reason="clear"), ctx={"tmux_pane": "%5"}, ts=50)
+        store.ingest_hook(conn, hook("SessionStart", sid="s2"), ctx={"tmux_pane": "%5"}, ts=51)
+        return False
+    assert not questions.deliver(conn, set_id, type_text=busy_then_cleared)
+    assert questions.load(conn, set_id)["state"] == "failed"
+
+
+def test_dismiss_closes_without_telling_the_agent(conn, spawned):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    assert questions.dismiss(conn, set_id)["ok"] and not questions.dismiss(conn, set_id)["ok"]
+    assert open_notes(conn) == [] and questions.by_session(conn) == {}
+
+
+def test_a_session_without_a_tab_is_told_to_ask_in_its_reply(conn, pane):
+    assert questions.ask_for(conn, "s1", [ALERT])["ok"]
+    pane["command"] = "node"
+    assert "ask in your reply" in questions.ask_for(conn, "s1", [ALERT])["error"]
+
+
+def test_request_asks_the_agent_once_while_it_is_busy(pane, spawned):
+    calls, spawn = spawned
+    assert questions.request("%5", now=1000, spawn=spawn)["ok"] and questions.request("%5", now=1001, spawn=spawn)["ok"]
+    assert calls == [("request-worker", "%5")]
+    assert questions.request_worker("%5", type_text=lambda pane, text, timeout: text == questions.REQUEST)
+    questions.request("%5", now=1002, spawn=spawn)
+    assert len(calls) == 2
+    pane["command"] = "bash"
+    assert not questions.request("%5", now=9999, spawn=spawn)["ok"]
+
+
+@pytest.mark.parametrize("width, sent", [(80, True), (32, True), (10, False)])
+def test_typing_is_recognised_in_a_narrow_pane(monkeypatch, width, sent):
+    """The prompt shows only the first screen line of a wrapped message; too little of it is not proof enough."""
+    text, box, keys = "[answers #12] 1. Deploy window: Today", {"text": ""}, []
+
+    def tmux(*args):
+        if args[0] == "display":
+            return "%5\n" if args[-1] == "#{pane_id}" else "claude\n"
+        if args[0] == "capture-pane":
+            return "❯ " + box["text"][:width].rstrip() + "\n"
+        keys.append(args[-1])
+        box["text"] = args[-1] if "-l" in args else ""
+        return ""
+    monkeypatch.setattr(tabs, "tmux", tmux)
+    monkeypatch.setattr(tabs.time, "sleep", lambda s: None)
+    assert tabs.type_when_idle("%5", text, timeout=.05, settle=0, poll=0) is sent
+    assert ("Enter" in keys) is sent
+
+
+def test_status_json_and_the_tab_carry_the_questions(conn, pane, monkeypatch):
+    set_id = questions.ask(conn, "s1", [ALERT])["id"]
+    assert questions.by_session(conn)["s1"]["id"] == set_id
+    monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ("%5",), "@2": ("%6",)})
+    monkeypatch.setattr(window_bar, "_pane_info", {"%5": {
+        "key": "s1", "state": "needs_you", "open": ["1 question for you"], "unread": 0, "unread_body": None,
+        "questions": {"id": set_id, "count": 1, "state": "open"}}})
+    tab = window_bar.tab_state("s", "@1")
+    assert tab["questions"]["id"] == set_id and tab["agent"] and tab["line"] == "1 question for you"
+    other = window_bar.tab_state("s", "@2")
+    assert other["questions"] is None and not other["agent"]
+
+
+def test_endpoint_checks_the_origin_and_passes_only_known_actions(monkeypatch):
+    ran = []
+
+    def run(args, **kw):
+        ran.append((args[1:], json.loads(kw["input"])))
+        return type("R", (), {"stdout": json.dumps({"ok": True, "text": "sent"}), "returncode": 0})
+    monkeypatch.setattr(window_bar.subprocess, "run", run)
+    body = {"action": "send", "id": 3, "answers": [{"picked": [0]}]}
+    assert post("/questions", body, origin="https://evil.example")[0] == HTTPStatus.FORBIDDEN
+    for bad in ({"action": "deliver", "id": 3}, {"action": "show", "id": 3}, {"action": "send", "id": "3"},
+                {"action": "send", "id": True}, {"action": "send"}):
+        assert post("/questions", bad)[0] == HTTPStatus.BAD_REQUEST
+    assert ran == []
+    assert post("/questions", body) == (HTTPStatus.OK, {"ok": True, "text": "sent"})
+    assert ran == [(["questions", "send", "3"], {"answers": [{"picked": [0]}]})]
+
+
+def test_request_goes_to_the_selected_agent_pane(monkeypatch):
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {}))
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "0\t%1\n1\t%2\n0\t%3\n")
+    monkeypatch.setattr(window_bar, "_pane_info", {"%1": {"state": "idle"}, "%3": {"state": "idle"}})
+    assert window_bar.agent_pane("s", "@1") == "%1"
+    window_bar._pane_info["%2"] = {"state": "working"}
+    assert window_bar.agent_pane("s", "@1") == "%2"
+    assert window_bar.agent_pane("s", "@1; kill-server") is None

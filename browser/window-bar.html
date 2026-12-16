@@ -2,6 +2,7 @@
   <h2 id="phone-tab-title"></h2>
   <p class="phone-tab-model" hidden></p>
   <div class="phone-tab-options">
+    <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
     <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
     <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
@@ -66,6 +67,7 @@
     <dt>`</dt><dd>🌐 Chrome tab, and back</dd>
     <dt>␣ / M</dt><dd>This tab's menu</dd>
     <dt>N</dt><dd>New tab after this one; then C Claude, X Codex, O OpenCode, S Shell… and 1 … 9 the model (the keys on its buttons)</dd>
+    <dt>Q</dt><dd>This tab's questions for you: open or close them, or ask the agent for its open ones</dd>
     <dt>R</dt><dd>Rename this tab</dd>
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
@@ -597,6 +599,10 @@
     model.hidden = !model.textContent
     menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
     menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
+    // The agent's questions for the user (questions-panel.js): answer the open ones, or ask for them.
+    const questionsButton = menu.querySelector('[data-action="questions"]')
+    questionsButton.hidden = !windows[index].questions && !windows[index].agent
+    questionsButton.querySelector('span').textContent = window.questionsPanel?.label(windows[index]) ?? ''
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
     webButton.hidden = !windows[index].web
@@ -621,6 +627,18 @@
     }, () => menu.close())
     setMenuMode('options')
     menu.showModal()
+  }
+
+  // From the tab menu or Ctrl+Alt+Q. Another tab's questions open once that tab is selected.
+  async function openQuestions(tab) {
+    if (menu.open) menu.close()
+    if (!tab) return
+    if (!tab.questions) {
+      if (tab.agent) flash(await window.questionsPanel.request(tab, session))
+      return
+    }
+    window.questionsPanel.open(tab)
+    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
   function chooseAgent(agent) {
@@ -824,6 +842,8 @@
       menu.querySelector('[data-action="confirm"]').focus()
     } else if (action === 'confirm') {
       perform(menuId, 'close', { confirmed: true })
+    } else if (action === 'questions') {
+      openQuestions(windows.find(window => window.id === menuId))
     } else if (action === 'web-view') {
       const id = menuId
       menu.close()
@@ -1562,6 +1582,7 @@
   // A terminal only takes text, so upload a pasted image and let the server paste its path.
   window.addEventListener('paste', async event => {
     if (menu.open || document.body.classList.contains('chrome-mode')) return
+    if (event.target.closest?.('.questions-panel')) return   // not meant for the terminal
     const image = pastedImage(event)
     if (!image) return
     event.preventDefault()
@@ -1636,7 +1657,7 @@
     if (/^Digit[1-9]$/.test(code)) return ['tab', Number(code.slice(5))]
     return {
       KeyJ: ['step', -1], KeyK: ['step', 1], Backquote: ['chrome'], IntlBackslash: ['chrome'], KeyB: ['chrome-split'],
-      Space: ['menu'], KeyM: ['menu'], KeyN: ['menu', 'new-form'], KeyR: ['menu', 'rename'], KeyW: ['menu', 'close'],
+      Space: ['menu'], KeyM: ['menu'], KeyN: ['menu', 'new-form'], KeyR: ['menu', 'rename'], KeyQ: ['questions'], KeyW: ['menu', 'close'],
       Backslash: ['perform', 'split-right'], Minus: ['perform', 'split-down'],
       KeyS: ['session'], Slash: ['help'], NumpadDivide: ['help'],
     }[code]
@@ -1682,6 +1703,9 @@
       const button = options.querySelector(`[data-action="${arg}"]`)
       if (button.disabled) menu.close()
       else button.click()
+    } else if (kind === 'questions') {
+      if (window.questionsPanel?.shown()) window.questionsPanel.close()
+      else openQuestions(active)
     } else if (kind === 'perform') {
       perform(active.id, arg)
     } else if (kind === 'session') {
