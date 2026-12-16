@@ -187,8 +187,8 @@ def test_close_needs_confirmation_and_another_tab(tmux, monkeypatch):
 
 def test_close_group_closes_only_the_listed_tabs_still_in_the_group(tmux, monkeypatch):
     monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type("T", (), {"start": lambda self: None})())
-    shown = [{"id": "@0", "home": True}, {"id": "@1", "group": "@1", "group_kind": "cron"},
-             {"id": "@2", "group": "@1", "group_kind": "cron"}, {"id": "@3", "group": "@1", "group_kind": "cron"},
+    shown = [{"id": "@0", "home": True}, {"id": "@1", "group": "@1"},
+             {"id": "@2", "group": "@1"}, {"id": "@3", "group": "@1"},
              {"id": "@4"}]
     group = {"action": "close_group", "window": "@2", "windows": ["@1", "@2", "@4", "@0"]}
     assert window_bar.apply_window_action("s", shown, group)[0] == HTTPStatus.BAD_REQUEST   # not confirmed
@@ -842,8 +842,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -986,22 +986,6 @@ def test_two_groups_get_different_colours():
     info["%4"]["delegated_by"] = "k2"
     by = {t["id"]: t for t in window_bar.group_tabs(tabs, panes, info)}
     assert by["@1"]["group_color"] != by["@2"]["group_color"]
-
-
-def test_cron_tabs_form_one_group_right_after_the_tower_tab():
-    tabs = [tab(0, home=True), tab(1), tab(2, cron=True), tab(3), tab(4, cron=True), tab(5, cron=True, group="@3")]
-    out = window_bar.cron_group(tabs)
-    assert [t["id"] for t in out] == ["@0", "@2", "@4", "@1", "@3", "@5"]   # own tabs keep their order
-    by = {t["id"]: t for t in out}
-    assert by["@2"]["group"] == by["@4"]["group"] == "@2" and by["@2"]["group_size"] == 1 and by["@4"]["group_last"]
-    assert by["@2"]["group_kind"] == "cron" and by["@2"]["group_color"] == window_bar.CRON_COLOR
-    assert by["@5"]["group"] == "@3" and by["@5"]["group_kind"] == "delegate"   # a delegated cron tab stays put
-    assert by["@1"]["group_kind"] is None
-
-
-def test_no_cron_tabs_leave_the_order_alone():
-    tabs = [tab(0, home=True), tab(1), tab(2)]
-    assert [t["id"] for t in window_bar.cron_group(tabs)] == ["@0", "@1", "@2"]
 
 
 def test_reorder_moves_in_tmux_order_when_groups_change_the_shown_order(tmux):
@@ -1186,10 +1170,10 @@ def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_k
 
 
 def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t\t/apps/8899/lab?token=ab\tnb\n"
-            "@2\t1\t0\t1\t\tbash\t\thttps://evil.example/\tx\n"
-            "@3\t2\t0\t1\t\tbash\t\t/apps/22/\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\t\tplain\n")
+    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\tnb\n"
+            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\tx\n"
+            "@3\t2\t0\t1\t\tbash\t/apps/22/\tssh\n"
+            "@4\t3\t0\t1\t\tbash\t\tplain\n")
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1201,6 +1185,20 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
     tabs = {tab["id"]: tab for tab in window_bar.windows("s")}
     assert [tabs[i]["web"] for i in ("@1", "@2", "@3", "@4")] == ["/apps/8899/lab?token=ab", None, None, None]
     assert tabs["@1"]["name"] == "nb"
+
+
+def test_only_tabs_the_scheduler_named_count_as_cron_tabs(monkeypatch):
+    # ⏰ names are left out of the bar; your own tab that a job typed into (@cron) has no ⏰ and stays.
+    rows = "@1\t0\t1\t1\t\tclaude\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\tmy work ⏰\n"
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
+    monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
+    monkeypatch.setattr(window_bar, "window_models", lambda session: {})
+    monkeypatch.setattr(window_bar, "chrome_tab_counts", lambda: {})
+    monkeypatch.setattr(window_bar, "tower_update_label", lambda: None)
+    monkeypatch.setattr(window_bar, "tab_state", lambda session, item: {"unread": False, "keys": []})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda session: {})
+    monkeypatch.setattr(window_bar, "pane_info", lambda: {})
+    assert [(tab["id"], tab["cron"]) for tab in window_bar.windows("s")] == [("@1", True), ("@2", False)]
 
 
 def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):

@@ -444,12 +444,12 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@cron}\t#{@web}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{window_name}")
     for row in rows.splitlines():
-        values = row.split("\t", 8)
-        if len(values) != 9 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 7)
+        if len(values) != 8 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, cron_job, web, name = values
+        item, index, active, panes, box, command, web, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -460,9 +460,10 @@ def windows(session, viewing=False):
                            needs_input=item in waiting,
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
-                           cron=bool(cron_job.strip()) or name.lstrip().startswith(CRON_CLOCK),
+                           # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
+                           cron=name.lstrip().startswith(CRON_CLOCK),
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None))
-    result = cron_group(group_tabs(result, _window_panes(session), pane_info()))
+    result = group_tabs(result, _window_panes(session), pane_info())
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
     for window in result:
         window.pop("keys", None)
@@ -538,29 +539,6 @@ def group_tabs(tabs, window_panes, info):
 
 
 CRON_CLOCK = "⏰"          # agent_tower.cron.CLOCK: in front of every tab cron opens
-CRON_COLOR = GROUP_COLORS  # window-bar.css: .phone-tab-group-5, the cron group's own colour
-
-
-def cron_group(tabs):
-    """Tabs a cron job opened or typed into (tmux's @cron, set by agent_tower.cron, or a "⏰" name) form one group of
-    their own right after the Tower tab, so scheduled tabs sit on the left, apart from the user's own tabs, which keep
-    their order. A cron tab already in a /delegate group stays there. The group's first tab carries the fold chip,
-    like a supervisor; every tab gets `group_kind` ("cron", "delegate" or None)."""
-    for tab in tabs:
-        tab.setdefault("group_kind", "delegate" if tab.get("group") else None)
-    members = [tab for tab in tabs if tab.get("cron") and not tab.get("group") and not tab.get("home")]
-    if not members:
-        return tabs
-    for tab in members:
-        tab.update(group=members[0]["id"], group_parent=None, group_size=0, group_last=False, group_color=CRON_COLOR,
-                   group_kind="cron")
-    members[0]["group_size"] = len(members) - 1
-    members[-1]["group_last"] = True
-    ids = {tab["id"] for tab in members}
-    home = [tab for tab in tabs if tab.get("home")]
-    return home + members + [tab for tab in tabs if tab["id"] not in ids and not tab.get("home")]
-
-
 RUNNING_CLIP = 120
 
 

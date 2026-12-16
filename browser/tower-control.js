@@ -183,13 +183,48 @@
     })
   }
 
+  // ---- the ⏰ tab: one fixed tab for all cron tabs (named "⏰ …"), which the bar leaves out ----------------------
+  // It shows how many of them work right now, turns yellow when one needs you, and opens the Cron section.
+  let cronTabs = []
+  const cronTab = h('button', { type: 'button', class: 'phone-cron-tab' },
+    h('span', {}, '⏰', h('span', { class: 'phone-cron-label' }, ' Cron'), ' ', h('b', {}, '0')),
+    h('span', { class: 'phone-tab-dot', 'aria-hidden': 'true' }))
+  bar.insertBefore(cronTab, bar.querySelector('.phone-tabs-status'))
+  function drawCronTab() {
+    const active = cronTabs.filter(t => t.state === 'working').length
+    const waiting = cronTabs.filter(t => t.needs_input).length
+    cronTab.querySelector('b').textContent = active
+    cronTab.classList.toggle('phone-tab-needs-input', waiting > 0)
+    cronTab.classList.toggle('phone-long-wait', cronTabs.some(t => t.long_wait))
+    cronTab.title = ['Cron jobs', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
+      `${cronTabs.length} open tab${cronTabs.length === 1 ? '' : 's'}`].filter(Boolean).join('\n')
+    cronTab.setAttribute('aria-label', cronTab.title.replaceAll('\n', ', '))
+  }
+  drawCronTab()
+  document.addEventListener('phone-tabs:windows', event => {
+    cronTabs = event.detail.filter(t => t.cron && !t.home)
+    drawCronTab()
+  })
+  // Every open cron tab, also those of jobs that are gone: the bar does not show them.
+  function cronTabsSection() {
+    if (!cronTabs.length) return null
+    return h('section', { class: 'tc-section' },
+      h('div', { class: 'tc-head' }, h('h2', {}, 'Open cron tabs'), h('span', { class: 'tc-muted' }, 'click one to go to it')),
+      h('table', { class: 'tc-log' }, h('tbody', {}, cronTabs.map(t => h('tr', {},
+        h('td', {}, goToTab(t.name, t.id) || t.name),
+        h('td', { class: t.needs_input ? 'tc-bad-text' : 'tc-muted' }, t.needs_input ? 'needs you'
+          : t.state === 'working' ? 'running' : t.unread ? 'finished, not looked at yet' : 'not running'),
+        h('td', { class: 'tc-muted' }, t.line || ''))))))
+  }
+
   function markLogo() {
+    cronTab.classList.toggle('tower-control-active', showing && tab === 'cron')
     const home = bar.querySelector('button.phone-tab-home')
     if (!home) return
     const jobs = data?.jobs ?? []
     home.classList.toggle('tower-control-alert',
       Boolean(data && (data.failed || data.problems?.length || (jobs.length && !data.scheduler))))
-    home.classList.toggle('tower-control-active', showing)
+    home.classList.toggle('tower-control-active', showing && tab !== 'cron')
   }
 
   // ---- the page: sub-tabs ------------------------------------------------------------------------------
@@ -267,6 +302,7 @@
     tab = id
     try { localStorage.setItem('towerControlTab', id) } catch {}
     for (const part of needs()) loadInfo(part)
+    markLogo()
     view.scrollTop = 0
     draw()
   }
@@ -658,7 +694,7 @@
       data?.zone ? h('span', { class: 'tc-muted' }, 'times in ' + data.zone) : null,
       h('span', { class: 'tc-grow' }),
       editing ? null : button('+ New job', () => openForm({}), 'tc-primary'))
-    const parts = [head]
+    const parts = [cronTabsSection(), head]
     if (loadError) parts.push(h('p', { class: 'tc-form-error' }, loadError))
     if (editing && !editing.name) parts.push(form())
     parts.push(jobs.length ? table(jobs) : h('div', { class: 'tc-empty' },
@@ -860,8 +896,15 @@
   document.addEventListener('phone-tabs:terminal', () => { if (!ownEvent) leave() })
   bar.addEventListener('click', event => {
     if (event.target.closest('.phone-chrome-tab, .phone-device-tab')) { leave(); return }
+    if (event.target.closest('.phone-cron-tab')) {
+      event.stopImmediatePropagation()
+      switchTab('cron')
+      enter()
+      return
+    }
     const home = event.target.closest('button.phone-tab-home')
     if (!home || passThrough) return
+    if (tab === 'cron') switchTab('overview')   // Cron has its own tab
     event.stopImmediatePropagation()   // the logo opens Tower control; "Terminal home pane" gets the old tab
     event.preventDefault()
     enter()

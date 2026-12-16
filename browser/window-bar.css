@@ -306,29 +306,21 @@ body.phone-terminal {
   content: ""; position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%;
   background: #f5b83d; box-shadow: 0 0 0 2px #181b20;
 }
-/* Pinned at the left while the other tabs scroll under them: the logo tab, then the (first) cron tab. Cron tabs are
-   small and all the same width: a clock over the job's name, the state dot in the corner. --tab-cover paints the bar's
-   colour around a pinned tab, so a scrolled tab never shows in the gaps. */
-.phone-tabs { container-type: inline-size; --home-width: 48px; --cron-width: 64px; }
-.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; }
-.phone-tabs button.phone-tab-cron { box-sizing: border-box; width: var(--cron-width); padding: 0 4px; }
-.phone-tabs button.phone-tab-cron > span:first-child {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; font-size: 10px; line-height: 1.3;
-}
-.phone-tabs button.phone-tab-cron > span:first-child::before { content: "⏰"; display: block; font-size: 18px; line-height: 1.25; }
-.phone-tabs button.phone-tab-cron .phone-tab-grip { display: none; }
-.phone-tabs button.phone-tab-cron .phone-tab-dot { position: absolute; top: 7px; right: 5px; margin: 0; }
-.phone-tabs button.phone-tab-cron .phone-tab-group-chip { position: absolute; top: 5px; left: 3px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; font-size: 10px; }
-.phone-tabs button:is(.phone-tab-home, .phone-tab-cron.phone-tab-group-root) {
+/* Pinned at the left while the other tabs scroll under them: the logo tab, then the ⏰ tab (tower-control.js), which
+   comes last in the page but second in the bar (order). --tab-cover paints the bar's colour around a pinned tab, so a
+   scrolled tab never shows in the gaps. */
+.phone-tabs { container-type: inline-size; --home-width: 48px; }
+.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; order: -2; }
+.phone-tabs button.phone-cron-tab { order: -1; }
+.phone-cron-tab .phone-cron-label { display: none; }
+.phone-tabs button:is(.phone-tab-home, .phone-cron-tab) {
   position: sticky; left: 0; z-index: 2;   /* 0 = after the bar's own padding */
   --tab-cover: 0 0 0 6px #181b20, calc(-8px - var(--bar-pad-left)) 0 0 6px #181b20;
 }
-.phone-tabs button.phone-tab-home ~ .phone-tab-cron.phone-tab-group-root {
-  left: calc(var(--home-width) + 6px); z-index: 1; --tab-cover: 0 0 0 6px #181b20;
-}
+.phone-tabs:has(.phone-tab-home) button.phone-cron-tab { left: calc(var(--home-width) + 6px); z-index: 1; --tab-cover: 0 0 0 6px #181b20; }
 /* A very narrow bar (a phone with the session list beside it) has no room for two pinned tabs: only the logo stays. */
 @container (max-width: 300px) {
-  .phone-tabs button.phone-tab-cron.phone-tab-group-root.phone-tab-group-root { position: relative; left: auto; --tab-cover: initial; }
+  .phone-tabs button.phone-cron-tab.phone-cron-tab.phone-cron-tab { position: relative; left: auto; --tab-cover: initial; }
 }
 /* Running now: tool calls and background shells (⚙), subagents (🤖). */
 .phone-tabs button .phone-tab-count {
@@ -352,11 +344,7 @@ body.phone-terminal {
 .phone-tabs button.phone-tab-group-2 { --group: #78d9ec; }
 .phone-tabs button.phone-tab-group-3 { --group: #fcad70; }
 .phone-tabs button.phone-tab-group-4 { --group: #81c995; }
-/* The cron group (tabs a cron job opened or typed into, window_bar.cron_group): first after the logo tab, in slate,
-   with a gap before the user's own tabs. */
-.phone-tabs button.phone-tab-group-5 { --group: #aab4c8; }
-.phone-tabs button.phone-tab-cron.phone-tab-group-end { margin-right: 14px; }
-.phone-tabs button.phone-tab-grouped:not(.phone-tab-cron.phone-tab-group-root) { position: relative; }
+.phone-tabs button.phone-tab-grouped { position: relative; }
 .phone-tabs button.phone-tab-grouped {
   border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
   background: color-mix(in srgb, var(--group) 12%, #272c34);
@@ -462,15 +450,11 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   display: block; inset: -7px auto -1px -10px; width: 2px; height: auto; border-radius: 0;
 }
 .tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-group-end:not(.phone-tab-group-root)::before { bottom: 50%; border-radius: 0 0 2px 2px; }
-/* Only the logo is pinned; a cron tab is one line here: the clock, the job's full name, its dot. */
+/* Only the logo is pinned; the ⏰ tab is one line with its name. */
 .tabs-side .phone-tabs button.phone-tab-home.phone-tab-home.phone-tab-home {
   width: var(--home-width); flex: none; top: 0; left: auto; z-index: 2; min-height: 40px; --tab-cover: 0 0 0 5px #181b20, 0 -8px 0 5px #181b20;
 }
-.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-cron.phone-tab-cron { position: relative; left: auto; z-index: auto; width: 100%;
-  min-height: 34px; margin: 0; padding: 4px 10px; --tab-cover: initial; }
-.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-cron.phone-tab-cron:not(.phone-tab-group-root) { width: calc(100% - 16px); margin-left: 16px; }
-/* A cron tab on its own is no group: it looks like any other tab. */
-.tabs-side .phone-tabs button.phone-tab-cron.phone-tab-group-root.phone-tab-group-end:not(:has(.phone-tab-group-chip), [aria-current]) { border-color: #3c424c; background: #272c34; }
-.tabs-side .phone-tabs button.phone-tab-cron > span:first-child { text-align: left; font-size: 12px; }
-.tabs-side .phone-tabs button.phone-tab-cron > span:first-child::before { display: inline; margin-right: 6px; font-size: 13px; }
-.tabs-side .phone-tabs button.phone-tab-cron :is(.phone-tab-dot, .phone-tab-group-chip) { position: relative; inset: auto; margin-left: 6px; }
+.tabs-side .phone-tabs button.phone-cron-tab.phone-cron-tab.phone-cron-tab {
+  position: relative; left: auto; z-index: auto; flex: none; min-height: 34px; text-align: left; --tab-cover: initial;
+}
+.tabs-side .phone-cron-tab .phone-cron-label { display: inline; }

@@ -1,8 +1,8 @@
 /* Tower control (tower-control.js): the logo tab shows this page instead of a terminal. */
-.control-mode .phone-tabs button[aria-current]:not(.phone-tab-home) { background: #272c34; border-color: #3c424c; color: inherit; }
+.control-mode .phone-tabs button[aria-current]:not(.tower-control-active) { background: #272c34; border-color: #3c424c; color: inherit; }
 .control-mode #terminal-container { display: none !important; }
 .control-mode .phone-terminal-keyboard { display: none; }
-.phone-tabs button.phone-tab-home.tower-control-active { background: #b6e3a8; border-color: #b6e3a8; }
+.phone-tabs button:is(.phone-tab-home, .phone-cron-tab).tower-control-active { color: #20291a; background: #b6e3a8; border-color: #b6e3a8; }
 .phone-tabs button.phone-tab-home.tower-control-alert::before {
   content: ""; position: absolute; top: 5px; left: 5px; width: 8px; height: 8px; border-radius: 50%;
   background: #ff6b5e; box-shadow: 0 0 0 2px #181b20;
@@ -85,6 +85,7 @@
 .tc-form-error { grid-column: 1 / -1; color: #ff8a80; font-size: 13px; }
 
 .tc-section { margin-top: 28px; }
+.tc-section + .tc-head { margin-top: 28px; }
 .tc-problems { margin: 0; padding: 10px 14px; border-radius: 10px; background: #2a1715; color: #ffb4ab; list-style: none; }
 /* Peek: a job's session, read-only, under its row */
 .tc-table tr.tc-peek-row td { padding-top: 0; }
