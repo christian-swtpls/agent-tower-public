@@ -181,3 +181,14 @@ def test_report_out_of_date_only_when_work_continued(conn, cfg):
     store.status_update(conn, "r", current_task="writing results", ts=late)
     (v,) = view.load(conn, cfg, now=late + 5)
     assert v.report_stale_s is None
+
+
+def test_background_subagents_count_as_subagents_not_shells(conn, cfg, monkeypatch):
+    """Claude Code lists them as type "subagent": not capped by the live shells, not in the ⚙ count."""
+    from agent_tower import cli
+    tasks = [{"id": i, "type": "subagent", "status": "running", "description": i} for i in ("a", "b")]
+    store.ingest_hook(conn, hook("Stop", background_tasks=tasks), ts=1000)
+    monkeypatch.setattr(view, "child_shells", lambda pid: 0)
+    [v] = view.load(conn, cfg, now=1001)
+    assert v.status == "background" and len(v.background) == 2
+    assert cli.running(conn, v) == {"tools": 0, "subagents": 2}
