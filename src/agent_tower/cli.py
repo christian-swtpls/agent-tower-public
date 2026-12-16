@@ -142,6 +142,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="show: as JSON")
     p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
     p.add_argument("--session", help="ask: session key (default: the calling session)")
+    p = sub.add_parser("runbook", help="commands the user starts from a panel in the browser terminal (the show_runbook "
+                                       "tool): show ID, or offer (JSON on stdin)")
+    p.add_argument("action", choices=("offer", "show", "run", "ack", "skip", "dismiss", "stop", "terminal", "exec", "tell"))
+    p.add_argument("id", nargs="?", help="the list's id")
+    p.add_argument("--json", action="store_true", help="show: as JSON, for the panel")
+    p.add_argument("--seen", action="store_true", help=argparse.SUPPRESS)   # show: the user has it on screen
+    p.add_argument("--session", help="offer: session key (default: the calling session)")
     p = sub.add_parser("tab-rename", help="type /rename NAME into an agent pane once it is idle (agent_set_tab's worker)")
     p.add_argument("pane")
     p.add_argument("name")
@@ -244,6 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "questions":
         from . import questions
         return questions.cli(cfg, args)
+    elif args.cmd == "runbook":
+        from . import runbook
+        return runbook.cli(cfg, args)
     elif args.cmd == "tab-rename":
         from . import tabs
         return 0 if tabs.rename_when_idle(args.pane, args.name) else 1
@@ -369,8 +379,9 @@ def whoami(conn, pane: str | None = None) -> str | None:
 
 def snapshot(conn, cfg, roots, include_finished=False) -> dict:
     """Everything a supervisor needs in one read: sessions (observed vs reported), signals, background work, runs."""
-    from . import codex_panes, inbox, questions, runs, view
+    from . import codex_panes, inbox, questions, runbook, runs, view
     now = time.time()
+    steps = runbook.by_session(conn)   # first: it may change what is open
     notes = inbox.by_session(conn)
     asked = questions.by_session(conn)
 
@@ -403,10 +414,11 @@ def snapshot(conn, cfg, roots, include_finished=False) -> dict:
             # The session that started this one in its own tab (/delegate); its tabs are listed under "delegated".
             "delegated_by": r.get("delegated_by") if r["kind"] == "session" else None,
             # Hook-only view for the browser tabs: nothing here depends on what the agent reported.
-            "state": hook_state(v, notes.get(v.key)),
+            "state": hook_state(v, notes.get(v.key), steps.get(v.key)),
             "running": running(conn, v) if r["kind"] == "session" else None,
             "notifications": notes.get(v.key) if r["kind"] == "session" else None,
             "questions": asked.get(v.key) if r["kind"] == "session" else None,
+            "runbook": steps.get(v.key) if r["kind"] == "session" else None,
         }
     sessions = [agent(v) for v in roots if include_finished or v.is_active]
     delegated: dict[str, list[dict]] = {}
@@ -446,7 +458,7 @@ def running(conn, v) -> dict:
     return {"tools": len(calls) + len(shells), "subagents": max(v.running_children, background_agents)}
 
 
-def hook_state(v, notes: dict | None) -> str:
+def hook_state(v, notes: dict | None, steps: dict | None = None) -> str:
     """dead | stale | needs_you (a permission prompt or question is open) | working | background | idle."""
     if v.status in ("dead", "completed", "failed"):
         return v.status
@@ -456,7 +468,7 @@ def hook_state(v, notes: dict | None) -> str:
         return "stale"
     if v.row["status"] == "working" or v.in_tool:
         return "working"
-    if v.background or v.running_children:
+    if v.background or v.running_children or (steps and steps["state"] in ("starting", "running")):
         return "background"
     return "idle"
 

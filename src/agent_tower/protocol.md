@@ -6,3 +6,4 @@ This machine's browser terminal shows every Claude and Codex session as a tab. T
 - **Chrome:** reuse a tab you opened (`navigate_page`) instead of opening another. The tower keeps your 3 newest tabs, closes them when your session ends or after 4 h without Chrome use, and refuses navigating or closing tabs the user or other agents opened.
 - **Notifications:** when the user asks to be pinged (`/pingme`, "let me know when"), use the `pingme` skill or `notify_user`.
 - **Questions:** with two or more decisions for the user, send them with `ask_user` (the `questions` skill): they answer by clicking, and you keep working. One quick question: just ask.
+- **Commands the user should start** (a deploy, a release, anything on production): send them with `show_runbook` (the `runbook` skill). They run them one by one with a click; you never do.

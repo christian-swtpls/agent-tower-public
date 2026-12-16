@@ -356,6 +356,10 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
 - **Hand the user a command:** the [user-run skill](skills/user-run/SKILL.md) opens a split beside the agent with
   the command typed but not run (logins, sudo, MFA). Until the agent closes it, the tab shows needs input with the
   step: `press Enter: <cmd>`, `running: …`, `done (exit N): tell Claude`.
+- **Start an agent's steps yourself:** for a deploy or release the [runbook skill](skills/runbook/SKILL.md) (`show_runbook`
+  MCP tool) has the agent prepare the commands; they show beside its terminal with what each does, how to take it back and
+  a Run button on the current step. Success unlocks the next, a failure stops the list, a step that changed since you saw it
+  is locked until you look. See [docs/runbook.md](docs/runbook.md), also for what this does *not* protect against.
 - **Answer an agent's questions by clicking:** `/questions` (the [questions skill](skills/questions/SKILL.md)), Ctrl+Alt+Q
   or the tab menu → **Ask for open questions** has the agent collect its open decisions, also ones it settled by
   assumption. Agents with several decisions for you send them on their own (`ask_user` MCP tool). They show as a list

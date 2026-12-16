@@ -242,6 +242,25 @@ def ask_user(ctx: Context, questions: list[dict | str], replace: bool = False, a
 
 
 @mcp.tool()
+def show_runbook(ctx: Context, title: str, steps: list[dict], agent_key: str | None = None) -> dict:
+    """Hand the user commands that they should start themselves (a deploy, a release, anything hard to undo): a panel beside
+    this session's terminal shows the steps, and the user runs one after the other with a click (see the runbook skill).
+    You prepare the steps and never run them yourself. It returns at once; end your turn. Each result arrives as a message:
+    "[steps #12] Step 2 (Deploy API) succeeded, exit 0, 34 s. Step 3 waits for the user."
+    Each step: {"title": short and unique, "what": what it changes, in plain words, "rollback": how to take it back or that it
+    can't be, "command": the exact shell command (no secret values: the user reads it and it is stored), "cwd": folder,
+    "risk": e.g. "production" (a badge, and a second tap before it runs), "hold": what you have to check before this step
+    may run (locked until you send the list again without it), "hide_output": true if it prints secrets, "files": more
+    files it depends on (those named in the command are found by themselves)}.
+    A failed step stops the list. Calling again updates the open list: always send all steps, those that ran first and
+    unchanged; a failed step may get a new command. A step that changed after the user saw it must be confirmed by them.
+    [] withdraws the list."""
+    from . import runbook
+    with _conn() as conn:
+        return runbook.offer_for(conn, _session(conn, _key(conn, agent_key, ctx)), title, steps, push=push)
+
+
+@mcp.tool()
 def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None = None, delay_s: float | None = None,
                once: bool = False, hours: float | None = 24, note: str | None = None, everyone: bool = False,
                agent_key: str | None = None) -> dict:

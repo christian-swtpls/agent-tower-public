@@ -308,6 +308,51 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS question_sets_session ON question_sets(session_key, state);
     """,
+    # 19: commands agents prepared and the user starts (runbook.py), and a log of every click
+    """
+    CREATE TABLE IF NOT EXISTS runbooks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_key TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,                -- open | finished | closed
+        version INTEGER NOT NULL DEFAULT 0, -- goes up with every change, so the panel knows when to reload
+        closed_at REAL
+    );
+    CREATE INDEX IF NOT EXISTS runbooks_session ON runbooks(session_key, state);
+    CREATE TABLE IF NOT EXISTS runbook_steps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        runbook_id INTEGER NOT NULL,
+        pos INTEGER NOT NULL,
+        spec TEXT NOT NULL,                 -- JSON {title, what, rollback, command, cwd, files, risk, hold, hide_output}
+        state TEXT NOT NULL,                -- todo | starting | running | done | failed | unknown | skipped
+        shown TEXT,                         -- JSON: what the user had in front of them or confirmed, with its fingerprint
+        run_id INTEGER                      -- its last run in runbook_log
+    );
+    CREATE INDEX IF NOT EXISTS runbook_steps_book ON runbook_steps(runbook_id, pos);
+    CREATE TABLE IF NOT EXISTS runbook_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        runbook_id INTEGER NOT NULL,
+        step_id INTEGER,
+        kind TEXT NOT NULL,                 -- run | skip | dismiss
+        command TEXT,
+        fingerprint TEXT,
+        clicked_by TEXT,
+        clicked_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        state TEXT NOT NULL,                -- starting | running | done | failed | unknown | not_started | skipped | dismissed
+        previous TEXT,                      -- the step's state before the click
+        exit_code INTEGER,
+        error TEXT,
+        pane TEXT,
+        pid INTEGER,
+        born TEXT,
+        reported_at REAL                    -- when the agent was told
+    );
+    CREATE INDEX IF NOT EXISTS runbook_log_state ON runbook_log(state);
+    CREATE INDEX IF NOT EXISTS runbook_log_book ON runbook_log(runbook_id);
+    """,
 ]
 
 

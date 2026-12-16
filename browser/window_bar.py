@@ -128,7 +128,7 @@ def tower_panes():
                               "tools": counts.get("tools", 0), "subagents": counts.get("subagents", 0),
                               "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
-                              "blockers": blockers, "questions": item.get("questions"),
+                              "blockers": blockers, "questions": item.get("questions"), "runbook": item.get("runbook"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
@@ -555,6 +555,9 @@ def running_lines(item):
     if in_tool.get("tool"):
         text = ": ".join(filter(None, (in_tool["tool"], " ".join(str(in_tool.get("detail") or "").split()))))
         lines.append(f"⚙ {text[:RUNNING_CLIP]} · {_ago(in_tool.get('running_s'))}")
+    steps = item.get("runbook") or {}
+    if steps.get("state") in ("starting", "running"):
+        lines.append(f"▶ Step {steps.get('step')}: {str(steps.get('title'))[:RUNNING_CLIP]}")
     for b in item.get("background") or []:
         text = " ".join(str(b.get("description") or b.get("command") or b.get("type") or "").split())
         lines.append(("🤖 " if b.get("type") == "subagent" else "⚙ ") + text[:RUNNING_CLIP])
@@ -593,6 +596,8 @@ def tab_state(session, window):
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             # Its list of questions for the user (questions-panel.js), and whether there is an agent to ask for one.
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
+            # Commands it prepared for the user to start (runbook-panel.js).
+            "runbook": next((f["runbook"] for f in found if f.get("runbook")), None),
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
 
@@ -1397,7 +1402,8 @@ def paste_image(session, data, kind):
 TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
-              "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css")
+              "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css", "runbook-panel.js",
+              "runbook-panel.css")
 
 
 def page_version():
@@ -1416,7 +1422,8 @@ def page():
     for default, wanted in TERMINAL_OPTIONS:
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
-                                                                  "tower-control.css", "web-tabs.css", "questions-panel.css"))
+                                                                  "tower-control.css", "web-tabs.css", "questions-panel.css",
+                                                                  "runbook-panel.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1435,7 +1442,7 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "questions-panel.js"))
+                                                                         "side-panel.js", "questions-panel.js", "runbook-panel.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -1525,6 +1532,24 @@ def tower_questions(action, set_id=None, pane=None, answers=None):
     except (subprocess.SubprocessError, OSError, ValueError):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. Your answers are still here."}
     _tower_cache = (0.0, _tower_cache[1])   # the next poll shows the tab without its dot
+    return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
+
+
+def tower_runbook(action, book_id, body=None):
+    """`agent-tower runbook`: the steps a session prepared (show, seen) and the user's clicks (run, ack, skip, dismiss,
+    stop, terminal). The Tower decides whether a click counts; its `text` is shown to the user."""
+    global _tower_cache
+    if action not in ("show", "seen", "run", "ack", "skip", "dismiss", "stop", "terminal") \
+            or type(book_id) is not int or book_id <= 0:
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown steps action."}
+    args = ["show", str(book_id), "--json"] + (["--seen"] if action == "seen" else []) if action in ("show", "seen") \
+        else [action, str(book_id)]
+    try:
+        r = subprocess.run([TOWER, "runbook", *args], input=json.dumps(body or {}), capture_output=True, text=True, timeout=20)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. Look at the steps again before you click."}
+    _tower_cache = (0.0, _tower_cache[1])
     return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
 
 
@@ -1687,6 +1712,9 @@ def handler(default_session, origin):
             elif url.path == "/questions":
                 set_id = query.get("id", [""])[0]
                 self.send(*tower_questions("show", int(set_id) if re.fullmatch(r"[0-9]{1,12}", set_id) else None))
+            elif url.path == "/runbook":
+                book_id = query.get("id", [""])[0]
+                self.send(*tower_runbook("show", int(book_id) if re.fullmatch(r"[0-9]{1,12}", book_id) else None))
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state()) if part == "update" else tower_info(part)))
@@ -1751,6 +1779,9 @@ def handler(default_session, origin):
                 return
             if url.path == "/questions":
                 self.questions_action()
+                return
+            if url.path == "/runbook":
+                self.runbook_action()
                 return
             if url.path == "/tower":   # Tower control's "Pull newest master"
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
@@ -1824,6 +1855,24 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.CONFLICT, {"text": "No agent runs in this tab."})
                     return
             self.send(*tower_questions(action, payload.get("id"), pane, payload.get("answers")))
+
+        def runbook_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            self.send(*tower_runbook(payload.get("action"), payload.get("id"),
+                                     {"step": payload.get("step"), "fingerprint": payload.get("fingerprint"),
+                                      "by": device_label(self.headers.get("User-Agent"))}))
 
         def push_action(self, action):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

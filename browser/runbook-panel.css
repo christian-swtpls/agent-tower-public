@@ -1,0 +1,45 @@
+/* The steps panel (runbook-panel.js). It wears the questions panel's clothes (questions-panel.css); only its own here. */
+.runbook-step { border-bottom: 1px solid #2a2f37; }
+.runbook-step > summary {
+  display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 16px; cursor: pointer; list-style: none;
+}
+.runbook-step > summary::-webkit-details-marker { display: none; }
+.runbook-step > summary:hover { background: #20242b; }
+.runbook-panel summary:focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
+.runbook-mark {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  color: #aeb6c2; background: #272c34; font: 600 13px system-ui, sans-serif;
+}
+.runbook-name { flex: 1; color: #aeb6c2; overflow-wrap: anywhere; }
+.runbook-name b { font-weight: 600; }
+.runbook-name em {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; color: #f4afab; border: 1px solid #8a4743; border-radius: 5px;
+  font: 600 12px/1.4 system-ui, sans-serif;
+}
+.runbook-state { flex: none; color: #9aa3b0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.runbook-current { background: #1d2127; }
+.runbook-current .runbook-name { color: #eaedf2; }
+.runbook-current .runbook-mark { color: #20291a; background: #cfed94; }
+.runbook-done .runbook-mark { color: #b6e3a8; }
+.runbook-running .runbook-mark, .runbook-starting .runbook-mark { color: #10203a; background: #8fbcff; }
+.runbook-panel :is(.runbook-failed, .runbook-unknown) .runbook-mark { color: #35110f; background: #f4afab; }
+:is(.runbook-failed, .runbook-unknown) .runbook-state { color: #f4afab; }
+.runbook-body { display: grid; gap: 10px; padding: 2px 16px 16px; }
+.runbook-text b { display: block; color: #9aa3b0; font-size: 12.5px; font-weight: 600; }
+.runbook-panel pre {
+  margin: 0; padding: 10px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #eaedf2;
+  background: #0f1115; border: 1px solid #353a43; border-radius: 7px; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace;
+}
+.runbook-panel .runbook-script { max-height: 45vh; margin-top: 6px; }
+.runbook-panel .runbook-output { max-height: 32vh; margin-top: 4px; color: #c8ced8; }
+.runbook-file, .runbook-body > details > summary { color: #9aa3b0; font-size: 12.5px; overflow-wrap: anywhere; }
+.runbook-body > details > summary { min-height: 28px; padding: 4px 0; cursor: pointer; color: #c8ced8; }
+.runbook-error { color: #f4afab; }
+.runbook-change { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #a08a2c; border-radius: 7px; }
+.runbook-change > b { color: #f5d547; }
+.runbook-buttons { display: flex; flex: 1 1 100%; gap: 8px; }
+.runbook-wide { flex: 1; }
+.runbook-panel .runbook-risky { color: #2c0e0c; background: #f4afab; border-color: #f4afab; }
+.runbook-panel .runbook-risky:hover { background: #ffc4c0; }
+.runbook-panel .runbook-sure { outline: 2px solid #f5d547; outline-offset: 1px; }
+.questions-cover .runbook-step > summary { min-height: 52px; }

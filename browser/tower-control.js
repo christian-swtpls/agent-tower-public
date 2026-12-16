@@ -462,7 +462,7 @@
       h('div', { class: 'tc-stack' },
       card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
         notes.length ? h('ul', { class: 'tc-list' }, notes.slice(0, 12).map(n => h('li', {},
-          h('span', { class: 'tc-kind ' + (n.kind === 'permission' || n.kind.startsWith('question') ? 'tc-kind-skipped' : '') },
+          h('span', { class: 'tc-kind ' + (n.kind === 'permission' || n.kind.startsWith('question') || n.kind === 'runbook' ? 'tc-kind-skipped' : '') },
             n.kind.replace('_', ' ')),
           h('span', { class: 'tc-li-main' }, goToTab(n.tab, n.window) || h('b', {}, n.tab), ' ',
             h('span', { class: 'tc-muted' }, (n.body || '').slice(0, 160))),

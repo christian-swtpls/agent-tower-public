@@ -34,6 +34,10 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   ✕ closes it and keeps your answers in this browser; the chip, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
   Ctrl/Cmd+Enter sends. With no questions open, the same key asks the agent for its open ones. Answers that could not
   be typed into the session stay in the panel with **Send again**.
+- **Steps panel** (`runbook-panel.js`, [docs/runbook.md](../docs/runbook.md)): commands an agent prepared for you to start,
+  one after the other. It shares the place beside the terminal with the questions panel (`side-panel.js`): one shows, the
+  other is a chip. ✕ closes it and keeps the steps; the chip or the tab menu brings it back. While a step runs, its tab shows
+  as working; while one waits for you, as needing input.
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 
