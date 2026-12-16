@@ -251,3 +251,5 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   .tc-token-table th { white-space: normal; vertical-align: bottom; font-size: 11px; }
   .tc-token-table th:first-child, .tc-token-table td:first-child { min-width: 84px; }
 }
+/* Three-column lists (open cron tabs, a job's previous runs): the last column is text and wraps. */
+.tc-log.tc-runs td:last-child { width: auto; white-space: normal; }
