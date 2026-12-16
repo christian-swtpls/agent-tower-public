@@ -321,3 +321,45 @@ def test_codex_is_found_behind_its_node_launcher(pane, monkeypatch, foreground, 
     pane["command"] = "node"
     monkeypatch.setattr(tabs, "_foreground", lambda tty: foreground)
     assert tabs.agent_in("%5") == agent
+
+
+def test_a_codex_behind_node_is_an_agent_for_the_tab_the_browser_bar_and_cron_jobs(monkeypatch):
+    """A real process tree on a real terminal: a `node` in front with a child called `codex`, as npm starts it."""
+    import os
+    import pty
+    import shutil
+    import tempfile
+    from agent_tower import cron
+    with tempfile.TemporaryDirectory() as folder:
+        node, codex = Path(folder) / "node", Path(folder) / "codex"
+        shutil.copy(shutil.which("bash"), node)
+        shutil.copy(shutil.which("sleep"), codex)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execv(node, ["node", "-c", f"echo up; {codex} 30; true"])
+        try:
+            os.read(fd, 10)
+            tty = os.readlink(f"/proc/{pid}/fd/0")
+            for _ in range(50):
+                if "codex" in tabs._foreground(tty):
+                    break
+                tabs.time.sleep(.05)
+
+            def tmux(*args):
+                return {"#{pane_tty}": tty, "#{pane_id}\t#{pane_current_command}": "%5\tnode",
+                        "#{pane_current_command}\t#{pane_tty}": f"node\t{tty}\nclaude\t/dev/null",
+                        "#{window_id}\t#{@name_locked}\t#{window_name}": "@1\t\twork"}.get(args[-1], "node") + "\n"
+            monkeypatch.setattr(tabs, "tmux", tmux)
+            monkeypatch.setattr(window_bar, "run_tmux", tmux)
+            assert tabs.command_in("%5") == "codex" and tabs.window_of("%5")["agents"] == 2
+            assert cron.pane_command("%5", tmux) == "codex"
+            assert window_bar.behind_node("%5") == "codex"
+            renamed = []
+            monkeypatch.setattr(window_bar, "rename_session_when_idle", lambda pane, *a: renamed.append(pane))
+            window_bar.rename_sessions_in_window("s", "@1", "new name")
+            tabs.time.sleep(.1)
+            assert renamed == ["%5"]
+        finally:
+            os.killpg(os.getpgid(pid), 9)
+            os.waitpid(pid, 0)
+            os.close(fd)

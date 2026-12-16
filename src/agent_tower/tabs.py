@@ -44,12 +44,14 @@ def tmux(*args: str) -> str:
 
 
 def command_in(pane: str) -> str:
-    """The pane's foreground command. Codex from npm runs behind a `node` launcher, which is all tmux reports."""
+    """The pane's foreground command, with Codex seen behind its launcher."""
     command = tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip()
-    if command != "node":
-        return command
-    tty = tmux("display", "-p", "-t", pane, "#{pane_tty}").strip()
-    return "codex" if tty and "codex" in _foreground(tty) else command
+    return behind_node(tmux("display", "-p", "-t", pane, "#{pane_tty}").strip()) if command == "node" else command
+
+
+def behind_node(tty: str) -> str:
+    """Codex from npm runs behind a `node` launcher, which is all tmux reports: `codex` if that is what it is."""
+    return "codex" if tty and "codex" in _foreground(tty) else "node"
 
 
 def _foreground(tty: str) -> set[str]:
@@ -68,7 +70,9 @@ def window_of(pane: str) -> dict | None:
     parts = line.split("\t", 2)
     if len(parts) != 3 or not parts[0].startswith("@"):
         return None
-    commands = tmux("list-panes", "-t", parts[0], "-F", "#{pane_current_command}").split()
+    rows = (line.partition("\t") for line in
+            tmux("list-panes", "-t", parts[0], "-F", "#{pane_current_command}\t#{pane_tty}").splitlines())
+    commands = [behind_node(tty) if command == "node" else command for command, _, tty in rows]
     return {"id": parts[0], "locked": parts[1] == "1", "name": parts[2],
             "agents": sum(1 for c in commands if c in AGENTS)}
 
