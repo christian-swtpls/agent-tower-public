@@ -22,6 +22,7 @@ import desktop
 import devices
 import resume
 import tab_groups
+import tab_load
 import tab_owners
 import time
 
@@ -223,6 +224,15 @@ def session_attention(names=None):
 _cpu_sample = (0, 0)   # (busy, total) jiffies at the last /system-load call
 
 
+def system_memory_and_disk():
+    """GB in use and in total: RAM (by MemAvailable) and the home filesystem."""
+    mem = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in
+                                              Path("/proc/meminfo").read_text().splitlines() if ":" in line)}
+    disk = shutil.disk_usage(Path.home())
+    return {"mem_gb": [(mem["MemTotal"] - mem["MemAvailable"]) / 2**20, mem["MemTotal"] / 2**20],
+            "disk_gb": [disk.used / 2**30, disk.total / 2**30]}
+
+
 def system_load():
     """CPU busy % since the previous call (any page's), RAM in use % (MemAvailable), disk in use % of the home
     filesystem, load average, RAM and disk GB."""
@@ -233,15 +243,44 @@ def system_load():
     last_busy, last_total = _cpu_sample
     _cpu_sample = (busy, total)
     cpu = 100 * (busy - last_busy) / (total - last_total) if last_total and total > last_total else 0
-    mem = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in
-                                              Path("/proc/meminfo").read_text().splitlines() if ":" in line)}
-    used = mem["MemTotal"] - mem["MemAvailable"]
-    disk = shutil.disk_usage(Path.home())
-    return {"disk": round(100 * disk.used / disk.total),
-            "disk_gb": [round(disk.used / 2**30), round(disk.total / 2**30)],
-            "cpu": round(cpu), "mem": round(100 * used / mem["MemTotal"]),
+    machine = system_memory_and_disk()
+    (disk, disk_total), (mem, mem_total) = machine["disk_gb"], machine["mem_gb"]
+    return {"disk": round(100 * disk / disk_total), "cpu": round(cpu), "mem": round(100 * mem / mem_total),
             "load": [round(x, 2) for x in os.getloadavg()], "cpus": os.cpu_count(),
-            "mem_gb": [round(used / 2**20, 1), round(mem["MemTotal"] / 2**20, 1)]}
+            "disk_gb": [round(disk), round(disk_total)], "mem_gb": [round(mem, 1), round(mem_total, 1)]}
+
+
+def load_by_tab(session):
+    """The meter broken down: CPU and RAM per tab, disk per folder (tab_load.py). Like the rest of the page it names
+    only tabs of `session`'s workspace; the others are one row, "elsewhere"."""
+    spaces = session_workspaces()
+    mine = spaces.get(base_session(session), "")
+    tabs, panes = {}, []
+    for row in run_tmux("list-panes", "-a", "-F",
+                        "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_name}").splitlines():
+        window, pane, pid, name, title = row.split("\t", 4)
+        panes.append((window, pane, int(pid)))
+        base = base_session(name)
+        if spaces.get(base, "") == mine and (window not in tabs or base == base_session(session)):
+            tabs[window] = {"id": window, "name": title, "session": base, "here": base == base_session(session)}
+    used = tab_load.usage(panes, run_tmux("display-message", "-p", "#{pid}").strip())
+    disk, measuring = tab_load.folders({w: dirs for w, dirs in used["dirs"].items() if w in tabs})
+    machine = system_memory_and_disk()
+
+    def share(keys):
+        rows = [used["rows"][key] for key in keys if key in used["rows"]]
+        return {"cpu": round(sum(r["cpu"] for r in rows), 1), "mem_gb": round(sum(r["mem_kb"] for r in rows) / 2**20, 2)}
+    counted = share([key for key in used["rows"] if key is not None])
+    others = [key for key in used["rows"] if key not in tabs and key not in (None, "chrome")]
+    return {"tabs": [{**tab, **share([window])} for window, tab in tabs.items()],
+            "chrome": share(["chrome"]), "elsewhere": share(others) if others else None,
+            "rest": {"cpu": round(max(0, used["busy"] - counted["cpu"]), 1),
+                     "mem_gb": round(max(0, machine["mem_gb"][0] - counted["mem_gb"]), 2)},
+            "folders": [{"path": row["path"].replace(str(Path.home()), "~", 1) if tab_load.inside(row["path"], str(Path.home()))
+                         else row["path"], "gb": round(row["kb"] / 2**20, 2), "cache": row["cache"],
+                         "tabs": [tabs[w]["name"] for w in row["windows"]]} for row in disk],
+            "measuring": measuring,
+            "disk_rest_gb": round(max(0, machine["disk_gb"][0] - sum(row["kb"] for row in disk) / 2**20), 1), **machine}
 
 
 _seen_titles: dict[str, str] = {}
@@ -1645,8 +1684,10 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Desktop unavailable"})
             elif url.path == "/system-load":
                 try:
-                    self.send(HTTPStatus.OK, system_load())
-                except (OSError, ValueError, KeyError):
+                    by_tab = query.get("by") == ["tab"]
+                    self.send(HTTPStatus.OK, load_by_tab(resolve_session(query.get("session", [None])[0], default_session))
+                              if by_tab else system_load())
+                except (subprocess.SubprocessError, OSError, ValueError, KeyError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Load unavailable"})
             elif url.path == "/sw.js":
                 self.send(HTTPStatus.OK, (ROOT / "sw.js").read_bytes(), "text/javascript")
