@@ -1,6 +1,6 @@
 // A Dagu workflow beside the session that opened it (agent_tower/dagu.py): Dagu's own page in a frame, served under
-// /apps/<port>/ like a web tab. What a run asks the user stands above it, with the answer one click away; everything else
-// is done in Dagu's page.
+// /apps/<port>/ like a web tab. What a run asks the user stands at the step that asks it, with the answer one click away;
+// everything else is done in Dagu's page.
 (() => {
   if (!document.getElementById('terminal-container')) return
   const make = (tag, props) => Object.assign(document.createElement(tag), props)
@@ -99,22 +99,45 @@
     .dark .monaco-editor, .dark .monaco-editor :is(.margin, .monaco-editor-background) { --vscode-editor-background: #181b20 !important; --vscode-editorGutter-background: #181b20 !important; background-color: #181b20 !important; }
     ${part('ww-phone-nav')} button { font-size: 12.5px; font-weight: 600; }
   `
+  // The question stands in Dagu's page or in ours: the same look in both.
+  const ASK = `
+    .dagu-ask { box-sizing: border-box; display: grid; gap: 10px; padding: 12px 14px 14px; background: #2b2a1c; border: 0 solid #a08a2c; border-bottom-width: 1px;
+      font: 14px/1.4 system-ui, sans-serif; text-align: left; cursor: default; user-select: text; }
+    .dagu-ask[hidden] { display: none; }
+    .dagu-ask[data-place="row"] { position: relative; z-index: 11; border-top-width: 1px; }   /* over the grid lines */
+    .dagu-ask[data-place="node"] { position: absolute; z-index: 20; width: min(340px, calc(100% - 16px)); border-width: 1px; border-radius: 8px; box-shadow: 0 8px 24px #0009; }
+    .dagu-ask p { margin: 0; overflow-wrap: anywhere; }
+    .dagu-ask .dagu-question { color: #eaedf2; font-size: 15px; font-weight: 600; }
+    .dagu-ask .dagu-problem { color: #f4afab; font-size: 13.5px; }
+    .dagu-ask .dagu-problem[hidden] { display: none; }
+    .dagu-ask .dagu-answers { display: flex; gap: 8px; }
+    .dagu-ask .dagu-answers p { color: #c8ced8; font-size: 13.5px; }
+    .dagu-ask button { min-height: 40px; margin: 0; padding: 0 12px; border: 0; border-radius: 7px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    .dagu-ask .dagu-yes { flex: 1; color: #20291a; background: #cfed94; }
+    .dagu-ask .dagu-no { color: #c8ced8; background: transparent; }
+    .dagu-ask .dagu-no:hover { background: #ffffff14; }
+    .dagu-ask button:disabled { opacity: .55; cursor: default; }
+    .dagu-ask button:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
+  `
+  document.head.append(make('style', { textContent: ASK }))
+
   function paint() {
     try {
       const page = frame.contentDocument
-      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE }))
+      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE + ASK }))
     } catch {}   // a page of another origin: not ours to colour
-    counted.at = 0   // a new page: its labels again
-    counted.state = ''
+    look()
     frame.classList.remove('dagu-loading')
   }
   const load = src => { frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
 
-  // ---------------------------------------------------------------- the question
+  // ---------------------------------------------------------------- the run on screen
 
-  const SETTLE = 1200   // the answer stays off this long after a question appeared: no click meant for something else
-  const SURE = 5000     // how long "tap again" stands
-  let asked = ''        // run + step + attempt of the question on screen
+  // Asked of Dagu directly, for the run its page shows: whoever started it, and whatever the Tower's watcher knows (the
+  // watcher is for the tab, the agent and the phone).
+  const LOOK_MS = 2000
+  let seen = null      // {id, run, state, step, done, total, node} of the run on screen
+  let looking = false
 
   const api = async (f, path, body) => {
     const response = await fetch(`${f.path.split('/dags/')[0]}/api/v1/dag-runs/${encodeURIComponent(f.dag)}/${encodeURIComponent(f.run)}${path}`,
@@ -122,62 +145,146 @@
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Dagu answered ${response.status}`)
     return response.json().catch(() => ({}))
   }
+  const onScreen = () => {
+    try { return new URL(frame.contentWindow.location.href).searchParams.get('run') } catch { return null }
+  }
+  const DONE = ['succeeded', 'skipped', 'partially_succeeded']
+
+  async function look() {
+    const f = flow(tab)
+    if (looking || !f || !frame || shown !== f.id || !open() || document.hidden) return
+    const at = { ...f, run: onScreen() ?? f.run }
+    if (!at.run) return
+    looking = true
+    try {
+      const details = (await api(at, '')).dagRunDetails
+      if (shown !== f.id || (onScreen() ?? at.run) !== at.run) return
+      const nodes = details.nodes ?? []
+      const state = details.statusLabel
+      // Dagu takes an answer only once nothing runs any more: until then the running step is the news.
+      const order = state === 'running' ? ['running', 'waiting', 'failed'] : ['waiting', 'failed', 'rejected', 'running']
+      const node = order.map(want => nodes.find(n => n.statusLabel === want)).find(Boolean) ?? null
+      seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, state, step: node ? node.step.name || node.step.id : null, node,
+               done: nodes.filter(n => DONE.includes(n.statusLabel)).length, total: nodes.length }
+      await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
+    } catch {   // Dagu restarts or is busy: what was known stays
+    } finally { looking = false }
+    show()
+  }
+  window.setInterval(look, LOOK_MS)
 
   // A step that runs one workflow per item (one per test file, say): Dagu's timeline calls them #01, #02. Name them by
   // their first value and count them on our line. Labels are a stylesheet: the page's own nodes are never touched.
-  const COUNT_MS = 3000
-  let counted = { at: 0, run: '', text: '' }
+  let counted = { key: '', text: '' }
   const itemName = params => {
     const value = /^\s*\w+=(?:"([^"]*)"|(\S*))/.exec(params ?? '')
     return plain((value?.[1] ?? value?.[2] ?? '').split('/').pop().replace(/\.\w+$/, '').replace(/^test_/, '')).slice(0, 60)
   }
-  async function items(f) {
-    if (!f?.run || (counted.run === f.run && (Date.now() - counted.at < COUNT_MS || counted.state === f.state && f.state !== 'running'))) return
-    counted = { ...(counted.run === f.run ? counted : { text: '' }), at: Date.now(), run: f.run, state: f.state }
-    let subs, all
-    try {
-      all = (await api(f, '')).dagRunDetails.nodes.flatMap(n => n.subRuns ?? []).length   // the started ones only, below
-      subs = all ? (await api(f, '/sub-dag-runs')).subRuns ?? [] : []
-    } catch { return }
-    if (counted.run !== f.run) return
-    const ended = subs.filter(s => s.finishedAt)
+  async function items(f, all) {
+    const key = `${f.run} ${f.state}`
+    if (!all) { counted = { key, text: '' }; return }
+    const page = frame.contentDocument
+    if (counted.key === key && f.state !== 'running' && page.getElementById('tower-items')) return
+    const subs = (await api(f, '/sub-dag-runs')).subRuns ?? []   // the started ones only
     const bad = subs.filter(s => s.statusLabel === 'failed').length
-    counted.text = subs.length ? ` (${ended.length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` : ''
-    status.textContent = say(f) + counted.text
-    try {
-      const page = frame.contentDocument
-      let sheet = page.getElementById('tower-items')
-      if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-items' }))
-      const css = subs.filter(s => itemName(s.params)).map(s => {
-        const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(s.dagRunId)}"]`
-        const label = `${row} > [title]`
-        // Dagu stops looking when the run ends and leaves the last bar as "running".
-        const color = { succeeded: 'success', failed: 'error', running: 'running' }[s.statusLabel]
-        return `${color ? `${row} [data-testid^="timeline-bar"] { background-color: var(--status-${color}) !important; border-color: var(--status-${color}) !important; } ` : ''}${label} { font-size: 0 !important; } ${label}::after { content: ${JSON.stringify(itemName(s.params))}; font-size: 13px; }`
-      }).join('\n')
-      if (sheet.textContent !== css) sheet.textContent = css
-    } catch {}
+    counted = { key, text: ` (${subs.filter(s => s.finishedAt).length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` }
+    let sheet = page.getElementById('tower-items')
+    if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-items' }))
+    const css = subs.filter(s => itemName(s.params)).map(s => {
+      const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(s.dagRunId)}"]`
+      const label = `${row} > [title]`
+      // Dagu stops looking when the run ends and leaves the last bar as "running".
+      const color = { succeeded: 'success', failed: 'error', running: 'running' }[s.statusLabel]
+      return `${color ? `${row} [data-testid^="timeline-bar"] { background-color: var(--status-${color}) !important; border-color: var(--status-${color}) !important; } ` : ''}${label} { font-size: 0 !important; } ${label}::after { content: ${JSON.stringify(itemName(s.params))}; font-size: 13px; }`
+    }).join('\n')
+    if (sheet.textContent !== css) sheet.textContent = css
   }
 
-  async function question(f) {
-    if (f?.state !== 'waiting') { asked = ''; ask.hidden = true; return }
-    const front = `${f.id} ${f.run} ${f.step} ${f.done}`
-    if (asked === front) return
-    asked = front
-    ask.hidden = true
-    let node
+  function show() {
+    const f = flow(tab)
+    if (!f || shown !== f.id) return
+    const now = seen?.id === f.id ? seen : f
+    status.textContent = say(now) + (now === seen ? counted.text : '')
+    panel.classList.toggle('dagu-waiting', now.state === 'waiting')
+    panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
+    question(now === seen ? seen : null)
+  }
+
+  // ---------------------------------------------------------------- the question, at the step that asks it
+
+  const SETTLE = 1200   // the answer stays off this long after a question appeared: no click meant for something else
+  const MOVED = 400     // and this long after it moved to another place
+  const SURE = 5000     // how long "tap again" stands
+  let asked = ''        // run + step + attempt of the question on screen
+  let quiet = 0         // no answer before this time
+  let place = null      // where it stands: 'row', 'node' or 'top'
+
+  // Under the waiting step's row in the timeline, beside its box in the graph, else above the page. Dagu's own elements
+  // stay as they are: ours is one more child, put back when its page draws itself anew.
+  const visible = e => Boolean(e) && e.getBoundingClientRect().height > 0
+  function spot() {
     try {
-      node = (await api(f, '')).dagRunDetails.nodes.find(n => n.statusLabel === 'waiting')
-    } catch { if (asked === front) asked = ''; return }   // asked again with the next look at the tabs
-    if (asked !== front || !node) return
+      const page = frame.contentDocument
+      const row = page.querySelector(`[data-testid="timeline-row"][data-row-id="step:${CSS.escape(seen.step)}"]`)
+      if (visible(row)) return { name: 'row', row }
+      const flowRoot = page.querySelector('[data-testid="flow"]')
+      if (!visible(flowRoot)) return { name: 'top' }
+      const at = flowRoot.getBoundingClientRect()
+      if (!flowRoot.contains(page.elementFromPoint(at.left + 6, at.top + at.height / 2))) return { name: 'top' }   // under the YAML
+      const box = [...flowRoot.querySelectorAll('[data-flow-node]')].find(n => [...n.querySelectorAll('span')].some(e => e.textContent.trim() === seen.step))
+      if (box) return { name: 'node', root: flowRoot, box }
+    } catch {}
+    return { name: 'top' }
+  }
+  function seat() {
+    if (!asked || ask.hidden) return
+    const to = spot()
+    if (to.name === 'row' ? to.row.nextSibling !== ask : to.name === 'node' ? ask.parentNode !== to.root : ask.parentNode !== panel) {
+      if (to.name === 'row') to.row.after(ask)
+      else if (to.name === 'node') to.root.append(ask)
+      else bar.after(ask)
+      if (place) quiet = Math.max(quiet, Date.now() + MOVED)
+      place = to.name
+      ask.dataset.place = place
+      ask.style.left = ask.style.top = ''
+      if (place === 'row') ask.scrollIntoView({ block: 'nearest' })
+    }
+    if (to.name !== 'node') return
+    // Below its box, above it when there is no room, and never out of the graph's view.
+    const root = to.root.getBoundingClientRect(), box = to.box.getBoundingClientRect()
+    const fit = (want, size, room) => Math.round(Math.max(8, Math.min(want, room - size - 8)))
+    const below = box.bottom - root.top + 10
+    const top = below + ask.offsetHeight + 8 <= root.height ? below : box.top - root.top - ask.offsetHeight - 10
+    const left = `${fit(box.left - root.left + box.width / 2 - ask.offsetWidth / 2, ask.offsetWidth, root.width)}px`
+    const topPx = `${fit(top, ask.offsetHeight, root.height)}px`
+    if (ask.style.left !== left) ask.style.left = left
+    if (ask.style.top !== topPx) ask.style.top = topPx
+  }
+  const follow = () => { if (asked) { seat(); window.requestAnimationFrame(follow) } }   // the graph can be dragged and zoomed
+  // In the graph a press starts a drag: what happens on the question stays there.
+  for (const name of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'wheel', 'keydown']) ask.addEventListener(name, e => e.stopPropagation(), { passive: true })
+
+  function question(f) {
+    if (f?.state !== 'waiting' || f.node?.statusLabel !== 'waiting') {
+      asked = ''; place = null; ask.hidden = true
+      if (ask.parentNode !== panel) bar.after(ask)
+      return
+    }
+    const node = f.node
+    const front = `${f.id} ${f.run} ${f.step} ${f.done} ${node.startedAt}`
+    if (asked === front) return
+    const idle = !asked
+    asked = front
+    place = null
+    quiet = Date.now() + SETTLE
     const task = node.step.humanTask
     const problem = make('p', { className: 'dagu-problem', hidden: true })
     problem.setAttribute('role', 'alert')
     const row = make('div', { className: 'dagu-answers' })
     const said = make('p', { className: 'dagu-question', textContent: task?.prompt || node.step.approval?.prompt || `${plain(f.step)} waits for you.` })
     if (task && !task.form) {
-      const yes = make('button', { type: 'button', className: 'questions-go', textContent: 'OK, go on', disabled: true })
-      const no = make('button', { type: 'button', className: 'questions-quiet', textContent: 'No, stop the run', disabled: true })
+      const yes = make('button', { type: 'button', className: 'dagu-yes', textContent: 'OK, go on', disabled: true })
+      const no = make('button', { type: 'button', className: 'dagu-no', textContent: 'No, stop the run', disabled: true })
       const buttons = [no, yes]
       const send = async (path, done) => {
         for (const b of buttons) b.disabled = true
@@ -185,15 +292,17 @@
         try {
           await api(f, path, {})
           if (asked === front) row.replaceChildren(make('p', { textContent: done }))
+          window.setTimeout(look, 600)
         } catch (error) {
           problem.textContent = `Not sent: ${error.message}`
           problem.hidden = false
           for (const b of buttons) b.disabled = false
         }
       }
-      yes.addEventListener('click', () => send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…'))
+      yes.addEventListener('click', () => { if (Date.now() >= quiet) send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…') })
       let sure = 0
       no.addEventListener('click', () => {
+        if (Date.now() < quiet) return
         if (Date.now() < sure) { send('/stop', 'Stopping…'); return }
         sure = Date.now() + SURE
         no.textContent = 'Tap again to stop'
@@ -202,10 +311,11 @@
       window.setTimeout(() => { for (const b of buttons) b.disabled = false }, SETTLE)
       row.append(...buttons)
     } else {
-      row.append(make('p', { textContent: 'Answer it below: the tab with the yellow number.' }))   // it has fields to fill in
+      row.append(make('p', { textContent: 'Answer it in the tab with the yellow number.' }))   // it has fields to fill in
     }
     ask.replaceChildren(said, problem, row)
     ask.hidden = false
+    if (idle) follow()
   }
 
   function sync() {
@@ -220,22 +330,17 @@
         panel.append(frame)
         shown = f.id
         run = null
+        seen = null
         side.raise()   // just opened by the agent
       }
       // Dagu stays on the run it shows when another one is started elsewhere: follow the newest, once per run.
       if (f.run && f.run !== run) {
         run = f.run
-        let at = null
-        try { at = new URL(frame.contentWindow.location.href).searchParams.get('run') } catch {}
-        if (at !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
+        if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
       title.textContent = f.dag
-      status.textContent = say(f) + (counted.run === f.run ? counted.text : '')
       full.href = f.path
-      question(f)
-      items(f)
-      panel.classList.toggle('dagu-waiting', f.state === 'waiting')
-      panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(f.state))
+      show()
     }
     window.sidePanel.place()
   }

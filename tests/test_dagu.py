@@ -91,3 +91,14 @@ def test_open_passes_plain_values_to_the_run(conn, own, monkeypatch):
     for bad in (["EXT=a b"], ['X="1"'], ["nope"], ["X=$(id)"]):
         assert not dagu.open_for(conn, own, "s", "d", start=True, params=bad)["ok"]
     assert not dagu.open_for(conn, own, "s", "d", params=["EXT=chat"])["ok"]
+
+
+def test_opened_again_it_shows_the_run_still_going(conn, own, monkeypatch):
+    """Or the panel says "no new run yet" over a run that waits for the user, without its question."""
+    monkeypatch.setattr(dagu.subprocess, "Popen", lambda *a, **k: None)
+    run = {"name": "d", "dagRunId": "r", "startedAt": "2026-01-01T12:00:00Z", "statusLabel": "waiting"}
+    monkeypatch.setattr(dagu, "api", lambda path, body=None: {"dagRuns": [run]} if "?" in path else {})
+    opened = lambda: own.execute("SELECT opened_at FROM dagu_panels ORDER BY id DESC").fetchone()[0]
+    assert dagu.open_for(conn, own, "s", "d")["ok"] and opened() == dagu._when(run["startedAt"])
+    run["statusLabel"] = "failed"
+    assert dagu.open_for(conn, own, "s", "d")["ok"] and opened() > dagu._when(run["startedAt"])

@@ -6,8 +6,8 @@ serves it like any web tab, behind the tower's own sign-in. AGENT_TOWER_DAGU_URL
 home says where, for example
 http://127.0.0.1:18090/apps/18090 (Dagu started with DAGU_PORT=18090 DAGU_BASE_PATH=/apps/18090).
 
-A watcher (`agent-tower dagu watch ID`) follows the newest run of the workflow since it was opened here, whoever started
-it. Nothing is approved from here: that is a click in Dagu's page. It is a convention, like the steps panel: whoever can
+A watcher (`agent-tower dagu watch ID`) follows the newest run of the workflow since it was opened here, or the one
+still going then, whoever started it. Nothing is approved from here: that is a click in Dagu's page. It is a convention, like the steps panel: whoever can
 reach Dagu's API can approve too.
 """
 from __future__ import annotations
@@ -95,6 +95,13 @@ def newest(dag: str, since: float) -> dict | None:
             "done": sum(state in ("succeeded", "skipped", "partially_succeeded") for _, state in nodes)}
 
 
+def going(dag: str) -> float | None:
+    """When the newest run of `dag` started, if it has not ended: a panel opened again goes on showing it."""
+    runs = [r for r in api(f"/dag-runs?name={urllib.parse.quote(dag)}").get("dagRuns") or [] if r.get("name") == dag]
+    run = max(runs, key=lambda r: _when(r.get("startedAt")), default=None)
+    return _when(run.get("startedAt")) or None if run and run.get("statusLabel") in ("queued", "running", "waiting") else None
+
+
 def asks(dag: str, run: str) -> str | None:
     """What the waiting step of a run asks the user, in its own words."""
     nodes = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"].get("nodes") or []
@@ -136,6 +143,8 @@ def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: s
         now = time.time()
         if start:
             api(f"/dags/{dag}/start", {"params": " ".join(params)} if params else {})
+        else:
+            now = going(dag) or now
     except (OSError, ValueError) as error:   # HTTPError is an OSError
         return {"ok": False, "error": f"Dagu: {error}"}
     close(conn, own, key)

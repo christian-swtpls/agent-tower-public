@@ -6,10 +6,3 @@
 .dagu-panel iframe.dagu-loading { visibility: hidden; }
 .dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }
 .dagu-failed header { box-shadow: inset 3px 0 #ff5c57; }
-.dagu-ask { flex: none; display: grid; gap: 10px; padding: 12px 14px 14px; background: #2b2a1c; border-bottom: 1px solid #a08a2c; }
-.dagu-ask[hidden] { display: none; }
-.dagu-question { color: #eaedf2; font-size: 15px; font-weight: 600; }
-.dagu-answers { display: flex; gap: 8px; }
-.dagu-answers .questions-go { flex: 1; }
-.dagu-answers p { color: #c8ced8; font-size: 13.5px; }
-.dagu-problem { color: #f4afab; font-size: 13.5px; }
