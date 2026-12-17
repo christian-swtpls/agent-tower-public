@@ -34,6 +34,7 @@ from .config import load_config
 log = logging.getLogger(__name__)
 KIND = inbox.DAGU
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@+-]*")   # no spaces or quotes: Dagu splits one string
 ENDED = ("succeeded", "partially_succeeded", "failed", "aborted", "cancelled", "canceled", "rejected", "error")
 POLL_S = 2
 WATCH_S = 12 * 3600
@@ -121,18 +122,20 @@ def by_session(home) -> dict[str, dict]:
             for r in rows}
 
 
-def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: str, *, start: bool = False) -> dict:
+def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: str, *, start: bool = False, params=()) -> dict:
     if base() is None:
         return {"ok": False, "error": "this tower has no Dagu (AGENT_TOWER_DAGU_URL)"}
     if not NAME.fullmatch(dag or ""):
         return {"ok": False, "error": "that is not a workflow name"}
+    if not all(PARAM.fullmatch(p) for p in params) or (params and not start):
+        return {"ok": False, "error": "--param is NAME=VALUE with a plain value, together with --start"}
     if questions.pane_of(conn, key) is None:
         return {"ok": False, "error": "this session has no tab in the browser terminal"}
     try:
         api(f"/dags/{dag}")
         now = time.time()
         if start:
-            api(f"/dags/{dag}/start", {})
+            api(f"/dags/{dag}/start", {"params": " ".join(params)} if params else {})
     except (OSError, ValueError) as error:   # HTTPError is an OSError
         return {"ok": False, "error": f"Dagu: {error}"}
     close(conn, own, key)
@@ -202,6 +205,6 @@ def cli(cfg, args) -> int:
         result = {"ok": False, "error": "no session found: pass --session <key>"}
     else:
         key = runs._top_session(conn, key) or key
-        result = close(conn, own, key) if args.action == "close" else open_for(conn, own, key, args.name, start=args.start)
+        result = close(conn, own, key) if args.action == "close" else open_for(conn, own, key, args.name, start=args.start, params=args.param)
     print(json.dumps(result, indent=1))
     return 0 if result["ok"] else 1

@@ -79,3 +79,15 @@ def test_a_failing_push_does_not_stop_the_watcher(conn, tmp_path, monkeypatch):
         raise OSError("Dagu restarts")
     monkeypatch.setattr(dagu, "asks", down)
     dagu.ping(conn, tmp_path, "s", "d", {"run": "r", "step": "go"})
+
+
+def test_open_passes_plain_values_to_the_run(conn, own, monkeypatch):
+    calls = []
+    monkeypatch.setattr(dagu, "api", lambda path, body=None: calls.append((path, body)) or {})
+    monkeypatch.setattr(dagu.questions, "pane_of", lambda conn, key: "%1")
+    monkeypatch.setattr(dagu.subprocess, "Popen", lambda *a, **k: None)
+    assert dagu.open_for(conn, own, "s", "d", start=True, params=["EXT=chat", "REF=origin/x"])["ok"]
+    assert calls[-1] == ("/dags/d/start", {"params": "EXT=chat REF=origin/x"})
+    for bad in (["EXT=a b"], ['X="1"'], ["nope"], ["X=$(id)"]):
+        assert not dagu.open_for(conn, own, "s", "d", start=True, params=bad)["ok"]
+    assert not dagu.open_for(conn, own, "s", "d", params=["EXT=chat"])["ok"]
