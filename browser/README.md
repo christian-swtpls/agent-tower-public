@@ -54,8 +54,10 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   chip on the supervisor's tab (‹) folds the group into it ("+3"); a folded tab that needs you, works or finished a
   turn puts its dot on the chip, and the tab you are on always stays visible. Folding is kept per browser. Only the
   order shown changes: tmux keeps its window numbers, so a group's numbers can jump (5, 9, 11, 12), and
-  Ctrl+Alt+1–9 count the tabs you see. Dragging a tab out of a group moves its tmux window but it still shows with
-  its group.
+  Ctrl+Alt+1–9 count the tabs you see. Drag a tab by its grip past either end of its group (it turns dashed) to take it
+  out, or use **Take out of group** in its menu; **Back to its group** there puts it back. This is kept on the tmux
+  window (`@ungrouped`), so `/clear` doesn't regroup the tab but a new tmux server does. Only the bar changes: the
+  Tower still knows which session started it (`delegated_by`).
 - **Pinned tabs:** the logo tab and the ⏰ tab stay at the left while the other tabs scroll. ⏰ shows how many jobs there are and how many cron tabs work right now (on top: running/jobs), turns yellow when one needs you, and opens Tower control's Cron section. Tabs named "⏰ …" (the ones the scheduler opened) are not in the bar, except the one you are on; the Cron section lists them all. A job that types into one of your own tabs leaves that tab where it is. In a very narrow bar (300px or less) only the logo stays pinned. All tabs are as high as the tallest one.
 - **Tabs at the left:** from 1100px width the tabs are a list at the left, with room for full names. The button at its top right (◧ / ⬒) puts them on top or back; each browser remembers its choice. Narrower screens always have them on top.
 - **Tower control:** the logo tab opens a page instead of a terminal (`tower-control.js`), in sub-tabs: Overview (what needs you, token use of live and past sessions, tower, sign-ins, Claude and Codex subscription usage, sessions without a tab), [Cron](../README.md#cron-jobs) (add, edit, run now, pause, each job's previous runs with their sessions, the run log), Changes, Repos and System. **Terminal home pane** goes to the old home pane. A red dot on the logo means a cron run failed, `jobs.toml` has a bad entry or no scheduler runs.

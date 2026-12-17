@@ -483,12 +483,12 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{window_name}")
     for row in rows.splitlines():
-        values = row.split("\t", 7)
-        if len(values) != 8 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 8)
+        if len(values) != 9 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, name = values
+        item, index, active, panes, box, command, web, ungrouped, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -501,7 +501,8 @@ def windows(session, viewing=False):
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCK),
-                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None))
+                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
+                           ungrouped=ungrouped == "1"))
     result = group_tabs(result, _window_panes(session), pane_info())
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
     for window in result:
@@ -527,15 +528,21 @@ def group_tabs(tabs, window_panes, info):
     Each tab gets `group` (the top supervisor's window id, or None), `group_parent` (the window it was delegated
     from), `group_size` (on a supervisor: how many tabs follow in its group), `group_last` (the group's last tab)
     and `group_color` (0…GROUP_COLORS-1, from the top supervisor's session key, so it stays while windows come and
-    go). Only the order shown changes; tmux keeps its window numbers."""
+    go). Only the order shown changes; tmux keeps its window numbers.
+
+    A tab the user took out of its group (`ungrouped`, the window's @ungrouped option) stands on its own, with the
+    tabs it started itself; `left_group` says its supervisor's tab is still open, so it can go back."""
     key_window = {info[p]["key"]: window for window, panes in window_panes.items() for p in panes if p in info}
     by_id = {tab["id"]: tab for tab in tabs}
-    parent = {}
+    parent, left = {}, set()
     for tab in tabs:
         for p in window_panes.get(tab["id"], ()):
             up = key_window.get((info.get(p) or {}).get("delegated_by"))
             if up in by_id and up != tab["id"] and not by_id[tab["id"]].get("home") and not by_id[up].get("home"):
-                parent[tab["id"]] = up
+                if tab.get("ungrouped"):
+                    left.add(tab["id"])
+                else:
+                    parent[tab["id"]] = up
                 break
     for start in list(parent):   # cut a loop (A started B, B started A after a resume) where it is found
         seen, at = set(), start
@@ -551,7 +558,8 @@ def group_tabs(tabs, window_panes, info):
     ordered = []
 
     def place(tab, root):
-        tab.update(group=root, group_parent=parent.get(tab["id"]), group_size=0, group_last=False)
+        tab.update(group=root, group_parent=parent.get(tab["id"]), group_size=0, group_last=False,
+                   left_group=tab["id"] in left)
         ordered.append(tab)
         for child in children.get(tab["id"], ()):
             place(child, root)
@@ -1324,7 +1332,23 @@ def apply_window_action(session, current, payload):
         remaining = [window["id"] for window in current if window["id"] != target]
         if "before" not in payload or payload["before"] not in [None, *remaining]:
             return HTTPStatus.BAD_REQUEST, {"error": "That drop position is no longer available."}
-        move_before(session, current, target, payload["before"])
+        before = payload["before"]
+        if payload.get("ungroup") is True:
+            if not current[position].get("group_parent"):
+                return HTTPStatus.CONFLICT, {"error": "That tab is no longer in a group."}
+            run_tmux("set-option", "-w", "-t", address, "@ungrouped", "1")
+            # Dropped between another group's tabs: those show together, so it goes after them.
+            at = next((index for index, window in enumerate(current) if window["id"] == before), len(current))
+            while at < len(current) and current[at].get("group_parent"):
+                at += 1
+            before = current[at]["id"] if at < len(current) else None
+        move_before(session, current, target, before)
+    elif action == "ungroup":
+        if not current[position].get("group_parent"):
+            return HTTPStatus.CONFLICT, {"error": "That tab is no longer in a group."}
+        run_tmux("set-option", "-w", "-t", address, "@ungrouped", "1")
+    elif action == "regroup":
+        run_tmux("set-option", "-w", "-u", "-t", address, "@ungrouped")
     elif action == "close":
         if payload.get("confirmed") is not True:
             return HTTPStatus.BAD_REQUEST, {"error": "Confirm before closing a tab."}
