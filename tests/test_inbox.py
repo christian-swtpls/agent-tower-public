@@ -141,7 +141,7 @@ def test_bar_shows_the_most_urgent_state_and_marks_the_viewed_tab_read(monkeypat
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "chrome_tab_counts", lambda: {})
     monkeypatch.setattr(window_bar, "tower_update_label", lambda: None)
-    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "@1\t1\t1\t2\t\tclaude\t\t\twork\n@2\t2\t0\t1\t\tclaude\t\t\tother\n")
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "@1\t1\t1\t2\t\tclaude\t\t\t\twork\n@2\t2\t0\t1\t\tclaude\t\t\t\tother\n")
     shown = window_bar.windows("s")
     assert read == [] and "keys" not in shown[0] and shown[0]["unread"] is True
     window_bar.windows("s", viewing=True)

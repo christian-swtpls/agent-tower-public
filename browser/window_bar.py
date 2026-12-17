@@ -483,12 +483,12 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{window_name}")
     for row in rows.splitlines():
-        values = row.split("\t", 8)
-        if len(values) != 9 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 9)
+        if len(values) != 10 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, ungrouped, name = values
+        item, index, active, panes, box, command, web, ungrouped, color, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -502,7 +502,8 @@ def windows(session, viewing=False):
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCK),
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
-                           ungrouped=ungrouped == "1"))
+                           ungrouped=ungrouped == "1",
+                           color=int(color) if color in TAB_COLORS else None))
     result = group_tabs(result, _window_panes(session), pane_info())
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
     for window in result:
@@ -519,6 +520,7 @@ def windows(session, viewing=False):
 WEB_PATH = re.compile(r"/apps/[1-9][0-9]{3,4}/[^\s\"'<>\\]*")
 
 GROUP_COLORS = 5   # window-bar.css: .phone-tab-group-0 … -4
+TAB_COLORS = tuple(str(color) for color in range(GROUP_COLORS))   # values of a window's @tab_color, picked in its menu
 
 
 def group_tabs(tabs, window_panes, info):
@@ -529,6 +531,9 @@ def group_tabs(tabs, window_panes, info):
     from), `group_size` (on a supervisor: how many tabs follow in its group), `group_last` (the group's last tab)
     and `group_color` (0…GROUP_COLORS-1, from the top supervisor's session key, so it stays while windows come and
     go). Only the order shown changes; tmux keeps its window numbers.
+
+    A colour the user picked (`color`, the window's @tab_color option) wins: on a tab outside a group it is that tab's
+    `group_color`, on a top supervisor the whole group's.
 
     A tab the user took out of its group (`ungrouped`, the window's @ungrouped option) stands on its own, with the
     tabs it started itself; `left_group` says its supervisor's tab is still open, so it can go back."""
@@ -564,7 +569,8 @@ def group_tabs(tabs, window_panes, info):
         for child in children.get(tab["id"], ()):
             place(child, root)
 
-    taken = set()
+    taken = {tab["color"] for tab in tabs if tab["id"] in children and tab["id"] not in parent
+             and tab.get("color") is not None}
     for tab in tabs:
         if tab["id"] in parent:
             continue
@@ -574,14 +580,16 @@ def group_tabs(tabs, window_panes, info):
             tab["group_size"] = len(ordered) - start - 1
             ordered[-1]["group_last"] = True
             root_key = next((info[p]["key"] for p in window_panes.get(tab["id"], ()) if p in info), tab["id"])
-            color = int.from_bytes(hashlib.sha1(root_key.encode()).digest()[:4], "big") % GROUP_COLORS
-            while color in taken and len(taken) < GROUP_COLORS:
-                color = (color + 1) % GROUP_COLORS
+            color = tab.get("color")
+            if color is None:
+                color = int.from_bytes(hashlib.sha1(root_key.encode()).digest()[:4], "big") % GROUP_COLORS
+                while color in taken and len(taken) < GROUP_COLORS:
+                    color = (color + 1) % GROUP_COLORS
             taken.add(color)
             for member in ordered[start:]:
                 member["group_color"] = color
     for tab in ordered:
-        tab.setdefault("group_color", None)
+        tab.setdefault("group_color", tab.get("color"))
     return ordered
 
 
@@ -1321,6 +1329,16 @@ def apply_window_action(session, current, payload):
         run_tmux("rename-window", "-t", address, "--", name.strip())
         run_tmux("set-option", "-w", "-t", address, "@name_locked", "1")   # agents' agent_set_tab leaves it alone
         rename_sessions_in_window(session, target, name.strip())
+    elif action == "color":
+        # A tab in a group colours the whole group, so the colour goes on the top supervisor's window.
+        color = payload.get("color")
+        if color is not None and (type(color) is not int or str(color) not in TAB_COLORS):
+            return HTTPStatus.BAD_REQUEST, {"error": "Choose one of the colours."}
+        colored = f"={session}:{current[position].get('group') or target}"
+        if color is None:
+            run_tmux("set-option", "-w", "-u", "-t", colored, "@tab_color")
+        else:
+            run_tmux("set-option", "-w", "-t", colored, "@tab_color", str(color))
     elif action in ("left", "right"):
         adjacent = position + (-1 if action == "left" else 1)
         if not 0 <= adjacent < len(current):

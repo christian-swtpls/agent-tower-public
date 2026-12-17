@@ -842,8 +842,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\t\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -1032,6 +1032,29 @@ def test_dropping_a_tab_outside_its_group_takes_it_out_and_moves_it(tmux):
     assert moves == [None, "@6"]
 
 
+def test_a_picked_colour_wins_and_colours_the_whole_group():
+    tabs = [tab(1, color=4), tab(2), tab(3, color=2), tab(4, color=0)]
+    panes = {t["id"]: [f"%{t['id'][1:]}"] for t in tabs}
+    info = {f"%{i}": {"key": f"k{i}", "delegated_by": "k1" if i == 4 else None} for i in range(1, 5)}
+    by = {t["id"]: t["group_color"] for t in window_bar.group_tabs(tabs, panes, info)}
+    assert by == {"@1": 4, "@4": 4, "@2": None, "@3": 2}
+
+
+def test_menu_colours_a_tab_or_its_whole_group(tmux):
+    act = lambda **payload: window_bar.apply_window_action("s", grouped_tabs(), {"action": "color", **payload})
+    act(window="@5", color=2)
+    act(window="@4", color=0)      # in 1's group
+    act(window="@5", color=None)
+    assert [c for c in tmux if c[0] == "set-option"] == [
+        ("set-option", "-w", "-t", "=s:@5", "@tab_color", "2"),
+        ("set-option", "-w", "-t", "=s:@1", "@tab_color", "0"),
+        ("set-option", "-w", "-u", "-t", "=s:@5", "@tab_color")]
+    tmux.clear()
+    for bad in (5, -1, True, "1", "red"):
+        assert act(window="@5", color=bad)[0] == HTTPStatus.BAD_REQUEST
+    assert not [c for c in tmux if c[0] == "set-option"]
+
+
 def test_menu_takes_a_tab_out_of_its_group_and_puts_it_back(tmux):
     tabs = grouped_tabs()
     window_bar.apply_window_action("s", tabs, {"action": "ungroup", "window": "@2"})
@@ -1218,10 +1241,10 @@ def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_k
 
 
 def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\tnb\n"
-            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\tx\n"
-            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\t\tplain\n")
+    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\t3\tnb\n"
+            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\t9\tx\n"
+            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\t\tssh\n"
+            "@4\t3\t0\t1\t\tbash\t\t\t\tplain\n")
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1233,11 +1256,12 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
     tabs = {tab["id"]: tab for tab in window_bar.windows("s")}
     assert [tabs[i]["web"] for i in ("@1", "@2", "@3", "@4")] == ["/apps/8899/lab?token=ab", None, None, None]
     assert tabs["@1"]["name"] == "nb"
+    assert [tabs[i]["color"] for i in ("@1", "@2", "@4")] == [3, None, None]   # 9 is not a colour
 
 
 def test_only_tabs_the_scheduler_named_count_as_cron_tabs(monkeypatch):
     # ⏰ names are left out of the bar; your own tab that a job typed into (@cron) has no ⏰ and stays.
-    rows = "@1\t0\t1\t1\t\tclaude\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\tmy work ⏰\n"
+    rows = "@1\t0\t1\t1\t\tclaude\t\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\t\tmy work ⏰\n"
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
