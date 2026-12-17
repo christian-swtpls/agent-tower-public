@@ -179,13 +179,34 @@ body.phone-terminal {
 .phone-terminal-toolbar .phone-tabs { flex: 1; min-width: 0; }
 .phone-terminal-load {
   flex: none; display: flex; flex-direction: column; justify-content: center; gap: 1px;
-  padding: 0 8px; border-left: 1px solid #353a43; border-bottom: 1px solid #353a43;
-  color: #9aa3b0; font: 600 11px/1.15 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap;
+  padding: 0 8px; border: 0; border-left: 1px solid #353a43; border-bottom: 1px solid #353a43; background: none; cursor: pointer;
+  touch-action: manipulation; text-align: left; color: #9aa3b0; font: 600 11px/1.15 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .phone-terminal-load:empty { display: none; }
 .phone-terminal-load .raised { color: #f5d547; }
 .phone-terminal-load .high { color: #ff6b6b; }
+.phone-terminal-load:hover { color: #eaedf2; }
+.phone-terminal-load:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+/* The meter by tab: each row's bar is its share of the machine (CPU, RAM) or of the disk space in use. */
+.phone-load { width: min(460px, calc(100vw - 24px)); }
+.phone-load .phone-load-views { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.phone-load .phone-load-views button { min-height: 38px; padding: 4px; text-align: center; }
+.phone-load .phone-load-views [aria-pressed="true"] { border-color: #cfed94; background: #343d2b; }
+.phone-load .phone-load-total { margin: 12px 2px 6px; color: #9aa3b0; font-size: 13px; }
+.phone-load .phone-load-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0; padding: 0; list-style: none; }
+.phone-load .phone-load-row {
+  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 36px;
+  padding: 5px 8px 7px; border: 0; border-radius: 5px; color: inherit; font: 14px/1.3 system-ui, sans-serif;
+  background: linear-gradient(#8fd18a, #8fd18a) left bottom / var(--part) 2px no-repeat, linear-gradient(#2a2f37, #2a2f37) left bottom / 100% 2px no-repeat;
+}
+.phone-load button.phone-load-row:hover { background-color: #272c34; }
+.phone-load .phone-load-row.is-muted { color: #9aa3b0; }
+.phone-load .phone-load-name { min-width: 0; overflow-wrap: anywhere; }
+.phone-load .phone-load-name small { display: block; color: #9aa3b0; font-size: 12px; }
+.phone-load .phone-load-value { flex: none; font-variant-numeric: tabular-nums; }
+.phone-load .phone-load-note { margin: 10px 2px 0; color: #9aa3b0; font-size: 12px; }
+.phone-load .phone-load-note:empty { display: none; }
 .phone-terminal-keyboard {
   min-width: 45px;
   padding: 0 8px;

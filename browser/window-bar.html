@@ -77,6 +77,18 @@
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press 🎤, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
   <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
 </dialog>
+<dialog class="phone-tab-menu phone-load" aria-labelledby="phone-load-title">
+  <h2 id="phone-load-title">What uses this machine</h2>
+  <div class="phone-load-views" role="group" aria-label="Show">
+    <button type="button" data-view="cpu">CPU</button>
+    <button type="button" data-view="mem">RAM</button>
+    <button type="button" data-view="disk">Disk</button>
+  </div>
+  <p class="phone-load-total"></p>
+  <ul class="phone-load-rows"></ul>
+  <p class="phone-load-note" role="status"></p>
+  <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
+</dialog>
 <script>
 (() => {
   const bar = document.createElement('nav')
@@ -107,9 +119,11 @@
   offscreen.className = 'phone-tabs-offscreen'
   offscreen.hidden = true
   // The machine's CPU, RAM and disk use, since many agents share it.
-  const load = document.createElement('div')
+  // Clicking it lists the tabs behind the numbers (openLoad).
+  const load = document.createElement('button')
+  load.type = 'button'
   load.className = 'phone-terminal-load'
-  load.setAttribute('role', 'status')
+  load.setAttribute('aria-haspopup', 'dialog')
   // Wide screens list the tabs at the left (window-bar.css, body.tabs-side) unless this browser chose the top.
   const layout = document.createElement('button')
   layout.type = 'button'
@@ -146,14 +160,16 @@
       const response = await fetch('/system-load', { cache: 'no-store' })
       if (!response.ok) return
       const data = await response.json()
-      const meter = (name, value) => {
+      const meter = (name, value, view) => {
         const line = document.createElement('span')
+        line.dataset.view = view
         line.textContent = `${name} ${value}%`
         line.className = value >= 90 ? 'high' : value >= 75 ? 'raised' : ''
         return line
       }
-      load.replaceChildren(meter('CPU', data.cpu), meter('RAM', data.mem), meter('Disk', data.disk))
-      load.title = `Load ${data.load.join(' ')} on ${data.cpus} CPUs\nRAM ${data.mem_gb[0]} of ${data.mem_gb[1]} GB in use\nDisk ${data.disk_gb[0]} of ${data.disk_gb[1]} GB in use`
+      load.replaceChildren(meter('CPU', data.cpu, 'cpu'), meter('RAM', data.mem, 'mem'), meter('Disk', data.disk, 'disk'))
+      load.title = `Load ${data.load.join(' ')} on ${data.cpus} CPUs\nRAM ${data.mem_gb[0]} of ${data.mem_gb[1]} GB in use\nDisk ${data.disk_gb[0]} of ${data.disk_gb[1]} GB in use\nClick: by tab`
+      load.setAttribute('aria-label', `CPU ${data.cpu}%, RAM ${data.mem}%, disk ${data.disk}%. Show use by tab`)
     } catch {}
   }
   loadSystem()
@@ -399,9 +415,11 @@
   // the keyboard was already up when the tab bar was touched; tap the terminal to bring it up otherwise.
   const touchScreen = window.matchMedia('(hover: none) and (pointer: coarse)')
   let keyboardWasUp = false
-  bar.addEventListener('pointerdown', () => {
+  const noteKeyboard = () => {
     keyboardWasUp = document.activeElement?.matches?.('#terminal-container .xterm-helper-textarea') ?? false
-  }, { capture: true })
+  }
+  bar.addEventListener('pointerdown', noteKeyboard, { capture: true })
+  load.addEventListener('pointerdown', noteKeyboard)   // closing its list goes back to the terminal too
 
   // Typing should go to the terminal after a switch, unless this tab hides the keyboard.
   function focusTerminal() {
@@ -1678,6 +1696,128 @@
   const shortcuts = document.querySelector('.phone-shortcuts')
   shortcuts.querySelector('button').addEventListener('click', () => shortcuts.close())
   shortcuts.addEventListener('close', () => focusTerminal())
+
+  // The meter by tab (window_bar.py load_by_tab): CPU and RAM per tab, disk per folder. Refreshed while it is open.
+  const loadPanel = document.querySelector('.phone-load')
+  const loadRows = loadPanel.querySelector('.phone-load-rows')
+  const LOAD_FOLDERS = 12   // the rest is one line
+  let loadView = 'cpu'
+  let loadData = null
+  let loadTimer
+  const gb = value => value >= 10 ? `${Math.round(value)} GB` : value >= 0.1 ? `${value.toFixed(1)} GB` : `${Math.round(value * 1024)} MB`
+  function loadRow({ name, sub, value, part, muted, go }) {
+    const row = document.createElement('li')
+    const body = document.createElement(go ? 'button' : 'div')
+    body.className = 'phone-load-row' + (muted ? ' is-muted' : '')
+    body.style.setProperty('--part', `${Math.min(100, Math.max(0, part))}%`)
+    const label = document.createElement('span')
+    label.className = 'phone-load-name'
+    label.textContent = name
+    if (sub) {
+      const small = document.createElement('small')
+      small.textContent = sub
+      label.append(small)
+    }
+    const number = document.createElement('span')
+    number.className = 'phone-load-value'
+    number.textContent = value
+    body.append(label, number)
+    if (go) {
+      body.type = 'button'
+      body.dataset.window = go
+      body.title = 'Go to this tab'
+    }
+    row.append(body)
+    return row
+  }
+  function renderLoad() {
+    for (const button of loadPanel.querySelectorAll('[data-view]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.view === loadView))
+    }
+    const total = loadPanel.querySelector('.phone-load-total')
+    const note = loadPanel.querySelector('.phone-load-note')
+    if (!loadData) {
+      loadRows.replaceChildren()
+      total.textContent = ''
+      note.textContent = 'Measuring…'
+      return
+    }
+    const focused = loadRows.contains(document.activeElement) ? document.activeElement.dataset.window : null
+    if (loadView === 'disk') {
+      const [used, size] = loadData.disk_gb
+      total.textContent = `${gb(used)} of ${gb(size)} in use`
+      const shown = loadData.folders.slice(0, LOAD_FOLDERS)
+      const small = loadData.folders.slice(LOAD_FOLDERS)
+      const part = value => 100 * value / used
+      const rows = shown.map(folder => loadRow({ name: folder.path, value: gb(folder.gb), part: part(folder.gb),
+        sub: [folder.cache ? 'shared by all tabs' : '', folder.tabs.length ? `in use by ${folder.tabs.join(', ')}` : '']
+          .filter(Boolean).join(' · ') }))
+      if (small.length) {
+        const sum = small.reduce((all, folder) => all + folder.gb, 0)
+        rows.push(loadRow({ name: `${small.length} smaller folders`, value: gb(sum), part: part(sum), muted: true }))
+      }
+      // Until every folder is measured the remainder would still hold them.
+      if (!loadData.measuring) rows.push(loadRow({ name: 'Everything else', sub: 'other folders and the rest of the machine',
+        value: gb(loadData.disk_rest_gb), part: part(loadData.disk_rest_gb), muted: true }))
+      loadRows.replaceChildren(...rows)
+      note.textContent = loadData.measuring ? 'Still measuring folders…'
+        : 'Files belong to no tab: these are the checkouts of the repos your tabs work in, and the caches. Measured every 10 minutes.'
+      return
+    }
+    const cpu = loadView === 'cpu'
+    const [used, size] = loadData.mem_gb
+    const value = row => cpu ? row.cpu : row.mem_gb
+    const text = row => cpu ? `${row.cpu.toFixed(1)}%` : gb(row.mem_gb)
+    const part = row => cpu ? row.cpu : 100 * row.mem_gb / size
+    const shared = [{ ...loadData.chrome, name: '🌐 Chrome', sub: 'shared by all tabs' }]
+    if (loadData.elsewhere) shared.push({ ...loadData.elsewhere, name: 'Tabs in other workspaces' })
+    const rows = [...loadData.tabs.map(tab => ({ ...tab, sub: tab.here ? '' : `session ${tab.session}`, go: tab.here ? tab.id : null })), ...shared]
+      .sort((a, b) => value(b) - value(a))
+    rows.push({ ...loadData.rest, name: 'Everything else', sub: 'the Tower and the rest of the machine', muted: true })
+    total.textContent = cpu ? `${rows.reduce((all, row) => all + row.cpu, 0).toFixed(0)}% of all cores together` : `${gb(used)} of ${gb(size)} in use`
+    loadRows.replaceChildren(...rows.map(row => loadRow({ ...row, value: text(row), part: part(row) })))
+    if (focused) loadRows.querySelector(`[data-window="${focused}"]`)?.focus()
+    note.textContent = ''
+  }
+  async function refreshLoad() {
+    window.clearTimeout(loadTimer)
+    try {
+      const response = await fetch(`/system-load?by=tab${session ? '&session=' + encodeURIComponent(session) : ''}`, { cache: 'no-store' })
+      if (!response.ok) throw new Error()
+      loadData = await response.json()
+      if (loadPanel.open) renderLoad()
+    } catch {
+      loadPanel.querySelector('.phone-load-note').textContent = 'No numbers right now. Trying again…'
+    }
+    window.clearTimeout(loadTimer)
+    if (loadPanel.open) loadTimer = window.setTimeout(refreshLoad, 3000)
+  }
+  load.addEventListener('click', event => {
+    loadView = event.target.closest('[data-view]')?.dataset.view ?? 'cpu'
+    loadData = null   // numbers from the last time it was open are old
+    loadPanel.showModal()
+    loadPanel.querySelector(`[data-view="${loadView}"]`).focus()   // not always the first one
+    renderLoad()
+    refreshLoad()
+  })
+  loadPanel.addEventListener('click', event => {
+    if (event.target === loadPanel || event.target.closest('.phone-tab-cancel')) return loadPanel.close()
+    const view = event.target.closest('[data-view]')
+    if (view) {
+      loadView = view.dataset.view
+      renderLoad()
+    }
+    const row = event.target.closest('[data-window]')
+    if (row) {
+      loadPanel.close()
+      perform(row.dataset.window, 'select')
+    }
+  })
+  loadPanel.addEventListener('close', () => {
+    window.clearTimeout(loadTimer)
+    focusTerminal()
+  })
+
   function shortcutAction(code) {
     if (/^Digit[1-9]$/.test(code)) return ['tab', Number(code.slice(5))]
     return {
@@ -1701,7 +1841,7 @@
     if (!shortcut) return
     event.preventDefault()
     event.stopPropagation()
-    if (menu.open || shortcuts.open || switching) return
+    if (menu.open || shortcuts.open || loadPanel.open || switching) return
     const [kind, arg] = shortcut
     const active = windows.find(window => window.active)
     const inChrome = document.body.classList.contains('chrome-mode')

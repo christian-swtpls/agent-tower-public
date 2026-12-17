@@ -64,7 +64,8 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 
 **Terminal**
 - Switching tabs puts the cursor in the terminal.
-- A small meter at the right of the tab bar shows the machine's CPU and RAM use (yellow from 75 %, red from 90 %); hover it for load average and GB.
+- A small meter at the right of the tab bar shows the machine's CPU, RAM and disk use (yellow from 75 %, red from 90 %); hover it for load average and GB.
+- **Use by tab:** click the meter to see what is behind it, refreshed every 3 seconds while open. CPU and RAM are listed per tab, largest first (click one to go there), with the shared Chrome in its own row and "Everything else" for what no tab explains, so the rows add up to the meter. A dev server left behind by a closed shell still counts for its tab. Files belong to no tab, so Disk lists folders: the checkouts and worktrees of the repos your tabs work in and the usual caches, with the tabs that have a process there right now (`tab_load.py`; `du` runs in the background at low priority, at most every 10 minutes).
 - Copying a selection inside the terminal (tmux or Claude Code) reaches your device's clipboard.
 - Pasting an image uploads it and pastes its file path, which Claude Code and Codex attach as an image.
 - Pasting an image into the new tab's "Name or prompt" box (Claude or Codex) puts its file path into the prompt, so the agent starts with the image.
