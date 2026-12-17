@@ -1,5 +1,6 @@
 // A Dagu workflow beside the session that opened it (agent_tower/dagu.py): Dagu's own page in a frame, served under
-// /apps/<port>/ like a web tab. Approving, stopping and starting are clicks in that page; this file only places it.
+// /apps/<port>/ like a web tab. What a run asks the user stands above it, with the answer one click away; everything else
+// is done in Dagu's page.
 (() => {
   if (!document.getElementById('terminal-container')) return
   const make = (tag, props) => Object.assign(document.createElement(tag), props)
@@ -14,7 +15,8 @@
   shut.setAttribute('aria-label', shut.title)
   const bar = make('header', {})
   bar.append(words, full, shut)
-  panel.append(bar)
+  const ask = make('div', { className: 'dagu-ask', hidden: true })
+  panel.append(bar, ask)
   const chip = make('button', { type: 'button', className: 'questions-chip', hidden: true })
   document.body.append(panel, chip)
 
@@ -24,12 +26,13 @@
   let frame = null
   let run = null     // the run the frame was last pointed at
 
+  const plain = name => String(name ?? '').replaceAll('_', ' ')
   const flow = target => target?.dagu ?? null
   const say = f => {
     const of = f.total ? ` · ${f.done} of ${f.total}` : ''
     if (!f.state) return 'no new run yet'
-    if (f.state === 'waiting') return `waits for you: ${f.step}${of}`
-    return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${f.step}` : ''}${of}`
+    if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
+    return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
   }
   const label = f => `${f.dag} ${say(f)}`
   const open = () => Boolean(flow(tab)) && !closed.has(flow(tab).id)
@@ -43,6 +46,68 @@
       localStorage.setItem('user_preferences', JSON.stringify({ ...saved, theme: 'dark' }))
       localStorage.setItem('dagu-dark', '1')
     } catch {}
+  }
+
+  // ---------------------------------------------------------------- the question
+
+  const SETTLE = 1200   // the answer stays off this long after a question appeared: no click meant for something else
+  const SURE = 5000     // how long "tap again" stands
+  let asked = ''        // run + step + attempt of the question on screen
+
+  const api = async (f, path, body) => {
+    const response = await fetch(`${f.path.split('/dags/')[0]}/api/v1/dag-runs/${encodeURIComponent(f.dag)}/${encodeURIComponent(f.run)}${path}`,
+      body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' })
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Dagu answered ${response.status}`)
+    return response.json().catch(() => ({}))
+  }
+
+  async function question(f) {
+    if (f?.state !== 'waiting') { asked = ''; ask.hidden = true; return }
+    const front = `${f.id} ${f.run} ${f.step} ${f.done}`
+    if (asked === front) return
+    asked = front
+    ask.hidden = true
+    let node
+    try {
+      node = (await api(f, '')).dagRunDetails.nodes.find(n => n.statusLabel === 'waiting')
+    } catch { if (asked === front) asked = ''; return }   // asked again with the next look at the tabs
+    if (asked !== front || !node) return
+    const task = node.step.humanTask
+    const problem = make('p', { className: 'dagu-problem', hidden: true })
+    problem.setAttribute('role', 'alert')
+    const row = make('div', { className: 'dagu-answers' })
+    const said = make('p', { className: 'dagu-question', textContent: task?.prompt || node.step.approval?.prompt || `${plain(f.step)} waits for you.` })
+    if (task && !task.form) {
+      const yes = make('button', { type: 'button', className: 'questions-go', textContent: 'OK, go on', disabled: true })
+      const no = make('button', { type: 'button', className: 'questions-quiet', textContent: 'No, stop the run', disabled: true })
+      const buttons = [no, yes]
+      const send = async (path, done) => {
+        for (const b of buttons) b.disabled = true
+        problem.hidden = true
+        try {
+          await api(f, path, {})
+          if (asked === front) row.replaceChildren(make('p', { textContent: done }))
+        } catch (error) {
+          problem.textContent = `Not sent: ${error.message}`
+          problem.hidden = false
+          for (const b of buttons) b.disabled = false
+        }
+      }
+      yes.addEventListener('click', () => send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…'))
+      let sure = 0
+      no.addEventListener('click', () => {
+        if (Date.now() < sure) { send('/stop', 'Stopping…'); return }
+        sure = Date.now() + SURE
+        no.textContent = 'Tap again to stop'
+        window.setTimeout(() => { no.textContent = 'No, stop the run' }, SURE)
+      })
+      window.setTimeout(() => { for (const b of buttons) b.disabled = false }, SETTLE)
+      row.append(...buttons)
+    } else {
+      row.append(make('p', { textContent: 'Answer it below: the clipboard button beside the workflow\'s name.' }))   // it has fields to fill in
+    }
+    ask.replaceChildren(said, problem, row)
+    ask.hidden = false
   }
 
   function sync() {
@@ -67,6 +132,7 @@
       title.textContent = f.dag
       status.textContent = say(f)
       full.href = f.path
+      question(f)
       panel.classList.toggle('dagu-waiting', f.state === 'waiting')
       panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(f.state))
     }
@@ -76,7 +142,7 @@
     tab = event.detail.find(window => window.active) ?? null
     sync()
   })
-  const api = {
+  const tabs = {
     label: target => flow(target) ? label(flow(target)) : '',
     open(target) {
       closed.delete(flow(target)?.id)
@@ -85,6 +151,6 @@
     },
   }
   shut.addEventListener('click', () => { closed.add(flow(tab)?.id); window.sidePanel.place(); window.term?.focus() })
-  chip.addEventListener('click', () => { if (tab) api.open(tab) })
-  window.daguPanel = api
+  chip.addEventListener('click', () => { if (tab) tabs.open(tab) })
+  window.daguPanel = tabs
 })()
