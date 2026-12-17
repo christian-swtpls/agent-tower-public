@@ -103,6 +103,11 @@ reports opencode's events to `agent-tower hook --opencode`, and registers the `a
 show up with status, tools, permission waits, plan and subagents, and their pane. `agent-tower uninstall --opencode`
 removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
 
+## Dagu workflows
+
+Optional: with [Dagu](https://github.com/dagucloud/dagu) beside the tower, an agent starts a prepared workflow and the user
+follows it, and answers its questions, in the side panel: [docs/dagu.md](docs/dagu.md).
+
 ## Home pane and dashboard
 
 ```bash
