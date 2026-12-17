@@ -2,7 +2,7 @@
 
 [Dagu](https://github.com/dagucloud/dagu) runs workflows written as YAML. With it, an agent starts a prepared procedure
 (`agent-tower dagu open NAME --start --param NAME=VALUE`) and its page opens in the side panel: the steps, their logs, and
-the question at the step that waits for the user, with the answer one click away. A tower without Dagu shows nothing of this.
+the question at the step that waits for the user, with the answer one click away. A tower without workflows shows nothing of this.
 
 - **Who does what:** Dagu runs the steps and keeps the history. The panel (`browser/dagu-panel.js`) asks Dagu for the run
   on screen. The watcher (`src/agent_tower/dagu.py`) tells the session's tab, the agent and the phone when a run waits or ends.
@@ -20,9 +20,23 @@ the question at the step that waits for the user, with the answer one click away
 - **Checked on Dagu 2.30.1.** The panel uses Dagu's `data-testid`s for the colours and the place of the question. If an update
   moves them, the question stands above the page instead.
 
-## Setup
+## In the tower image
 
-The tower reads Dagu's address from the file `dagu-url` in its home (or `AGENT_TOWER_DAGU_URL`), in the form
+Dagu is in the image. It starts once there is a workflow, a `.yaml` file in `~/.config/agent-tower/workflows`; until then it
+uses no memory (running, Dagu and its gate take about 280 MB). `TOWER_DAGU=off` in the env file keeps it off.
+
+- **Where things are:** history (kept 30 days: `base.yaml`), logs and settings in `~/.local/share/dagu`; its output in `~/.local/share/agent-tower/dagu.log`
+  and `dagu-gate.log`. All in the home volume.
+- **What a step gets:** `HOME`, `PATH` and the sign-ins in the home folder, not the container's API keys. It starts in a folder of
+  its own: set `working_dir`.
+- **Workflows change as files only.** The page can start, stop and answer runs, not edit them.
+- **Who gets in:** Dagu listens inside the container and wants a password that only its gate has (`docker/dagu.sh`,
+  `docker/dagu.Caddyfile`). The browser comes through the tower's front door, behind its sign-in.
+- **Recreating the container stops runs** that are going. Start them again.
+
+## Beside another install
+
+The tower reads Dagu's address from `AGENT_TOWER_DAGU_URL`, or else from the file `dagu-url` in its home, in the form
 `http://127.0.0.1:PORT/apps/PORT`; the browser terminal serves it there like any web tab, behind the tower's sign-in.
 
 1. Start Dagu on 127.0.0.1 with `DAGU_BASE_PATH=/apps/PORT`, where PORT is the gate's port, and a password (`DAGU_AUTH_MODE=basic`).
