@@ -92,6 +92,9 @@
     ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
     ${part('ww-dock')} [role="tab"] .rounded-full { background: var(--status-warning); color: #20291a; }
     ${part('timeline-row')} { height: 36px; }
+    :has(> * > ${part('timeline-row')}) { overflow: clip; }   /* the times, above and below (times()), stay in view in a long list */
+    :has(> * > ${part('timeline-row')}) > :is(:first-child, .tower-times) { position: sticky; z-index: 12; top: -13px; }   /* over the 12 px around the list */
+    :has(> * > ${part('timeline-row')}) > .tower-times { top: auto; bottom: -13px; border: 0 solid var(--border); border-top-width: 1px; }
     ${part('ww-dock')} [style*="left: 130px"] { left: min(176px, 44%) !important; }
     ${part('timeline-row')} > [title] { max-width: calc(min(176px, 44%) - 14px) !important; }
     ${part('ww-dock')} .font-mono.text-xs { font-family: system-ui, sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -212,6 +215,25 @@
     inputs.hidden = !text
     inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
   }
+
+  // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
+  function times() {
+    try {
+      const card = frame.contentDocument.querySelector('[data-testid="timeline-row"]')?.parentElement.parentElement
+      if (!card) return
+      const top = card.firstElementChild
+      let end = card.querySelector(':scope > .tower-times')
+      if (end?.innerHTML === top.innerHTML) return
+      if (!end) {
+        end = top.cloneNode()
+        end.classList.add('tower-times')
+        end.setAttribute('aria-hidden', 'true')
+        card.append(end)
+      }
+      end.innerHTML = top.innerHTML
+    } catch {}
+  }
+  window.setInterval(times, 500)
 
   function show() {
     const f = flow(tab)
