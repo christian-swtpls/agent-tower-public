@@ -133,6 +133,13 @@
     ${part('ww-dock')} [style*="left: 130px"] { left: min(176px, 44%) !important; }
     ${part('timeline-row')} > [title] { max-width: calc(min(176px, 44%) - 14px) !important; }
     ${part('ww-dock')} .font-mono.text-xs { font-family: system-ui, sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .tower-next { border-top: 1px dashed var(--border-strong); padding: 6px 0 4px; color: var(--muted-foreground); font: 13px/1.35 system-ui, sans-serif; }
+    .tower-next p { margin: 0; padding: 2px .5rem 4px; font-size: 12px; font-weight: 600; }
+    .tower-next div { display: flex; gap: 10px; padding: 3px .5rem; }
+    .tower-next .tower-item { padding-left: 1.5rem; }
+    .tower-next span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tower-next span:last-child { flex: none; font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums; }
+    .tower-next .tower-asks { color: var(--status-warning); font-weight: 600; }
     ${part('timeline-row')} [data-testid^="timeline-bar"] { top: 8px; border-radius: 5px; }
     ${part('ww-dock')} button[class~="size-7"], ${part('ww-dock')} button[class~="size-9"] { width: 32px; height: 32px; }
     .dark .monaco-editor, .dark .monaco-editor :is(.margin, .monaco-editor-background) { --vscode-editor-background: #181b20 !important; --vscode-editorGutter-background: #181b20 !important; background-color: #181b20 !important; }
@@ -217,6 +224,7 @@
       await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
       if (past.run !== at.run) await recall(at, nodes)
       durations(nodes)
+      coming(nodes)
     } catch {   // Dagu restarts or is busy: what was known stays
     } finally { looking = false }
     show()
@@ -313,6 +321,48 @@
     }).join('\n')
     if (sheet.textContent !== css) sheet.textContent = css
   }
+  // Dagu's timeline has only what started. Below it: what is still to come, in order, with its last time.
+  let next = []           // {id, name, under, last, asks}; id as in its timeline row
+  const unmet = (n, params) => (n.step.preconditions ?? []).some(c => {   // "only on prod", and this run is not: it will be skipped
+    const name = /^\$\{?(\w+)\}?$/.exec(c.condition ?? '')?.[1]
+    return name && params.has(name) && c.expected && !/^re:/.test(c.expected) && params.get(name) !== c.expected
+  })
+  function coming(nodes) {
+    const params = new Map(given(seen.params)), known = past.run === seen.run ? past : { steps: new Map(), items: new Map() }
+    const over = new Set(counted.subs.filter(s => s.finishedAt).map(s => s.dagRunId))   // what runs leaves the list with its bar: list()
+    next = ENDED.includes(seen.state) ? [] : nodes.flatMap(n => {
+      const name = nameOf(n)
+      const rest = ['succeeded', 'failed', 'skipped', 'aborted', 'partially_succeeded'].includes(n.statusLabel) ? []
+        : (n.subRuns ?? []).filter(s => !over.has(s.dagRunId) && itemName(s.params))
+          .map(s => ({ id: s.dagRunId, name: itemName(s.params), under: name, last: known.items.get(itemName(s.params))?.last }))
+      return ['not_started', 'running'].includes(n.statusLabel) && !unmet(n, params)
+        ? [{ id: `step:${name}`, name, last: known.steps.get(name)?.last, asks: human(n) }, ...rest] : rest
+    })
+    list()
+  }
+  // Redrawn only when it changed, and put back when Dagu drew its timeline anew.
+  function list() {
+    const page = frame.contentDocument
+    const body = page.querySelector('[data-testid="timeline-row"]')?.parentElement
+    if (!body) return
+    const there = [...body.children].map(row => row.dataset.rowId ?? '')   // a bar comes a little before or after we hear of the start
+    const left = next.filter(n => !there.some(id => id.endsWith(n.id)))
+    const key = JSON.stringify(left)
+    let block = body.parentElement.querySelector(':scope > .tower-next')
+    if (block?.dataset.key === key) return
+    block?.remove()
+    if (!left.length) return
+    const el = (tag, className, textContent) => Object.assign(page.createElement(tag), { className, textContent })
+    block = el('div', 'tower-next', '')
+    block.dataset.key = key
+    block.append(el('p', '', `Still to come: ${left.length}`), ...left.map(n => {
+      const row = el('div', n.under ? 'tower-item' : '', '')
+      row.append(el('span', '', n.name), el('span', n.asks ? 'tower-asks' : '', n.asks ? 'asks you' : n.last == null ? '' : `last ${took(n.last)}`))
+      row.firstChild.title = n.name
+      return row
+    }))
+    body.after(block)
+  }
   // Dagu's own box on a bar says how long it took: one more line for the last time.
   function hover() {
     const page = frame.contentDocument
@@ -333,7 +383,8 @@
   // differs, else the number of the row.
   function names(list) {
     const short = new Map(list.map(f => {
-      const value = given(f.params)[0]?.[1] ?? ''
+      const [input, first = ''] = given(f.params)[0] ?? []
+      const value = /^(TARGET|ENV|REF|BRANCH|PR)$/i.test(input) ? '' : first   // where to, not what
       return [f.id, plain(/[a-z]/i.test(value) ? value.split('/').pop() : f.dag).slice(0, 28)]
     }))
     for (const name of new Set(short.values())) {
@@ -361,7 +412,7 @@
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? '✗' : '◼') : r.total ? `${r.done}/${r.total}` : '…'}`)
+      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`)
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
       if (ended) {
@@ -397,6 +448,7 @@
     try {
       const card = frame.contentDocument.querySelector('[data-testid="timeline-row"]')?.parentElement.parentElement
       if (!card) return
+      if (seen && onScreen() === seen.run) list()
       const top = card.firstElementChild
       let end = card.querySelector(':scope > .tower-times')
       if (end?.innerHTML === top.innerHTML) return

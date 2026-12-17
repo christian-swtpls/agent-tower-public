@@ -8,6 +8,8 @@ the question at the step that waits for the user, with the answer one click away
   on screen. The watcher (`src/agent_tower/dagu.py`) tells the session's tab, the agent and the phone when a run waits or ends.
 - **On screen:** what the run was started with, every step with its time, and how long it took last time. Compared first with
   earlier runs that had the same first parameter, so put the one that matters most first.
+- **Still to come:** below the timeline, the steps and items that have not started, in order, with their last time. A step that this
+  run's inputs rule out (a `preconditions` entry on one of them) is left out; one that will ask the user says so.
 - **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer.
 - **The question belongs to the run on screen:** it goes as soon as the page shows another one.
 - **Several runs at once:** one button per run above the page, named by its first input ("map") or its workflow. What waits for
