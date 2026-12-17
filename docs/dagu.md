@@ -31,6 +31,8 @@ uses no memory (running, Dagu and its gate take about 280 MB). `TOWER_DAGU=off` 
   and `dagu-gate.log`. All in the home volume.
 - **What a step gets:** `HOME`, `PATH` and the sign-ins in the home folder, not the container's API keys. It starts in a folder of
   its own: set `working_dir`.
+- **From a project's repo:** `workflows = "workflows"` at the repo in the seed links that folder's workflows here and keeps
+  them current (`docs/seeds.md`). A link you make yourself works too. With one from a seed, Dagu runs on every tower of the project.
 - **Workflows change as files only.** The page can start, stop and answer runs, not edit them.
 - **Who gets in:** Dagu listens inside the container and wants a password that only its gate has (`docker/dagu.sh`,
   `docker/dagu.Caddyfile`). The browser comes through the tower's front door, behind its sign-in.

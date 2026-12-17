@@ -21,6 +21,7 @@ def ts(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "STATE", tmp_path / "home" / ".config/agent-tower/seed")
     monkeypatch.setattr(module, "SEEDS", tmp_path / "home" / ".local/share/tower-seed")
     monkeypatch.setattr(module, "SKILL_DIRS", (tmp_path / "home/.claude/skills", tmp_path / "home/.codex/skills"))
+    monkeypatch.setattr(module, "WORKFLOWS", tmp_path / "home/.config/agent-tower/workflows")
     return module
 
 
@@ -140,6 +141,23 @@ def test_skill_globs_and_never_overwrite_links(ts, tmp_path):
     assert not (claude_skills / "three").is_symlink()
 
 
+def test_workflows_follow_the_repo_and_never_replace_a_file(ts, tmp_path):
+    folder = tmp_path / "repo/workflows"
+    folder.mkdir(parents=True)
+    for name in ("deploy.yaml", "check.yaml", "README.md"):
+        (folder / name).write_text("steps: []")
+    ts.WORKFLOWS.mkdir(parents=True)
+    (ts.WORKFLOWS / "check.yaml").write_text("the user's own")
+    assert ts.link_workflows(tmp_path / "repo", "workflows/") == ["deploy"]
+    assert (ts.WORKFLOWS / "check.yaml").read_text() == "the user's own"
+    (folder / "deploy.yaml").rename(folder / "release.yaml")
+    elsewhere = ts.WORKFLOWS / "other.yaml"
+    elsewhere.symlink_to(tmp_path / "not-mounted/other.yaml")
+    assert ts.link_workflows(tmp_path / "repo", "workflows") == ["release"]
+    assert not (ts.WORKFLOWS / "deploy.yaml").is_symlink() and elsewhere.is_symlink()
+    assert ts.link_workflows(tmp_path / "repo", "nowhere") == []
+
+
 def test_merge_settings_never_overwrites(ts, tmp_path):
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"model": "x", "extraKnownMarketplaces": {"m": {"autoUpdate": False}}}))
@@ -247,13 +265,13 @@ def test_seed_v2_two_repo_project(ts, tmp_path, monkeypatch):
     """Repo skills from .claude/skills, skills reused from a [[repos]] clone, plugins from a private marketplace,
     refs; the hourly update picks up a new repo skill and a new plugin, and never overwrites."""
     toml = (
-        '[[repos]]\nrepo = "o/backend"\nskills = ".claude/skills"\nref = "develop"\n'
+        '[[repos]]\nrepo = "o/backend"\nskills = ".claude/skills"\nworkflows = "workflows"\nref = "develop"\n'
         '[[repos]]\nrepo = "o/tools"\n'
         '[[skills]]\nrepo = "o/tools"\npath = "plugins/*/skills"\n'
         '[[plugins]]\nmarketplace = "o/claude-plugins"\ninstall = ["*"]\nauto_update = true\n')
     fake = FakeClaude(ts, tmp_path, {
         "o/seed": {"tower-seed.toml": toml},
-        "o/backend": {".claude/skills/deploy/SKILL.md": "x"},
+        "o/backend": {".claude/skills/deploy/SKILL.md": "x", "workflows/deploy.yaml": "steps: []"},
         "o/tools": {"plugins/p/skills/lint/SKILL.md": "x"},
         "o/claude-plugins": {"plugins": ["alpha"]},
     })
@@ -269,6 +287,7 @@ def test_seed_v2_two_repo_project(ts, tmp_path, monkeypatch):
     assert clones[0][-2:] == ("--branch", "v2") and clones[1][-2:] == ("--branch", "develop")
     skills = ts.SKILL_DIRS[0]
     assert (skills / "deploy").resolve() == (ts.WORK / "backend/.claude/skills/deploy").resolve()
+    assert (ts.WORKFLOWS / "deploy.yaml").resolve() == (ts.WORK / "backend/workflows/deploy.yaml").resolve()
     assert (skills / "lint").resolve() == (ts.WORK / "tools/plugins/p/skills/lint").resolve()
     assert fake.installed == {"alpha@claude-plugins"}
     assert json.loads(settings.read_text()) == {"model": "keep", "extraKnownMarketplaces": {"claude-plugins": {
