@@ -1,7 +1,9 @@
 /* Dagu's own page in the side panel (dagu-panel.js), under one line of ours. */
 .dagu-panel header { padding: 6px 8px 6px 14px; }
 .dagu-panel h2 { font-size: 15px; }
-.dagu-panel header a { color: #aeb6c2; font-size: 13px; }
+.dagu-panel .dagu-inputs { color: #aeb6c2; font-size: 13px; overflow-wrap: anywhere; }
+.dagu-panel .dagu-inputs b { color: #eaedf2; font-weight: 600; }
+.dagu-panel header a { flex: none; color: #aeb6c2; font-size: 13px; }
 .dagu-panel iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #181b20; }
 .dagu-panel iframe.dagu-loading { visibility: hidden; }
 .dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }

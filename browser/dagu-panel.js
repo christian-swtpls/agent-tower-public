@@ -8,8 +8,9 @@
   panel.setAttribute('aria-labelledby', 'dagu-title')
   const title = make('h2', { id: 'dagu-title' })
   const status = make('p', {})
+  const inputs = make('p', { className: 'dagu-inputs', hidden: true })   // what this run was started with: which one it is
   const words = make('div', {})
-  words.append(title, status)
+  words.append(title, inputs, status)
   const full = make('a', { textContent: 'Full page ↗', target: '_blank', rel: 'noopener' })
   const shut = make('button', { type: 'button', className: 'questions-close', textContent: '✕', title: 'Close, keep the workflow' })
   shut.setAttribute('aria-label', shut.title)
@@ -136,7 +137,7 @@
   // Asked of Dagu directly, for the run its page shows: whoever started it, and whatever the Tower's watcher knows (the
   // watcher is for the tab, the agent and the phone).
   const LOOK_MS = 2000
-  let seen = null      // {id, run, state, step, done, total, node} of the run on screen
+  let seen = null      // {id, run, params, state, step, done, total, node} of the run on screen
   let looking = false
 
   const api = async (f, path, body) => {
@@ -164,7 +165,7 @@
       // Dagu takes an answer only once nothing runs any more: until then the running step is the news.
       const order = state === 'running' ? ['running', 'waiting', 'failed'] : ['waiting', 'failed', 'rejected', 'running']
       const node = order.map(want => nodes.find(n => n.statusLabel === want)).find(Boolean) ?? null
-      seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, state, step: node ? node.step.name || node.step.id : null, node,
+      seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, params: details.params, state, step: node ? node.step.name || node.step.id : null, node,
                done: nodes.filter(n => DONE.includes(n.statusLabel)).length, total: nodes.length }
       await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
     } catch {   // Dagu restarts or is busy: what was known stays
@@ -200,10 +201,23 @@
     if (sheet.textContent !== css) sheet.textContent = css
   }
 
+  // `EXT=geo PR=7 NOTE="two words"`, as Dagu keeps them: "EXT geo · PR 7 · NOTE two words". Empty ones say nothing.
+  const given = params => [...String(params ?? '').matchAll(/(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g)]
+    .map(([, name, quoted, bare]) => [name, quoted ?? bare]).filter(([, value]) => value)
+
+  function tell(params) {
+    const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
+    if (inputs.title === text) return
+    inputs.title = text
+    inputs.hidden = !text
+    inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
+  }
+
   function show() {
     const f = flow(tab)
     if (!f || shown !== f.id) return
     const now = seen?.id === f.id ? seen : f
+    tell(now === seen ? seen.params : '')
     status.textContent = say(now) + (now === seen ? counted.text : '')
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
