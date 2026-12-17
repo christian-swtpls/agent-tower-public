@@ -10,7 +10,8 @@ the question at the step that waits for the user, with the answer one click away
   earlier runs that had the same first parameter, so put the one that matters most first.
 - **Still to come:** below the timeline, the steps and items that have not started, in order, with their last time. A step that this
   run's inputs rule out (a `preconditions` entry on one of them) is left out; one that will ask the user says so.
-- **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer.
+- **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer. For a yes
+  that only the user can give, let the step ask on their phone: `docs/confirm.md`.
 - **The question belongs to the run on screen:** it goes as soon as the page shows another one.
 - **Several runs at once:** one button per run above the page, named by its first input ("map") or its workflow. What waits for
   the user comes first. A new run comes on screen by itself only when the one there has ended. ✕ on a button puts a run that

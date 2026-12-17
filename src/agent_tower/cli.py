@@ -180,6 +180,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--folder", help="open: the folder of the new tab (default ~)")
     p.add_argument("--session", help="resume: the Claude session id")
     p.add_argument("--paused", action="store_true", help="add it paused")
+    p = sub.add_parser("confirm", help="a yes only the user can give, with a passkey on their phone: ask TEXT --key KEY; add NAME "
+                       "sets a phone up; keys lists them (docs/confirm.md)")
+    p.add_argument("action", choices=("ask", "add", "keys", "show", "answer"))
+    p.add_argument("args", nargs="*")
+    p.add_argument("--key", action="append", help="ask: a key that may answer, as `add` printed it; repeat it")
+    p.add_argument("--minutes", type=int, default=15, help="how long to wait")
     p = sub.add_parser("push", help="Web Push plumbing for the browser terminal")
     p.add_argument("action", choices=("key", "subscribe", "unsubscribe", "devices", "test", "log", "check", "fire",
                                        "button", "type"))
@@ -325,6 +331,9 @@ def main(argv: list[str] | None = None) -> int:
         return planpane.run(cfg, session=args.session, pane=args.pane)
     elif args.cmd == "run":
         return cmd_run(cfg, args)
+    elif args.cmd == "confirm":
+        from . import confirm
+        return confirm.cli(cfg, args)
     elif args.cmd in ("notify", "ping", "push"):
         return cmd_push(cfg, args)
     elif args.cmd == "qr":

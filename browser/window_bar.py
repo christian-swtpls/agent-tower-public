@@ -1555,6 +1555,19 @@ def tower_push(action, body=None, label=None):
         return False, {"error": (r.stderr or r.stdout).strip()[-300:] or "agent-tower push failed"}
 
 
+def tower_confirm(action, request_id, answer=None):
+    """A question for the user's phone (`agent-tower confirm`): its text for the page, or the page's signed answer."""
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}", request_id) or request_id.startswith("-"):
+        return HTTPStatus.NOT_FOUND, {"error": "no such question"}
+    try:
+        r = subprocess.run([TOWER, "confirm", action, request_id], input=json.dumps(answer) if answer is not None else "",
+                           capture_output=True, text=True, timeout=30)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Agent Tower unavailable"}
+    return (HTTPStatus.OK if r.returncode == 0 else HTTPStatus.CONFLICT), data
+
+
 CRON_ACTIONS = {"run": "queue", "pause": "pause", "unpause": "unpause", "remove": "rm", "save": "save",
                 "next": "next", "peek": "peek"}
 
@@ -1759,6 +1772,10 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.OK if ok and data["key"] else HTTPStatus.SERVICE_UNAVAILABLE, data)
                 except (subprocess.SubprocessError, OSError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Agent Tower unavailable"})
+            elif url.path == "/push/confirm":
+                self.send(HTTPStatus.OK, (ROOT / "confirm.html").read_bytes(), "text/html")
+            elif url.path == "/push/confirm.json":
+                self.send(*tower_confirm("show", query.get("id", [""])[0]))
             elif url.path in ("/icon-192.png", "/icon-badge.png"):   # Android shows SVG notification icons blank
                 self.send(HTTPStatus.OK, (ROOT / url.path[1:]).read_bytes(), "image/png")
             elif url.path == "/icon.svg":
@@ -1843,6 +1860,9 @@ def handler(default_session, origin):
                 return
             if url.path == "/client-log":
                 self.client_log()
+                return
+            if url.path == "/push/confirm":
+                self.confirm_action()
                 return
             if url.path in ("/push/subscribe", "/push/unsubscribe", "/push/test", "/push/button"):
                 self.push_action(url.path.rsplit("/", 1)[1])
@@ -1944,6 +1964,22 @@ def handler(default_session, origin):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
             self.send(*tower_dagu(payload.get("action"), payload.get("id")))
+
+        def confirm_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 16384:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or not isinstance(payload.get("answer"), dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            self.send(*tower_confirm("answer", payload.get("id"), payload["answer"]))
 
         def push_action(self, action):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

@@ -59,6 +59,10 @@ self.addEventListener('notificationclick', event => {
     })())
     return
   }
+  if ((url || '').startsWith('/push/')) {   // a page of its own (confirm.html), not a tab of the terminal
+    event.waitUntil(self.clients.openWindow(url))
+    return
+  }
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     // Ask each terminal page (its own session's page first) whether it shows the agent's tab; the one that does
