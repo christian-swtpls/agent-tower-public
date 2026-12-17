@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -27,9 +28,10 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import inbox, questions, tabs
+from . import inbox, push, questions, tabs
 from .config import load_config
 
+log = logging.getLogger(__name__)
 KIND = inbox.DAGU
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 ENDED = ("succeeded", "partially_succeeded", "failed", "aborted", "cancelled", "canceled", "rejected", "error")
@@ -90,6 +92,21 @@ def newest(dag: str, since: float) -> dict | None:
     front = next((name for want in order for name, state in nodes if state == want), None)
     return {"run": run, "state": details["statusLabel"], "total": len(nodes), "step": front,
             "done": sum(state in ("succeeded", "skipped", "partially_succeeded") for _, state in nodes)}
+
+
+def asks(dag: str, run: str) -> str | None:
+    """What the waiting step of a run asks the user, in its own words."""
+    nodes = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"].get("nodes") or []
+    step = next((n["step"] for n in nodes if n.get("statusLabel") == "waiting"), {})
+    return (step.get("humanTask") or step.get("approval") or {}).get("prompt")
+
+
+def ping(conn: sqlite3.Connection, home, key: str, dag: str, now: dict) -> None:
+    """The user may have walked away from a run they started: their phone says what it asks. Never stops the watcher."""
+    try:
+        push.notify(conn, Path(home), f"{dag}: {asks(dag, now['run']) or now['step']}", session_key=key, kind="workflow")
+    except Exception:
+        log.exception("no push for %s", dag)
 
 
 def by_session(home) -> dict[str, dict]:
@@ -163,6 +180,7 @@ def watch(conn: sqlite3.Connection, own: sqlite3.Connection, home, panel: int, *
                     inbox.resolve(conn, key, time.time(), (KIND,))
                     if now["state"] == "waiting":
                         inbox.add(conn, key, KIND, f"{row['dag']} waits for you: {now['step']}", time.time())
+                        ping(conn, home, key, row["dag"], now)
                     owed = message(panel, row["dag"], now) if now["state"] in (*ENDED, "waiting") else None
             if owed:
                 pane = questions.pane_of(conn, key)

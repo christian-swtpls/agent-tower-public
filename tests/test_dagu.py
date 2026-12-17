@@ -31,6 +31,7 @@ def test_newest_ignores_older_runs(conn, monkeypatch):
     monkeypatch.setattr(dagu, "api", lambda path, body=None: {"dagRuns": runs} if "?" in path
                         else {"dagRunDetails": {"statusLabel": "waiting", "nodes": nodes}})
     assert dagu.newest("d", dagu._when("2026-01-01T12:00:00Z")) == {"run": "new", "state": "waiting", "done": 1, "total": 2, "step": "go"}
+    assert dagu.newest("d", dagu._when("2026-01-03T00:00:00Z")) is None
 
 
 def test_a_waiting_step_is_no_news_while_another_still_runs(monkeypatch):
@@ -42,14 +43,15 @@ def test_a_waiting_step_is_no_news_while_another_still_runs(monkeypatch):
                         else {"dagRunDetails": {"statusLabel": "running", "nodes": nodes}})
     now = dagu.newest("d", dagu._when("2026-01-01T12:00:00Z"))
     assert (now["state"], now["step"]) == ("running", "Build the web app")
-    assert dagu.newest("d", dagu._when("2026-01-03T00:00:00Z")) is None
 
 
 def test_watch_tells_the_tab_and_the_agent_once_per_state(conn, own, tmp_path, monkeypatch):
     own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at) VALUES ('s','d',1)")
     states = [dict(run="r", state=s, total=2, step=step, done=n) for s, step, n in
               (("running", "a", 0), ("waiting", "go", 1), ("waiting", "go", 1), ("succeeded", None, 2))]
-    sent, opened = [], []
+    sent, opened, pushed = [], [], []
+    monkeypatch.setattr(dagu, "asks", lambda dag, run: "Release now?")
+    monkeypatch.setattr(dagu.push, "notify", lambda conn, home, body, **kw: pushed.append((body, kw["session_key"])))
 
     def newest(dag, since):
         opened.append([n["body"] for n in inbox.by_session(conn).get("s", {}).get("open", [])])
@@ -60,6 +62,7 @@ def test_watch_tells_the_tab_and_the_agent_once_per_state(conn, own, tmp_path, m
     monkeypatch.setattr(dagu, "newest", newest)
     dagu.watch(conn, own, tmp_path, 1, type_text=lambda pane, text, **_: sent.append(text) or True, poll=0)
     assert sent == ['[dagu #1] d waits for the user at "go", 1 of 2 steps done.', "[dagu #1] d succeeded, 2 of 2 steps done. Run r."]
+    assert pushed == [("d: Release now?", "s")]
     assert opened == [[], [], ["d waits for you: go"], ["d waits for you: go"], []]
     assert all(text.startswith(store.SYNTHETIC_PROMPT_PREFIXES) for text in sent)
 
@@ -69,3 +72,10 @@ def test_open_refuses_without_dagu_or_with_a_path_for_a_name(conn, own, tmp_path
     monkeypatch.delenv("AGENT_TOWER_DAGU_URL")
     monkeypatch.setattr(dagu, "load_config", lambda: type("C", (), {"home": tmp_path}))
     assert "no Dagu" in dagu.open_for(conn, own, "s", "d")["error"]
+
+
+def test_a_failing_push_does_not_stop_the_watcher(conn, tmp_path, monkeypatch):
+    def down(dag, run):
+        raise OSError("Dagu restarts")
+    monkeypatch.setattr(dagu, "asks", down)
+    dagu.ping(conn, tmp_path, "s", "d", {"run": "r", "step": "go"})
