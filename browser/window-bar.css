@@ -499,3 +499,5 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   --tab-cover: 0 0 0 5px #181b20, 0 8px 0 5px #181b20;
 }
 .tabs-side .phone-tab-plus .phone-tab-plus-label { display: inline; }
+/* tmux keeps the history, so the terminal's own scrollbar never has anything to scroll: a white bar for nothing. */
+.xterm .xterm-viewport { scrollbar-width: none; }

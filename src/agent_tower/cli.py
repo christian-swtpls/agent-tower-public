@@ -142,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="show: as JSON")
     p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
     p.add_argument("--session", help="ask: session key (default: the calling session)")
+    p = sub.add_parser("dagu", help="a Dagu workflow beside this session (prototype): open NAME [--start], close")
+    p.add_argument("action", choices=("open", "close", "watch"))
+    p.add_argument("name", nargs="?", help="the workflow's name")
+    p.add_argument("--start", action="store_true", help="open: start a run too")
+    p.add_argument("--session", help="session key (default: the calling session)")
     p = sub.add_parser("tab-rename", help="type /rename NAME into an agent pane once it is idle (agent_set_tab's worker)")
     p.add_argument("pane")
     p.add_argument("name")
@@ -244,6 +249,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "questions":
         from . import questions
         return questions.cli(cfg, args)
+    elif args.cmd == "dagu":
+        from . import dagu
+        return dagu.cli(cfg, args)
     elif args.cmd == "tab-rename":
         from . import tabs
         return 0 if tabs.rename_when_idle(args.pane, args.name) else 1
@@ -369,10 +377,11 @@ def whoami(conn, pane: str | None = None) -> str | None:
 
 def snapshot(conn, cfg, roots, include_finished=False) -> dict:
     """Everything a supervisor needs in one read: sessions (observed vs reported), signals, background work, runs."""
-    from . import codex_panes, inbox, questions, runs, view
+    from . import codex_panes, dagu, inbox, questions, runs, view
     now = time.time()
     notes = inbox.by_session(conn)
     asked = questions.by_session(conn)
+    flows = dagu.by_session(cfg.home)
 
     def agent(v):
         r = v.row
@@ -407,6 +416,7 @@ def snapshot(conn, cfg, roots, include_finished=False) -> dict:
             "running": running(conn, v) if r["kind"] == "session" else None,
             "notifications": notes.get(v.key) if r["kind"] == "session" else None,
             "questions": asked.get(v.key) if r["kind"] == "session" else None,
+            "dagu": flows.get(v.key) if r["kind"] == "session" else None,
         }
     sessions = [agent(v) for v in roots if include_finished or v.is_active]
     delegated: dict[str, list[dict]] = {}

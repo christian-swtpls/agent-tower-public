@@ -34,6 +34,7 @@ http://:80 {
 				}
 			}
 			reverse_proxy 127.0.0.1:{re.app.1} {
+				header_down -X-Frame-Options   # the app's own DENY would win over SAMEORIGIN above
 				flush_interval -1
 				header_up -Tailscale-*
 			}

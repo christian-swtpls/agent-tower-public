@@ -3,6 +3,7 @@
   <p class="phone-tab-model" hidden></p>
   <div class="phone-tab-options">
     <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
+    <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
     <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
@@ -628,6 +629,9 @@
     const questionsButton = menu.querySelector('[data-action="questions"]')
     questionsButton.hidden = !windows[index].questions && !windows[index].agent
     questionsButton.querySelector('span').textContent = window.questionsPanel?.label(windows[index]) ?? ''
+    const daguButton = menu.querySelector('[data-action="dagu"]')
+    daguButton.hidden = !windows[index].dagu
+    daguButton.querySelector('span').textContent = window.daguPanel?.label(windows[index]) ?? ''
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
     webButton.hidden = !windows[index].web
@@ -677,6 +681,14 @@
       return
     }
     window.questionsPanel.open(tab)
+    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
+  }
+
+  // Another tab's workflow opens once that tab is selected.
+  function openWorkflow(tab) {
+    if (menu.open) menu.close()
+    if (!tab?.dagu) return
+    window.daguPanel.open(tab)
     if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
@@ -883,6 +895,8 @@
       perform(menuId, 'close', { confirmed: true })
     } else if (action === 'questions') {
       openQuestions(windows.find(window => window.id === menuId))
+    } else if (action === 'dagu') {
+      openWorkflow(windows.find(window => window.id === menuId))
     } else if (action === 'web-view') {
       const id = menuId
       menu.close()

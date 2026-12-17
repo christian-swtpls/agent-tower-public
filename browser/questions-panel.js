@@ -18,7 +18,6 @@
   note.setAttribute('role', 'status')
   document.body.append(panel, chip, note)
 
-  const NARROW = 760          // a terminal narrower than this is covered by the panel instead of sharing its width
   const DRAFT = 'questions-draft-'
   const CLOSED = 'questions-closed'
   let closed                  // set id -> how many questions it had when the user closed it: more of them reopen it
@@ -30,7 +29,6 @@
   let loading = null
   let wanted = null           // a set the user asked for from another tab's menu
   let busy = false
-  let taken = 0               // the width the panel takes from the terminal
   let cover = false           // the panel covers the terminal: one question at a time
   let step = 0                // which one; after the last comes the check of all answers
   let checked = false         // the user was at that check: an answer changed from there leads back to it
@@ -256,56 +254,20 @@
 
   // ---------------------------------------------------------------- showing and placing
 
-  // Beside the terminal: the terminal gives up `taken` pixels at its right and the panel fills them, wherever the
-  // terminal is (tabs on top or at the left, Chrome split beside it). No terminal on screen, no panel.
-  function place() {
-    // Measured without the panel's share: in a window made narrow with the panel open that share can be all of it,
-    // and a terminal of 0 px must not be taken for one that is off screen.
-    const { width: given, marginLeft } = terminal.style
-    if (taken) Object.assign(terminal.style, { width: '', marginLeft: '' })
-    const box = terminal.getBoundingClientRect()
-    if (taken) Object.assign(terminal.style, { width: given, marginLeft })
-    const here = box.width > 0 && box.height > 0
-    const full = box.width
-    const show = Boolean(current) && here
-    const width = show && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
-    panel.hidden = !show
-    if (show) {
-      let { top, bottom } = box
-      const seen = window.visualViewport
-      if (!width && seen && seen.scale < 1.05) {   // iOS lays its keyboard over the page: stay above it
-        bottom = Math.min(bottom, seen.offsetTop + seen.height)
-        top = bottom - Math.max(top, seen.offsetTop) < 360 ? seen.offsetTop : Math.max(top, seen.offsetTop)   // little room: over the tabs too
-      }
-      if (cover !== !width) {
-        cover = !width
-        panel.classList.toggle('questions-cover', cover)
-        step = firstOpen()
-        render()
-      }
-      const height = `${bottom - top}px`
-      const typing = panel.style.height !== height && document.activeElement?.matches?.('.questions-panel textarea')
-      Object.assign(panel.style, { top: `${top}px`, height,
-        left: `${box.left + full - (width || full)}px`, width: `${width || full}px` })
-      if (typing) document.activeElement.scrollIntoView({ block: 'nearest' })
-    }
-    const set = offered()
-    chip.hidden = !here || show || !set
-    if (!chip.hidden) {
-      chip.textContent = set.state === 'failed' ? 'Answers not delivered' : plural(set.count)
-      Object.assign(chip.style, { top: `${box.top + 10}px`, left: `${full < NARROW ? box.left + full - 8 : box.left + full / 2}px` })
-      chip.classList.toggle('questions-corner', full < NARROW)
-    }
-    if (here && width !== taken) {
-      taken = width
-      terminal.style.width = width ? `calc(100% - ${width}px)` : ''
-      terminal.style.marginLeft = width ? '0' : ''   // ttyd centres it: the gap belongs at the right
-      window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
-    }
-  }
-  new ResizeObserver(place).observe(terminal)
-  window.addEventListener('resize', place)
-  for (const event of ['resize', 'scroll']) window.visualViewport?.addEventListener(event, place)
+  const side = window.sidePanel.add({
+    panel, chip,
+    ready: () => Boolean(current),
+    chipText() {
+      const set = offered()
+      return !set ? '' : set.state === 'failed' ? 'Answers not delivered' : plural(set.count)
+    },
+    covers(now) {
+      cover = now
+      step = firstOpen()
+      render()
+    },
+  })
+  const place = window.sidePanel.place
 
   let noteTimer = 0
   function say(text) {
@@ -344,6 +306,7 @@
         step = firstOpen()
       }
       render()
+      if (focus) side.raise()
       place()
       if (focus) panel.focus({ preventScroll: true })
     } catch {
@@ -368,7 +331,7 @@
       return
     }
     const typing = document.activeElement?.matches?.('#terminal-container textarea')
-    const covers = terminal.getBoundingClientRect().width + taken < NARROW
+    const covers = window.sidePanel.narrow()
     if (closed[set.id] === undefined || set.count > closed[set.id]) {
       if (!(covers && typing)) load(set, false)   // never cover the terminal under someone's fingers
     }
