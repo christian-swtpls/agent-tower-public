@@ -94,7 +94,7 @@
     ${part('ww-dock')} [style*="left: 130px"] { left: min(176px, 44%) !important; }
     ${part('timeline-row')} > [title] { max-width: calc(min(176px, 44%) - 14px) !important; }
     ${part('ww-dock')} .font-mono.text-xs { font-family: system-ui, sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
-    ${part('timeline-row')} [data-testid^="timeline-bar-step"] { top: 8px; border-radius: 5px; }
+    ${part('timeline-row')} [data-testid^="timeline-bar"] { top: 8px; border-radius: 5px; }
     ${part('ww-dock')} button[class~="size-7"], ${part('ww-dock')} button[class~="size-9"] { width: 32px; height: 32px; }
     .dark .monaco-editor, .dark .monaco-editor :is(.margin, .monaco-editor-background) { --vscode-editor-background: #181b20 !important; --vscode-editorGutter-background: #181b20 !important; background-color: #181b20 !important; }
     ${part('ww-phone-nav')} button { font-size: 12.5px; font-weight: 600; }
@@ -104,6 +104,8 @@
       const page = frame.contentDocument
       if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE }))
     } catch {}   // a page of another origin: not ours to colour
+    counted.at = 0   // a new page: its labels again
+    counted.state = ''
     frame.classList.remove('dagu-loading')
   }
   const load = src => { frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
@@ -119,6 +121,42 @@
       body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' })
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Dagu answered ${response.status}`)
     return response.json().catch(() => ({}))
+  }
+
+  // A step that runs one workflow per item (one per test file, say): Dagu's timeline calls them #01, #02. Name them by
+  // their first value and count them on our line. Labels are a stylesheet: the page's own nodes are never touched.
+  const COUNT_MS = 3000
+  let counted = { at: 0, run: '', text: '' }
+  const itemName = params => {
+    const value = /^\s*\w+=(?:"([^"]*)"|(\S*))/.exec(params ?? '')
+    return plain((value?.[1] ?? value?.[2] ?? '').split('/').pop().replace(/\.\w+$/, '').replace(/^test_/, '')).slice(0, 60)
+  }
+  async function items(f) {
+    if (!f?.run || (counted.run === f.run && (Date.now() - counted.at < COUNT_MS || counted.state === f.state && f.state !== 'running'))) return
+    counted = { ...(counted.run === f.run ? counted : { text: '' }), at: Date.now(), run: f.run, state: f.state }
+    let subs, all
+    try {
+      all = (await api(f, '')).dagRunDetails.nodes.flatMap(n => n.subRuns ?? []).length   // the started ones only, below
+      subs = all ? (await api(f, '/sub-dag-runs')).subRuns ?? [] : []
+    } catch { return }
+    if (counted.run !== f.run) return
+    const ended = subs.filter(s => s.finishedAt)
+    const bad = subs.filter(s => s.statusLabel === 'failed').length
+    counted.text = subs.length ? ` (${ended.length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` : ''
+    status.textContent = say(f) + counted.text
+    try {
+      const page = frame.contentDocument
+      let sheet = page.getElementById('tower-items')
+      if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-items' }))
+      const css = subs.filter(s => itemName(s.params)).map(s => {
+        const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(s.dagRunId)}"]`
+        const label = `${row} > [title]`
+        // Dagu stops looking when the run ends and leaves the last bar as "running".
+        const color = { succeeded: 'success', failed: 'error', running: 'running' }[s.statusLabel]
+        return `${color ? `${row} [data-testid^="timeline-bar"] { background-color: var(--status-${color}) !important; border-color: var(--status-${color}) !important; } ` : ''}${label} { font-size: 0 !important; } ${label}::after { content: ${JSON.stringify(itemName(s.params))}; font-size: 13px; }`
+      }).join('\n')
+      if (sheet.textContent !== css) sheet.textContent = css
+    } catch {}
   }
 
   async function question(f) {
@@ -192,9 +230,10 @@
         if (at !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
       title.textContent = f.dag
-      status.textContent = say(f)
+      status.textContent = say(f) + (counted.run === f.run ? counted.text : '')
       full.href = f.path
       question(f)
+      items(f)
       panel.classList.toggle('dagu-waiting', f.state === 'waiting')
       panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(f.state))
     }
