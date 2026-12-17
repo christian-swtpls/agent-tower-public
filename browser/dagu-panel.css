@@ -9,7 +9,7 @@
 .dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }
 .dagu-failed header { box-shadow: inset 3px 0 #ff5c57; }
 /* One button per run, when the session has several. */
-.dagu-runs { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; max-height: 100px; overflow-y: auto; border-bottom: 1px solid #2a2f37; }
+.dagu-runs { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; max-height: 100px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
 .dagu-runs[hidden] { display: none; }
 .dagu-run { flex: none; display: flex; align-items: center; border: 1px solid #353a43; border-left: 3px solid var(--run); border-radius: 7px; background: #20242b; }
 .dagu-run button { min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; color: #aeb6c2; background: transparent; font: 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
