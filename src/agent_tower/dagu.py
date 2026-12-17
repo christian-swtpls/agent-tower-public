@@ -84,8 +84,10 @@ def newest(dag: str, since: float) -> dict | None:
         return None
     run = max(runs, key=lambda r: _when(r.get("startedAt")))["dagRunId"]
     details = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"]
-    nodes = [(n["step"].get("id") or n["step"]["name"], n.get("statusLabel")) for n in details.get("nodes") or []]
-    front = next((name for want in ("waiting", "failed", "rejected", "running") for name, state in nodes if state == want), None)
+    nodes = [(n["step"].get("name") or n["step"]["id"], n.get("statusLabel")) for n in details.get("nodes") or []]
+    # Dagu takes an answer only once nothing runs any more: until then the running step is the news, not the waiting one.
+    order = ("running", "waiting", "failed") if details["statusLabel"] == "running" else ("waiting", "failed", "rejected", "running")
+    front = next((name for want in order for name, state in nodes if state == want), None)
     return {"run": run, "state": details["statusLabel"], "total": len(nodes), "step": front,
             "done": sum(state in ("succeeded", "skipped", "partially_succeeded") for _, state in nodes)}
 

@@ -31,6 +31,17 @@ def test_newest_ignores_older_runs(conn, monkeypatch):
     monkeypatch.setattr(dagu, "api", lambda path, body=None: {"dagRuns": runs} if "?" in path
                         else {"dagRunDetails": {"statusLabel": "waiting", "nodes": nodes}})
     assert dagu.newest("d", dagu._when("2026-01-01T12:00:00Z")) == {"run": "new", "state": "waiting", "done": 1, "total": 2, "step": "go"}
+
+
+def test_a_waiting_step_is_no_news_while_another_still_runs(monkeypatch):
+    """Dagu refuses answers until nothing runs any more, so the panel must not ask yet. Names win over ids."""
+    nodes = [{"step": {"id": "ok", "name": "Your OK"}, "statusLabel": "waiting"},
+             {"step": {"id": "build", "name": "Build the web app"}, "statusLabel": "running"}]
+    monkeypatch.setattr(dagu, "api", lambda path, body=None:
+                        {"dagRuns": [{"name": "d", "dagRunId": "r", "startedAt": "2026-01-01T12:00:00Z"}]} if "?" in path
+                        else {"dagRunDetails": {"statusLabel": "running", "nodes": nodes}})
+    now = dagu.newest("d", dagu._when("2026-01-01T12:00:00Z"))
+    assert (now["state"], now["step"]) == ("running", "Build the web app")
     assert dagu.newest("d", dagu._when("2026-01-03T00:00:00Z")) is None
 
 

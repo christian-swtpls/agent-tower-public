@@ -70,10 +70,39 @@
     '#ff8bcb': 'status-aborted graph-aborted',
   }
   const THEME = `:root.dark { ${Object.entries(COLORS).map(([color, names]) => names.split(' ').map(name => `--${name}: ${color};`).join(' ')).join(' ')} }`
+
+  // Its shape: the Tower's font, sizes and corners, and nothing our own line above already says (the page's bar, the
+  // workflow's name, the run's summary). All of it is still there on "Full page". Dagu's data-testids are the handles.
+  const part = name => `[data-testid="${name}"]`
+  const SHAPE = `
+    :root { --text-xs: 13px; --text-sm: 14px; --radius-sm: 5px; --radius-md: 7px; --radius-lg: 7px; }
+    body, body :is(button, input, select, textarea, h1, h2, h3) { font-family: system-ui, sans-serif; letter-spacing: normal; }
+    header:has(> [aria-label="Open menu"]), [class~="bg-sidebar"][class~="md:block"],
+    ${part('ww-identity')}, ${part('ww-bar-compact-run')}, ${part('ww-run-timeline-controls')}, ${part('ww-run-action-required')}, [data-notice-id="actions-waiting"],
+    ${part('ww-dock')} button:not([data-testid]):has(> ${part('status-dot')}) { display: none !important; }
+    ${part('ww-bar')} { height: 52px; padding: 0 14px; gap: 8px; background: var(--background); }
+    ${part('ww-bar')} button { min-width: 36px; height: 36px; font-size: 14px; font-weight: 600; }
+    ${part('ww-run-split')} button[aria-label="Start"] { color: var(--foreground); background: var(--secondary); border-color: var(--input); } /* green is the answer's: this one starts another run */
+    ${part('ww-dock')} { background: var(--background); }
+    ${part('ww-run-picker')} { height: 40px; background: var(--card); font-size: 14px; }
+    ${part('ww-run-picker')} .font-mono { font-size: 12px; }
+    ${part('ww-dock')} [role="tablist"] { height: 48px; padding: 0 12px; gap: 4px; scrollbar-width: none; }
+    ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
+    ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
+    ${part('ww-dock')} [role="tab"] .rounded-full { background: var(--status-warning); color: #20291a; }
+    ${part('timeline-row')} { height: 36px; }
+    ${part('ww-dock')} [style*="left: 130px"] { left: min(176px, 44%) !important; }
+    ${part('timeline-row')} > [title] { max-width: calc(min(176px, 44%) - 14px) !important; }
+    ${part('ww-dock')} .font-mono.text-xs { font-family: system-ui, sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
+    ${part('timeline-row')} [data-testid^="timeline-bar-step"] { top: 8px; border-radius: 5px; }
+    ${part('ww-dock')} button[class~="size-7"], ${part('ww-dock')} button[class~="size-9"] { width: 32px; height: 32px; }
+    .dark .monaco-editor, .dark .monaco-editor :is(.margin, .monaco-editor-background) { --vscode-editor-background: #181b20 !important; --vscode-editorGutter-background: #181b20 !important; background-color: #181b20 !important; }
+    ${part('ww-phone-nav')} button { font-size: 12.5px; font-weight: 600; }
+  `
   function paint() {
     try {
       const page = frame.contentDocument
-      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME }))
+      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE }))
     } catch {}   // a page of another origin: not ours to colour
     frame.classList.remove('dagu-loading')
   }
@@ -135,7 +164,7 @@
       window.setTimeout(() => { for (const b of buttons) b.disabled = false }, SETTLE)
       row.append(...buttons)
     } else {
-      row.append(make('p', { textContent: 'Answer it below: the clipboard button beside the workflow\'s name.' }))   // it has fields to fill in
+      row.append(make('p', { textContent: 'Answer it below: the tab with the yellow number.' }))   // it has fields to fill in
     }
     ask.replaceChildren(said, problem, row)
     ask.hidden = false
@@ -149,7 +178,7 @@
         darken()
         frame = make('iframe', { title: `Dagu: ${f.dag}` })
         frame.addEventListener('load', paint)
-        load(f.path)
+        load(`${f.path}?dock=timeline`)
         panel.append(frame)
         shown = f.id
         run = null
@@ -160,7 +189,7 @@
         run = f.run
         let at = null
         try { at = new URL(frame.contentWindow.location.href).searchParams.get('run') } catch {}
-        if (at !== run) load(`${f.path}?run=${encodeURIComponent(run)}`)
+        if (at !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
       title.textContent = f.dag
       status.textContent = say(f)
