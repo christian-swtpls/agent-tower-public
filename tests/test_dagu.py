@@ -102,3 +102,21 @@ def test_opened_again_it_shows_the_run_still_going(conn, own, monkeypatch):
     assert dagu.open_for(conn, own, "s", "d")["ok"] and opened() == dagu._when(run["startedAt"])
     run["statusLabel"] = "failed"
     assert dagu.open_for(conn, own, "s", "d")["ok"] and opened() > dagu._when(run["startedAt"])
+
+
+def test_a_run_from_yesterday_is_still_found(monkeypatch):
+    """Dagu lists only today's runs unless it is told since when: one that waits over midnight would be lost."""
+    asked = []
+    monkeypatch.setattr(dagu, "api", lambda path, body=None: asked.append(path) or {"dagRuns": []})
+    dagu.newest("d", 1_000_000_000)
+    dagu.going("d")
+    since = [int(path.split("fromDate=")[1]) for path in asked]
+    assert since[0] <= 1_000_000_000 - 86400 and since[1] <= dagu.time.time() - 86400
+
+
+def test_the_watcher_ends_with_its_session(conn, own, tmp_path, monkeypatch):
+    own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at) VALUES ('s','d',1)")
+    monkeypatch.setattr(dagu, "GONE_S", -1)
+    monkeypatch.setattr(dagu.questions, "pane_of", lambda conn, key: None)
+    dagu.watch(conn, own, tmp_path, 1, poll=0, timeout=5)
+    assert own.execute("SELECT closed_at FROM dagu_panels").fetchone()[0]

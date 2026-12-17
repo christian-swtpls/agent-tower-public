@@ -6,7 +6,12 @@ the question at the step that waits for the user, with the answer one click away
 
 - **Who does what:** Dagu runs the steps and keeps the history. The panel (`browser/dagu-panel.js`) asks Dagu for the run
   on screen. The watcher (`src/agent_tower/dagu.py`) tells the session's tab, the agent and the phone when a run waits or ends.
+- **On screen:** what the run was started with, every step with its time, and how long it took last time. Compared first with
+  earlier runs that had the same first parameter, so put the one that matters most first.
 - **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer.
+- **The question belongs to the run on screen:** it goes as soon as the page shows another one.
+- **The watcher** follows a panel for up to 7 days and ends when its session has had no tab for 10 minutes. It does not
+  survive a reboot: open the workflow again (`agent-tower dagu open NAME`), and a run still going is picked up.
 - **Checked on Dagu 2.30.1.** The panel uses Dagu's `data-testid`s for the colours and the place of the question. If an update
   moves them, the question stands above the page instead.
 

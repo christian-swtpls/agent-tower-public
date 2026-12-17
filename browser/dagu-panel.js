@@ -21,7 +21,11 @@
   const chip = make('button', { type: 'button', className: 'questions-chip', hidden: true })
   document.body.append(panel, chip)
 
-  const closed = new Set()
+  const CLOSED = 'dagu-closed'
+  const closed = new Set()   // panels closed with ✕, kept over a reload
+  try { for (const id of JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) closed.add(id) } catch {}
+  const keep = () => { try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed])) } catch {} }
+  const met = new Set()      // panels this page has seen
   let tab = null
   let shown = null   // the panel id whose frame is on the page: kept while other tabs are looked at
   let frame = null
@@ -136,7 +140,7 @@
     look()
     frame.classList.remove('dagu-loading')
   }
-  const load = src => { frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
+  const load = src => { seen = null; question(null); frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
 
   // ---------------------------------------------------------------- the run on screen
 
@@ -152,27 +156,35 @@
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Dagu answered ${response.status}`)
     return response.json().catch(() => ({}))
   }
-  const onScreen = () => {
-    try { return new URL(frame.contentWindow.location.href).searchParams.get('run') } catch { return null }
+  const page = () => {   // what the frame shows: {dag, run}, or null while it loads or shows something else
+    try {
+      const url = new URL(frame.contentWindow.location.href)
+      const dag = /\/dags\/([^/]+)/.exec(url.pathname)?.[1]
+      return dag ? { dag: decodeURIComponent(dag), run: url.searchParams.get('run') } : null
+    } catch { return null }
   }
+  const onScreen = () => page()?.run ?? null
+  const shows = f => { const p = page(); return p?.dag === f.dag && (p.run ?? f.run) === f.run }
   const DONE = ['succeeded', 'skipped', 'partially_succeeded']
 
   async function look() {
     const f = flow(tab)
     if (looking || !f || !frame || shown !== f.id || !open() || document.hidden) return
     const at = { ...f, run: onScreen() ?? f.run }
-    if (!at.run) return
+    if (!at.run || !shows(at)) return
     looking = true
     try {
       const details = (await api(at, '')).dagRunDetails
-      if (shown !== f.id || (onScreen() ?? at.run) !== at.run) return
+      if (shown !== f.id || !shows(at)) return
       const nodes = details.nodes ?? []
       const state = details.statusLabel
       // Dagu takes an answer only once nothing runs any more: until then the running step is the news.
       const order = state === 'running' ? ['running', 'waiting', 'failed'] : ['waiting', 'failed', 'rejected', 'running']
       const node = order.map(want => nodes.find(n => n.statusLabel === want)).find(Boolean) ?? null
+      if (seen?.run !== at.run) { counted = { key: '', text: '', subs: [] }; spent = 0 }
       seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, params: details.params, state, step: node ? node.step.name || node.step.id : null, node,
                done: nodes.filter(n => DONE.includes(n.statusLabel)).length, total: nodes.length }
+      show()   // the question first: the rest takes more requests
       await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
       if (past.run !== at.run) await recall(at, nodes)
       durations(nodes)
@@ -298,6 +310,7 @@
 
   // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
   function times() {
+    if (!frame || panel.hidden || document.hidden) return
     try {
       const card = frame.contentDocument.querySelector('[data-testid="timeline-row"]')?.parentElement.parentElement
       if (!card) return
@@ -333,6 +346,7 @@
   const MOVED = 400     // and this long after it moved to another place
   const SURE = 5000     // how long "tap again" stands
   let asked = ''        // run + step + attempt of the question on screen
+  let about = null      // the run it belongs to
   let quiet = 0         // no answer before this time
   let place = null      // where it stands: 'row', 'node' or 'top'
 
@@ -377,13 +391,21 @@
     if (ask.style.left !== left) ask.style.left = left
     if (ask.style.top !== topPx) ask.style.top = topPx
   }
-  const follow = () => { if (asked) { seat(); window.requestAnimationFrame(follow) } }   // the graph can be dragged and zoomed
+  // The graph can be dragged and zoomed: once per frame while it is looked at. The page moved to another run: the
+  // question goes at once, so that an answer never reaches a run that is not on screen.
+  function follow() {
+    if (!asked) return
+    if (panel.hidden || document.hidden) { window.setTimeout(follow, 500); return }
+    if (!shows(about)) { question(null); return }
+    seat()
+    window.requestAnimationFrame(follow)
+  }
   // In the graph a press starts a drag: what happens on the question stays there.
   for (const name of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'wheel', 'keydown']) ask.addEventListener(name, e => e.stopPropagation(), { passive: true })
 
   function question(f) {
     if (f?.state !== 'waiting' || f.node?.statusLabel !== 'waiting') {
-      asked = ''; place = null; ask.hidden = true
+      asked = ''; about = null; place = null; ask.hidden = true
       if (ask.parentNode !== panel) bar.after(ask)
       return
     }
@@ -392,6 +414,7 @@
     if (asked === front) return
     const idle = !asked
     asked = front
+    about = f
     place = null
     quiet = Date.now() + SETTLE
     const task = node.step.humanTask
@@ -416,10 +439,10 @@
           for (const b of buttons) b.disabled = false
         }
       }
-      yes.addEventListener('click', () => { if (Date.now() >= quiet) send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…') })
+      yes.addEventListener('click', () => { if (Date.now() >= quiet && shows(f)) send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…') })
       let sure = 0
       no.addEventListener('click', () => {
-        if (Date.now() < quiet) return
+        if (Date.now() < quiet || !shows(f)) return
         if (Date.now() < sure) { send('/stop', 'Stopping…'); return }
         sure = Date.now() + SURE
         no.textContent = 'Tap again to stop'
@@ -435,19 +458,28 @@
     if (idle) follow()
   }
 
+  function drop() {   // Dagu's page keeps asking for news: away with it when nobody can look at it any more
+    question(null)
+    frame?.remove()
+    frame = shown = run = seen = null
+  }
+
   function sync() {
     const f = flow(tab)
+    if (f && !met.has(f.id)) {
+      met.add(f.id)
+      // Never cover the terminal under someone's fingers: the chip says it is there.
+      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) closed.add(f.id)
+    }
     if (f && open()) {
       if (shown !== f.id) {
-        frame?.remove()
+        drop()
         darken()
         frame = make('iframe', { title: `Dagu: ${f.dag}` })
         frame.addEventListener('load', paint)
         load(`${f.path}?dock=timeline`)
         panel.append(frame)
         shown = f.id
-        run = null
-        seen = null
         side.raise()   // just opened by the agent
       }
       // Dagu stays on the run it shows when another one is started elsewhere: follow the newest, once per run.
@@ -463,17 +495,20 @@
   }
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
+    if (shown && !event.detail.some(window => flow(window)?.id === shown)) drop()
     sync()
   })
   const tabs = {
     label: target => flow(target) ? label(flow(target)) : '',
     open(target) {
       closed.delete(flow(target)?.id)
+      met.add(flow(target)?.id)
+      keep()
       side.raise()
       if (tab?.id === target.id) sync()
     },
   }
-  shut.addEventListener('click', () => { closed.add(flow(tab)?.id); window.sidePanel.place(); window.term?.focus() })
+  shut.addEventListener('click', () => { closed.add(flow(tab)?.id); keep(); drop(); window.sidePanel.place(); window.term?.focus() })
   chip.addEventListener('click', () => { if (tab) tabs.open(tab) })
   window.daguPanel = tabs
 })()

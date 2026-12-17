@@ -37,7 +37,8 @@ NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@+-]*")   # no spaces or quotes: Dagu splits one string
 ENDED = ("succeeded", "partially_succeeded", "failed", "aborted", "cancelled", "canceled", "rejected", "error")
 POLL_S = 2
-WATCH_S = 12 * 3600
+WATCH_S = 7 * 24 * 3600   # a question can wait over a weekend
+GONE_S = 600              # a session without a tab for this long is over (a tower restart gives it back sooner)
 
 
 TABLE = """CREATE TABLE IF NOT EXISTS dagu_panels (
@@ -79,10 +80,16 @@ def _when(text: str | None) -> float:
         return 0.0
 
 
+def listed(dag: str, since: float) -> list[dict]:
+    """The runs of `dag`. Asked from well before `since`: without a date Dagu lists only those of today, and a repeated run
+    keeps the day it was first started."""
+    runs = api(f"/dag-runs?name={urllib.parse.quote(dag)}&fromDate={int(since - WATCH_S)}").get("dagRuns") or []
+    return [r for r in runs if r.get("name") == dag]
+
+
 def newest(dag: str, since: float) -> dict | None:
     """The newest run of `dag` since then: {run, state, done, total, step}."""
-    runs = api(f"/dag-runs?name={urllib.parse.quote(dag)}").get("dagRuns") or []
-    runs = [r for r in runs if r.get("name") == dag and _when(r.get("startedAt")) >= since - 2]
+    runs = [r for r in listed(dag, since) if _when(r.get("startedAt")) >= since - 2]
     if not runs:
         return None
     run = max(runs, key=lambda r: _when(r.get("startedAt")))["dagRunId"]
@@ -97,8 +104,7 @@ def newest(dag: str, since: float) -> dict | None:
 
 def going(dag: str) -> float | None:
     """When the newest run of `dag` started, if it has not ended: a panel opened again goes on showing it."""
-    runs = [r for r in api(f"/dag-runs?name={urllib.parse.quote(dag)}").get("dagRuns") or [] if r.get("name") == dag]
-    run = max(runs, key=lambda r: _when(r.get("startedAt")), default=None)
+    run = max(listed(dag, time.time()), key=lambda r: _when(r.get("startedAt")), default=None)
     return _when(run.get("startedAt")) or None if run and run.get("statusLabel") in ("queued", "running", "waiting") else None
 
 
@@ -175,12 +181,17 @@ def watch(conn: sqlite3.Connection, own: sqlite3.Connection, home, panel: int, *
     """The detached worker of one panel, until it is closed or its session is gone."""
     with open(home / f"dagu-{panel}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        until, owed = time.monotonic() + timeout, None
+        until, owed, there = time.monotonic() + timeout, None, time.monotonic()
         while time.monotonic() < until:
             row = own.execute("SELECT * FROM dagu_panels WHERE id=? AND closed_at IS NULL", (panel,)).fetchone()
             if row is None:
                 return
             key = row["session_key"]
+            if questions.pane_of(conn, key):
+                there = time.monotonic()
+            elif time.monotonic() - there > GONE_S:
+                close(conn, own, key)
+                return
             try:
                 now = newest(row["dag"], row["opened_at"])
             except (OSError, ValueError, KeyError):
