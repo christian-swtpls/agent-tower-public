@@ -129,7 +129,7 @@ def tower_panes():
                               "tools": counts.get("tools", 0), "subagents": counts.get("subagents", 0),
                               "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
-                              "blockers": blockers, "questions": item.get("questions"),
+                              "blockers": blockers, "questions": item.get("questions"), "dagu": item.get("dagu"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
@@ -648,6 +648,8 @@ def tab_state(session, window):
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             # Its list of questions for the user (questions-panel.js), and whether there is an agent to ask for one.
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
+            # The Dagu workflow beside it (dagu-panel.js).
+            "dagu": next((f["dagu"] for f in found if f.get("dagu")), None),
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
 
@@ -1478,7 +1480,8 @@ def paste_image(session, data, kind):
 TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
-              "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css")
+              "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
+              "dagu-panel.js", "dagu-panel.css")
 
 
 def page_version():
@@ -1497,7 +1500,8 @@ def page():
     for default, wanted in TERMINAL_OPTIONS:
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
-                                                                  "tower-control.css", "web-tabs.css", "questions-panel.css"))
+                                                                  "tower-control.css", "web-tabs.css", "questions-panel.css",
+                                                                  "dagu-panel.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1516,7 +1520,7 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "questions-panel.js"))
+                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 

@@ -1,0 +1,34 @@
+# Dagu workflows beside a session
+
+[Dagu](https://github.com/dagucloud/dagu) runs workflows written as YAML. With it, an agent starts a prepared procedure
+(`agent-tower dagu open NAME --start --param NAME=VALUE`) and its page opens in the side panel: the steps, their logs, and
+the question at the step that waits for the user, with the answer one click away. A tower without Dagu shows nothing of this.
+
+- **Who does what:** Dagu runs the steps and keeps the history. The panel (`browser/dagu-panel.js`) asks Dagu for the run
+  on screen. The watcher (`src/agent_tower/dagu.py`) tells the session's tab, the agent and the phone when a run waits or ends.
+- **On screen:** what the run was started with, every step with its time, and how long it took last time. Compared first with
+  earlier runs that had the same first parameter, so put the one that matters most first.
+- **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer.
+- **The question belongs to the run on screen:** it goes as soon as the page shows another one.
+- **The watcher** follows a panel for up to 7 days and ends when its session has had no tab for 10 minutes. It does not
+  survive a reboot: open the workflow again (`agent-tower dagu open NAME`), and a run still going is picked up.
+- **Checked on Dagu 2.30.1.** The panel uses Dagu's `data-testid`s for the colours and the place of the question. If an update
+  moves them, the question stands above the page instead.
+
+## Setup
+
+The tower reads Dagu's address from the file `dagu-url` in its home (or `AGENT_TOWER_DAGU_URL`), in the form
+`http://127.0.0.1:PORT/apps/PORT`; the browser terminal serves it there like any web tab, behind the tower's sign-in.
+
+1. Start Dagu on 127.0.0.1 with `DAGU_BASE_PATH=/apps/PORT`, where PORT is the gate's port, and a password (`DAGU_AUTH_MODE=basic`).
+2. Put a small reverse proxy on PORT that adds the password and refuses a foreign `Host` or `Origin`. Dagu 2.30.1 accepts any
+   host name, so without it a web page open in the same browser could reach it.
+3. In Dagu's `config.yaml`: `permissions: {write_dags: false}`. Workflows then come from files only; answers still work.
+
+## Facts about Dagu worth knowing
+
+- A human task can be answered only once nothing else in the run runs.
+- A second run can start while the first waits: scripts need their own check right before they change something.
+- The exit handler does not run when a waiting run is stopped.
+- Steps have no terminal. Retry repeats only what failed.
+- One row per item: `action: dag.run` with `parallel`. The panel names each row by its first parameter.

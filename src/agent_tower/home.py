@@ -308,7 +308,7 @@ def render(conn, p: sysinfo.Paths, now: float, network: bool, width: int = 120, 
     notes = needs_you(conn) if conn is not None else []
     lines.append(f"{BOLD}NEEDS YOU{RESET}" + ("" if notes else f"  {DIM}nothing open or unread{RESET}"))
     for n in notes[:8]:
-        mark = f"{YELLOW}◆{RESET}" if n["kind"] in ("permission", "question", "questions") else "●"
+        mark = f"{YELLOW}◆{RESET}" if n["kind"] in ("permission", "question", "questions", "dagu") else "●"
         lines.append(f" {mark} {n['tab'][:22]:22} {_age(now - n['created_at']):>4}  {(n['body'] or '')[:width - 36]}")
     lines.append("")
 

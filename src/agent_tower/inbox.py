@@ -20,6 +20,7 @@ import sqlite3
 from typing import Iterable
 
 BLOCKING = ("permission", "question")
+DAGU = "dagu"             # a Dagu workflow beside the session waits for the user (dagu.py)
 QUESTIONS = "questions"   # not in BLOCKING: a finished turn or a new prompt must not close it
 UNREAD = ("turn_done", "ping")
 INPUT_TOOLS = ("AskUserQuestion", "ExitPlanMode")
@@ -156,7 +157,7 @@ def by_session(conn: sqlite3.Connection, keys: Iterable[str] | None = None) -> d
     def entry(key):
         return out.setdefault(key, {"open": [], "unread": 0, "unread_body": None, "unread_at": None})
     for r in conn.execute("SELECT session_key, kind, body, created_at FROM notifications"
-                          f" WHERE resolved_at IS NULL AND kind IN ('permission','question','questions'){where} ORDER BY id",
+                          f" WHERE resolved_at IS NULL AND kind IN ('permission','question','questions','dagu'){where} ORDER BY id",
                           keys or ()):
         entry(r["session_key"])["open"].append({"kind": r["kind"], "body": r["body"], "since": r["created_at"]})
     for r in conn.execute("SELECT session_key, body, created_at FROM notifications"
@@ -171,7 +172,7 @@ def by_session(conn: sqlite3.Connection, keys: Iterable[str] | None = None) -> d
 def recent(conn: sqlite3.Connection, limit: int = 30, unread_only: bool = False) -> list[dict]:
     """Newest first, for the 🔔 inbox: unread or still open, or everything with unread_only=False."""
     where = " WHERE (read_at IS NULL AND kind IN ('turn_done','ping')) OR (resolved_at IS NULL AND kind IN" \
-            " ('permission','question','questions'))" if unread_only else ""
+            " ('permission','question','questions','dagu'))" if unread_only else ""
     return [dict(r) for r in conn.execute(f"SELECT * FROM notifications{where} ORDER BY id DESC LIMIT ?", (limit,))]
 
 

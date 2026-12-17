@@ -1,0 +1,514 @@
+// A Dagu workflow beside the session that opened it (agent_tower/dagu.py): Dagu's own page in a frame, served under
+// /apps/<port>/ like a web tab. What a run asks the user stands at the step that asks it, with the answer one click away;
+// everything else is done in Dagu's page.
+(() => {
+  if (!document.getElementById('terminal-container')) return
+  const make = (tag, props) => Object.assign(document.createElement(tag), props)
+  const panel = make('section', { className: 'questions-panel dagu-panel', hidden: true, tabIndex: -1 })
+  panel.setAttribute('aria-labelledby', 'dagu-title')
+  const title = make('h2', { id: 'dagu-title' })
+  const status = make('p', {})
+  const inputs = make('p', { className: 'dagu-inputs', hidden: true })   // what this run was started with: which one it is
+  const words = make('div', {})
+  words.append(title, inputs, status)
+  const full = make('a', { textContent: 'Full page ↗', target: '_blank', rel: 'noopener' })
+  const shut = make('button', { type: 'button', className: 'questions-close', textContent: '✕', title: 'Close, keep the workflow' })
+  shut.setAttribute('aria-label', shut.title)
+  const bar = make('header', {})
+  bar.append(words, full, shut)
+  const ask = make('div', { className: 'dagu-ask', hidden: true })
+  panel.append(bar, ask)
+  const chip = make('button', { type: 'button', className: 'questions-chip', hidden: true })
+  document.body.append(panel, chip)
+
+  const CLOSED = 'dagu-closed'
+  const closed = new Set()   // panels closed with ✕, kept over a reload
+  try { for (const id of JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) closed.add(id) } catch {}
+  const keep = () => { try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed])) } catch {} }
+  const met = new Set()      // panels this page has seen
+  let tab = null
+  let shown = null   // the panel id whose frame is on the page: kept while other tabs are looked at
+  let frame = null
+  let run = null     // the run the frame was last pointed at
+
+  const plain = name => String(name ?? '').replaceAll('_', ' ')
+  const flow = target => target?.dagu ?? null
+  const say = f => {
+    const of = f.total ? ` · ${f.done} of ${f.total}` : ''
+    if (!f.state) return 'no new run yet'
+    if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
+    return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
+  }
+  const label = f => `${f.dag} ${say(f)}`
+  const open = () => Boolean(flow(tab)) && !closed.has(flow(tab).id)
+  const side = window.sidePanel.add({ panel, chip, ready: open, chipText: () => flow(tab) ? label(flow(tab)) : '', covers() {} })
+
+  // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
+  function darken() {
+    try {
+      if (localStorage.getItem('dagu-dark')) return
+      const saved = JSON.parse(localStorage.getItem('user_preferences') || '{}')
+      localStorage.setItem('user_preferences', JSON.stringify({ ...saved, theme: 'dark' }))
+      localStorage.setItem('dagu-dark', '1')
+    } catch {}
+  }
+
+  // Dagu's colours are named variables (2.30): give its dark theme the Tower's, with one meaning per colour on the whole
+  // page: blue works, yellow waits for the user, green is done, red failed. A name Dagu drops is simply ignored, and its
+  // light theme stays its own.
+  const COLORS = {
+    '#181b20': 'background sidebar sidebar-primary-foreground',
+    '#20242b': 'card surface',
+    '#272c34': 'popover surface-variant secondary muted sidebar-accent sidebar-hover',
+    '#303640': 'accent sidebar-active',
+    '#353a43': 'border sidebar-border',
+    '#3c424c': 'border-strong input',
+    '#eaedf2': 'foreground card-foreground popover-foreground secondary-foreground accent-foreground sidebar-accent-foreground',
+    '#aeb6c2': 'muted-foreground sidebar-foreground status-neutral graph-neutral',
+    '#cfed94': 'primary primary-fill ring sidebar-primary sidebar-ring',
+    '#ddf5ad': 'primary-hover primary-fill-hover',
+    '#20291a': 'primary-foreground success-foreground',
+    '#7fb3ff': 'status-running graph-running',
+    '#f5d547': 'status-warning graph-warning',
+    '#81c995': 'status-success graph-success success',
+    '#ff5c57': 'status-error graph-error destructive',
+    '#ff8bcb': 'status-aborted graph-aborted',
+  }
+  const THEME = `:root.dark { ${Object.entries(COLORS).map(([color, names]) => names.split(' ').map(name => `--${name}: ${color};`).join(' ')).join(' ')} }`
+
+  // Its shape: the Tower's font, sizes and corners, and nothing our own line above already says (the page's bar, the
+  // workflow's name, the run's summary). All of it is still there on "Full page". Dagu's data-testids are the handles.
+  const part = name => `[data-testid="${name}"]`
+  const SHAPE = `
+    :root { --text-xs: 13px; --text-sm: 14px; --radius-sm: 5px; --radius-md: 7px; --radius-lg: 7px; }
+    body, body :is(button, input, select, textarea, h1, h2, h3) { font-family: system-ui, sans-serif; letter-spacing: normal; }
+    header:has(> [aria-label="Open menu"]), [class~="bg-sidebar"][class~="md:block"],
+    ${part('ww-identity')}, ${part('ww-bar-compact-run')}, ${part('ww-run-timeline-controls')}, ${part('ww-run-action-required')}, [data-notice-id="actions-waiting"],
+    ${part('ww-dock')} button:not([data-testid]):has(> ${part('status-dot')}) { display: none !important; }
+    ${part('ww-bar')} { height: 52px; padding: 0 14px; gap: 8px; background: var(--background); }
+    ${part('ww-bar')} button { min-width: 36px; height: 36px; font-size: 14px; font-weight: 600; }
+    ${part('ww-run-split')} button[aria-label="Start"] { color: var(--foreground); background: var(--secondary); border-color: var(--input); } /* green is the answer's: this one starts another run */
+    ${part('ww-dock')} { background: var(--background); }
+    ${part('ww-run-picker')} { height: 40px; background: var(--card); font-size: 14px; }
+    ${part('ww-run-picker')} .font-mono { font-size: 12px; }
+    ${part('ww-dock')} [role="tablist"] { height: 48px; padding: 0 12px; gap: 4px; scrollbar-width: none; }
+    ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
+    ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
+    ${part('ww-dock')} [role="tab"] .rounded-full { background: var(--status-warning); color: #20291a; }
+    ${part('timeline-row')} { height: 38px; }
+    ${part('timeline-row')}::after { position: absolute; left: .5rem; bottom: 3px; font-size: 11px; line-height: 13px; color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    ${part('timeline-row')}:not([data-row-id^="step:"])::after { left: 1.5rem; }
+    :has(> * > ${part('timeline-row')}) { overflow: clip; }   /* the times, above and below (times()), stay in view in a long list */
+    :has(> * > ${part('timeline-row')}) > :is(:first-child, .tower-times) { position: sticky; z-index: 12; top: -13px; }   /* over the 12 px around the list */
+    :has(> * > ${part('timeline-row')}) > .tower-times { top: auto; bottom: -13px; border: 0 solid var(--border); border-top-width: 1px; }
+    ${part('ww-dock')} [style*="left: 130px"] { left: min(176px, 44%) !important; }
+    ${part('timeline-row')} > [title] { max-width: calc(min(176px, 44%) - 14px) !important; }
+    ${part('ww-dock')} .font-mono.text-xs { font-family: system-ui, sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
+    ${part('timeline-row')} [data-testid^="timeline-bar"] { top: 8px; border-radius: 5px; }
+    ${part('ww-dock')} button[class~="size-7"], ${part('ww-dock')} button[class~="size-9"] { width: 32px; height: 32px; }
+    .dark .monaco-editor, .dark .monaco-editor :is(.margin, .monaco-editor-background) { --vscode-editor-background: #181b20 !important; --vscode-editorGutter-background: #181b20 !important; background-color: #181b20 !important; }
+    ${part('ww-phone-nav')} button { font-size: 12.5px; font-weight: 600; }
+  `
+  // The question stands in Dagu's page or in ours: the same look in both.
+  const ASK = `
+    .dagu-ask { box-sizing: border-box; display: grid; gap: 10px; padding: 12px 14px 14px; background: #2b2a1c; border: 0 solid #a08a2c; border-bottom-width: 1px;
+      font: 14px/1.4 system-ui, sans-serif; text-align: left; cursor: default; user-select: text; }
+    .dagu-ask[hidden] { display: none; }
+    .dagu-ask[data-place="row"] { position: relative; z-index: 11; border-top-width: 1px; }   /* over the grid lines */
+    .dagu-ask[data-place="node"] { position: absolute; z-index: 20; width: min(340px, calc(100% - 16px)); border-width: 1px; border-radius: 8px; box-shadow: 0 8px 24px #0009; }
+    .dagu-ask p { margin: 0; overflow-wrap: anywhere; }
+    .dagu-ask .dagu-question { color: #eaedf2; font-size: 15px; font-weight: 600; }
+    .dagu-ask .dagu-problem { color: #f4afab; font-size: 13.5px; }
+    .dagu-ask .dagu-problem[hidden] { display: none; }
+    .dagu-ask .dagu-answers { display: flex; gap: 8px; }
+    .dagu-ask .dagu-answers p { color: #c8ced8; font-size: 13.5px; }
+    .dagu-ask button { min-height: 40px; margin: 0; padding: 0 12px; border: 0; border-radius: 7px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    .dagu-ask .dagu-yes { flex: 1; color: #20291a; background: #cfed94; }
+    .dagu-ask .dagu-no { color: #c8ced8; background: transparent; }
+    .dagu-ask .dagu-no:hover { background: #ffffff14; }
+    .dagu-ask button:disabled { opacity: .55; cursor: default; }
+    .dagu-ask button:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
+  `
+  document.head.append(make('style', { textContent: ASK }))
+
+  function paint() {
+    try {
+      const page = frame.contentDocument
+      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE + ASK }))
+    } catch {}   // a page of another origin: not ours to colour
+    try { new MutationObserver(hover).observe(frame.contentDocument.body, { childList: true }) } catch {}
+    look()
+    frame.classList.remove('dagu-loading')
+  }
+  const load = src => { seen = null; question(null); frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
+
+  // ---------------------------------------------------------------- the run on screen
+
+  // Asked of Dagu directly, for the run its page shows: whoever started it, and whatever the Tower's watcher knows (the
+  // watcher is for the tab, the agent and the phone).
+  const LOOK_MS = 2000
+  let seen = null      // {id, run, params, state, step, done, total, node} of the run on screen
+  let looking = false
+
+  const api = async (f, path, body) => {
+    const response = await fetch(`${f.path.split('/dags/')[0]}/api/v1/dag-runs/${encodeURIComponent(f.dag)}/${encodeURIComponent(f.run)}${path}`,
+      body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' })
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Dagu answered ${response.status}`)
+    return response.json().catch(() => ({}))
+  }
+  const page = () => {   // what the frame shows: {dag, run}, or null while it loads or shows something else
+    try {
+      const url = new URL(frame.contentWindow.location.href)
+      const dag = /\/dags\/([^/]+)/.exec(url.pathname)?.[1]
+      return dag ? { dag: decodeURIComponent(dag), run: url.searchParams.get('run') } : null
+    } catch { return null }
+  }
+  const onScreen = () => page()?.run ?? null
+  const shows = f => { const p = page(); return p?.dag === f.dag && (p.run ?? f.run) === f.run }
+  const DONE = ['succeeded', 'skipped', 'partially_succeeded']
+
+  async function look() {
+    const f = flow(tab)
+    if (looking || !f || !frame || shown !== f.id || !open() || document.hidden) return
+    const at = { ...f, run: onScreen() ?? f.run }
+    if (!at.run || !shows(at)) return
+    looking = true
+    try {
+      const details = (await api(at, '')).dagRunDetails
+      if (shown !== f.id || !shows(at)) return
+      const nodes = details.nodes ?? []
+      const state = details.statusLabel
+      // Dagu takes an answer only once nothing runs any more: until then the running step is the news.
+      const order = state === 'running' ? ['running', 'waiting', 'failed'] : ['waiting', 'failed', 'rejected', 'running']
+      const node = order.map(want => nodes.find(n => n.statusLabel === want)).find(Boolean) ?? null
+      if (seen?.run !== at.run) { counted = { key: '', text: '', subs: [] }; spent = 0 }
+      seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, params: details.params, state, step: node ? node.step.name || node.step.id : null, node,
+               done: nodes.filter(n => DONE.includes(n.statusLabel)).length, total: nodes.length }
+      show()   // the question first: the rest takes more requests
+      await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
+      if (past.run !== at.run) await recall(at, nodes)
+      durations(nodes)
+    } catch {   // Dagu restarts or is busy: what was known stays
+    } finally { looking = false }
+    show()
+  }
+  window.setInterval(look, LOOK_MS)
+
+  // A step that runs one workflow per item (one per test file, say): Dagu's timeline calls them #01, #02. Name them by
+  // their first value and count them on our line. Labels are a stylesheet: the page's own nodes are never touched.
+  let counted = { key: '', text: '', subs: [] }
+  const itemName = params => {
+    const value = /^\s*\w+=(?:"([^"]*)"|(\S*))/.exec(params ?? '')
+    return plain((value?.[1] ?? value?.[2] ?? '').split('/').pop().replace(/\.\w+$/, '').replace(/^test_/, '')).slice(0, 60)
+  }
+  async function items(f, all) {
+    const key = `${f.run} ${f.state}`
+    if (!all) { counted = { key, text: '', subs: [] }; return }
+    const page = frame.contentDocument
+    if (counted.key === key && f.state !== 'running' && page.getElementById('tower-items')) return
+    const subs = (await api(f, '/sub-dag-runs')).subRuns ?? []   // the started ones only
+    const bad = subs.filter(s => s.statusLabel === 'failed').length
+    counted = { key, subs, text: ` (${subs.filter(s => s.finishedAt).length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` }
+    let sheet = page.getElementById('tower-items')
+    if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-items' }))
+    const css = subs.filter(s => itemName(s.params)).map(s => {
+      const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(s.dagRunId)}"]`
+      const label = `${row} > [title]`
+      // Dagu stops looking when the run ends and leaves the last bar as "running".
+      const color = { succeeded: 'success', failed: 'error', running: 'running' }[s.statusLabel]
+      return `${color ? `${row} [data-testid^="timeline-bar"] { background-color: var(--status-${color}) !important; border-color: var(--status-${color}) !important; } ` : ''}${label} { font-size: 0 !important; } ${label}::after { content: ${JSON.stringify(itemName(s.params))}; font-size: 13px; }`
+    }).join('\n')
+    if (sheet.textContent !== css) sheet.textContent = css
+  }
+
+  // How long each step and item took, and how long it took last time. Compared with earlier runs of the same workflow,
+  // first those with the same first input (the same extension, say); a step that never got through before has no last time.
+  const ENOUGH = 3        // earlier runs whose items are asked for
+  let past = { run: null, steps: new Map(), items: new Map(), total: 0 }
+  let spent = 0           // what this run has worked so far
+  let rows = new Map()    // timeline row id (an item's: its run id) -> {now, last, of}
+  const ms = n => n.startedAt ? (n.finishedAt ? Date.parse(n.finishedAt) : Date.now()) - Date.parse(n.startedAt) : null
+  const took = t => {
+    const all = Math.round(t / 1000), h = Math.floor(all / 3600), m = Math.floor(all / 60) % 60
+    return h ? `${h}h ${m}m` : m ? `${m}m ${all % 60}s` : `${all}s`
+  }
+  const nameOf = n => n.step.name || n.step.id
+  const human = n => Boolean(n.step.humanTask || n.step.approval)   // how long someone thought about it says nothing
+  function worked(nodes) {   // time with at least one step at work: without waiting for an answer or for a retry
+    let sum = 0, until = 0
+    for (const n of nodes.filter(n => n.startedAt && !human(n)).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
+      const from = Math.max(until, Date.parse(n.startedAt)), to = Date.parse(n.startedAt) + ms(n)
+      if (to > from) { sum += to - from; until = to }
+    }
+    return sum
+  }
+  async function recall(f, nodes) {
+    const root = f.path.split('/dags/')[0]
+    const response = await fetch(`${root}/api/v1/dags/${encodeURIComponent(f.dag)}/dag-runs`, { cache: 'no-store' })
+    if (!response.ok) return
+    const first = params => given(params)[0]?.join(' ') ?? ''
+    const began = Math.min(...nodes.filter(n => n.startedAt).map(n => Date.parse(n.startedAt)))
+    const mine = first(seen.params)
+    const runs = ((await response.json()).dagRuns ?? [])
+      .filter(r => r.dagRunId !== f.run && r.finishedAt && Date.parse(r.finishedAt) <= began && r.nodes)
+      .sort((a, b) => (first(b.params) === mine) - (first(a.params) === mine) || Date.parse(b.finishedAt) - Date.parse(a.finishedAt))
+    const found = { run: f.run, steps: new Map(), items: new Map(), total: 0, of: '' }
+    const other = r => first(r.params) === mine ? '' : first(r.params)
+    for (const r of runs) {
+      for (const n of r.nodes) {
+        const through = n.statusLabel === 'succeeded' || n.statusLabel === 'partially_succeeded' || (n.statusLabel === 'failed' && n.subRuns?.length)
+        if (through && n.startedAt && n.finishedAt && !human(n) && !found.steps.has(nameOf(n))) found.steps.set(nameOf(n), { last: ms(n), of: other(r) })
+      }
+      const whole = !r.nodes.some(n => ['aborted', 'not_started', 'running', 'waiting', 'rejected'].includes(n.statusLabel))
+      if (whole && !found.total) Object.assign(found, { total: worked(r.nodes), of: other(r) })
+    }
+    for (const r of runs.filter(r => r.nodes.some(n => n.subRuns?.length)).slice(0, ENOUGH)) {
+      for (const s of (await api({ ...f, run: r.dagRunId }, '/sub-dag-runs')).subRuns ?? []) {
+        if (['succeeded', 'failed'].includes(s.statusLabel) && s.finishedAt && !found.items.has(itemName(s.params))) found.items.set(itemName(s.params), { last: ms(s), of: other(r) })
+      }
+    }
+    past = found
+  }
+  function durations(nodes) {
+    const known = past.run === seen.run ? past : { steps: new Map(), items: new Map() }
+    spent = worked(nodes)
+    rows = new Map([
+      ...nodes.filter(n => n.startedAt).map(n => [`step:${nameOf(n)}`, { now: ms(n), ...known.steps.get(nameOf(n)) }]),
+      ...counted.subs.filter(s => s.startedAt).map(s => [s.dagRunId, { now: ms(s), ...known.items.get(itemName(s.params)) }])])
+    const page = frame.contentDocument
+    let sheet = page.getElementById('tower-durations')
+    if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-durations' }))
+    const css = [...rows].map(([id, t]) => {
+      const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(id)}"]`
+      return `${row}::after { content: ${JSON.stringify(took(t.now) + (t.last == null ? '' : ` · last ${took(t.last)}`))}; } ${row} > [title] { transform: translateY(-7px); }`
+    }).join('\n')
+    if (sheet.textContent !== css) sheet.textContent = css
+  }
+  // Dagu's own box on a bar says how long it took: one more line for the last time.
+  function hover() {
+    const page = frame.contentDocument
+    const box = page.querySelector('[data-slot="tooltip-content"]')
+    const id = page.querySelector('[data-testid="timeline-row"]:hover')?.dataset.rowId
+    if (!box || !id || box.querySelector('.tower-last')) return
+    const t = rows.get(id) ?? [...rows].find(([key]) => !key.startsWith('step:') && id.endsWith(key))?.[1]
+    if (t?.last == null) return
+    const line = Object.assign(page.createElement('div'), { className: 'tower-last', textContent: `Last run${t.of ? ` (${t.of})` : ''}: ${took(t.last)}` })
+    ;(box.firstElementChild?.tagName === 'DIV' ? box.firstElementChild : box).append(line)
+  }
+
+  // `EXT=geo PR=7 NOTE="two words"`, as Dagu keeps them: "EXT geo · PR 7 · NOTE two words". Empty ones say nothing.
+  const given = params => [...String(params ?? '').matchAll(/(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g)]
+    .map(([, name, quoted, bare]) => [name, quoted ?? bare]).filter(([, value]) => value)
+
+  function tell(params) {
+    const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
+    if (inputs.title === text) return
+    inputs.title = text
+    inputs.hidden = !text
+    inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
+  }
+
+  // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
+  function times() {
+    if (!frame || panel.hidden || document.hidden) return
+    try {
+      const card = frame.contentDocument.querySelector('[data-testid="timeline-row"]')?.parentElement.parentElement
+      if (!card) return
+      const top = card.firstElementChild
+      let end = card.querySelector(':scope > .tower-times')
+      if (end?.innerHTML === top.innerHTML) return
+      if (!end) {
+        end = top.cloneNode()
+        end.classList.add('tower-times')
+        end.setAttribute('aria-hidden', 'true')
+        card.append(end)
+      }
+      end.innerHTML = top.innerHTML
+    } catch {}
+  }
+  window.setInterval(times, 500)
+
+  function show() {
+    const f = flow(tab)
+    if (!f || shown !== f.id) return
+    const now = seen?.id === f.id ? seen : f
+    tell(now === seen ? seen.params : '')
+    const last = past.run === now.run && past.total ? `, last time ${took(past.total)}${past.of ? ` (${past.of})` : ''}` : ''
+    status.textContent = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
+    panel.classList.toggle('dagu-waiting', now.state === 'waiting')
+    panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
+    question(now === seen ? seen : null)
+  }
+
+  // ---------------------------------------------------------------- the question, at the step that asks it
+
+  const SETTLE = 1200   // the answer stays off this long after a question appeared: no click meant for something else
+  const MOVED = 400     // and this long after it moved to another place
+  const SURE = 5000     // how long "tap again" stands
+  let asked = ''        // run + step + attempt of the question on screen
+  let about = null      // the run it belongs to
+  let quiet = 0         // no answer before this time
+  let place = null      // where it stands: 'row', 'node' or 'top'
+
+  // Under the waiting step's row in the timeline, beside its box in the graph, else above the page. Dagu's own elements
+  // stay as they are: ours is one more child, put back when its page draws itself anew.
+  const visible = e => Boolean(e) && e.getBoundingClientRect().height > 0
+  function spot() {
+    try {
+      const page = frame.contentDocument
+      const row = page.querySelector(`[data-testid="timeline-row"][data-row-id="step:${CSS.escape(seen.step)}"]`)
+      if (visible(row)) return { name: 'row', row }
+      const flowRoot = page.querySelector('[data-testid="flow"]')
+      if (!visible(flowRoot)) return { name: 'top' }
+      const at = flowRoot.getBoundingClientRect()
+      if (!flowRoot.contains(page.elementFromPoint(at.left + 6, at.top + at.height / 2))) return { name: 'top' }   // under the YAML
+      const box = [...flowRoot.querySelectorAll('[data-flow-node]')].find(n => [...n.querySelectorAll('span')].some(e => e.textContent.trim() === seen.step))
+      if (box) return { name: 'node', root: flowRoot, box }
+    } catch {}
+    return { name: 'top' }
+  }
+  function seat() {
+    if (!asked || ask.hidden) return
+    const to = spot()
+    if (to.name === 'row' ? to.row.nextSibling !== ask : to.name === 'node' ? ask.parentNode !== to.root : ask.parentNode !== panel) {
+      if (to.name === 'row') to.row.after(ask)
+      else if (to.name === 'node') to.root.append(ask)
+      else bar.after(ask)
+      if (place) quiet = Math.max(quiet, Date.now() + MOVED)
+      place = to.name
+      ask.dataset.place = place
+      ask.style.left = ask.style.top = ''
+      if (place === 'row') ask.scrollIntoView({ block: 'nearest' })
+    }
+    if (to.name !== 'node') return
+    // Below its box, above it when there is no room, and never out of the graph's view.
+    const root = to.root.getBoundingClientRect(), box = to.box.getBoundingClientRect()
+    const fit = (want, size, room) => Math.round(Math.max(8, Math.min(want, room - size - 8)))
+    const below = box.bottom - root.top + 10
+    const top = below + ask.offsetHeight + 8 <= root.height ? below : box.top - root.top - ask.offsetHeight - 10
+    const left = `${fit(box.left - root.left + box.width / 2 - ask.offsetWidth / 2, ask.offsetWidth, root.width)}px`
+    const topPx = `${fit(top, ask.offsetHeight, root.height)}px`
+    if (ask.style.left !== left) ask.style.left = left
+    if (ask.style.top !== topPx) ask.style.top = topPx
+  }
+  // The graph can be dragged and zoomed: once per frame while it is looked at. The page moved to another run: the
+  // question goes at once, so that an answer never reaches a run that is not on screen.
+  function follow() {
+    if (!asked) return
+    if (panel.hidden || document.hidden) { window.setTimeout(follow, 500); return }
+    if (!shows(about)) { question(null); return }
+    seat()
+    window.requestAnimationFrame(follow)
+  }
+  // In the graph a press starts a drag: what happens on the question stays there.
+  for (const name of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'wheel', 'keydown']) ask.addEventListener(name, e => e.stopPropagation(), { passive: true })
+
+  function question(f) {
+    if (f?.state !== 'waiting' || f.node?.statusLabel !== 'waiting') {
+      asked = ''; about = null; place = null; ask.hidden = true
+      if (ask.parentNode !== panel) bar.after(ask)
+      return
+    }
+    const node = f.node
+    const front = `${f.id} ${f.run} ${f.step} ${f.done} ${node.startedAt}`
+    if (asked === front) return
+    const idle = !asked
+    asked = front
+    about = f
+    place = null
+    quiet = Date.now() + SETTLE
+    const task = node.step.humanTask
+    const problem = make('p', { className: 'dagu-problem', hidden: true })
+    problem.setAttribute('role', 'alert')
+    const row = make('div', { className: 'dagu-answers' })
+    const said = make('p', { className: 'dagu-question', textContent: task?.prompt || node.step.approval?.prompt || `${plain(f.step)} waits for you.` })
+    if (task && !task.form) {
+      const yes = make('button', { type: 'button', className: 'dagu-yes', textContent: 'OK, go on', disabled: true })
+      const no = make('button', { type: 'button', className: 'dagu-no', textContent: 'No, stop the run', disabled: true })
+      const buttons = [no, yes]
+      const send = async (path, done) => {
+        for (const b of buttons) b.disabled = true
+        problem.hidden = true
+        try {
+          await api(f, path, {})
+          if (asked === front) row.replaceChildren(make('p', { textContent: done }))
+          window.setTimeout(look, 600)
+        } catch (error) {
+          problem.textContent = `Not sent: ${error.message}`
+          problem.hidden = false
+          for (const b of buttons) b.disabled = false
+        }
+      }
+      yes.addEventListener('click', () => { if (Date.now() >= quiet && shows(f)) send(`/human-tasks/${encodeURIComponent(node.step.id)}/complete`, 'Sent. It goes on…') })
+      let sure = 0
+      no.addEventListener('click', () => {
+        if (Date.now() < quiet || !shows(f)) return
+        if (Date.now() < sure) { send('/stop', 'Stopping…'); return }
+        sure = Date.now() + SURE
+        no.textContent = 'Tap again to stop'
+        window.setTimeout(() => { no.textContent = 'No, stop the run' }, SURE)
+      })
+      window.setTimeout(() => { for (const b of buttons) b.disabled = false }, SETTLE)
+      row.append(...buttons)
+    } else {
+      row.append(make('p', { textContent: 'Answer it in the tab with the yellow number.' }))   // it has fields to fill in
+    }
+    ask.replaceChildren(said, problem, row)
+    ask.hidden = false
+    if (idle) follow()
+  }
+
+  function drop() {   // Dagu's page keeps asking for news: away with it when nobody can look at it any more
+    question(null)
+    frame?.remove()
+    frame = shown = run = seen = null
+  }
+
+  function sync() {
+    const f = flow(tab)
+    if (f && !met.has(f.id)) {
+      met.add(f.id)
+      // Never cover the terminal under someone's fingers: the chip says it is there.
+      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) closed.add(f.id)
+    }
+    if (f && open()) {
+      if (shown !== f.id) {
+        drop()
+        darken()
+        frame = make('iframe', { title: `Dagu: ${f.dag}` })
+        frame.addEventListener('load', paint)
+        load(`${f.path}?dock=timeline`)
+        panel.append(frame)
+        shown = f.id
+        side.raise()   // just opened by the agent
+      }
+      // Dagu stays on the run it shows when another one is started elsewhere: follow the newest, once per run.
+      if (f.run && f.run !== run) {
+        run = f.run
+        if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
+      }
+      title.textContent = f.dag
+      full.href = f.path
+      show()
+    }
+    window.sidePanel.place()
+  }
+  document.addEventListener('phone-tabs:windows', event => {
+    tab = event.detail.find(window => window.active) ?? null
+    if (shown && !event.detail.some(window => flow(window)?.id === shown)) drop()
+    sync()
+  })
+  const tabs = {
+    label: target => flow(target) ? label(flow(target)) : '',
+    open(target) {
+      closed.delete(flow(target)?.id)
+      met.add(flow(target)?.id)
+      keep()
+      side.raise()
+      if (tab?.id === target.id) sync()
+    },
+  }
+  shut.addEventListener('click', () => { closed.add(flow(tab)?.id); keep(); drop(); window.sidePanel.place(); window.term?.focus() })
+  chip.addEventListener('click', () => { if (tab) tabs.open(tab) })
+  window.daguPanel = tabs
+})()
