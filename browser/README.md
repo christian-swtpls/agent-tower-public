@@ -48,6 +48,9 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   else the open prompt, else the blocker, else the agent's last question (or the first line of its answer); the
   model and context use move to the tooltip then. Renaming a tab from its menu locks the name, so agents'
   `agent_set_tab` leaves it alone.
+- **Tab colour:** pick one of five colours in the tab's menu (keys `1`–`5`, `0` for none). In a group it colours the
+  whole group, and `0` goes back to the automatic colour. Kept on the tmux window (`@tab_color`), so every browser
+  shows it, but a new tmux server starts without it.
 - A badge after the name counts what runs now: ⚙ tool calls still running plus background shells, 🤖 subagents.
 - **Tab groups**, like Chrome's: tabs a session started with `/delegate` sit right after their supervisor's tab, in
   its colour, joined by a coloured bar along their bottom edge (nested delegations follow their own supervisor). The

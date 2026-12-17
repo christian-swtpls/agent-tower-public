@@ -5,6 +5,15 @@
     <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
     <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
+    <div class="phone-tab-colors" role="group" aria-labelledby="phone-tab-colors-label">
+      <span id="phone-tab-colors-label">Tab colour</span>
+      <button type="button" data-color="" data-key="0" aria-keyshortcuts="0" aria-label="No colour" title="No colour (0)" aria-pressed="true"></button>
+      <button type="button" class="phone-tab-group-0" data-color="0" data-key="1" aria-keyshortcuts="1" aria-label="Violet" title="Violet (1)" aria-pressed="false"></button>
+      <button type="button" class="phone-tab-group-1" data-color="1" data-key="2" aria-keyshortcuts="2" aria-label="Pink" title="Pink (2)" aria-pressed="false"></button>
+      <button type="button" class="phone-tab-group-2" data-color="2" data-key="3" aria-keyshortcuts="3" aria-label="Cyan" title="Cyan (3)" aria-pressed="false"></button>
+      <button type="button" class="phone-tab-group-3" data-color="3" data-key="4" aria-keyshortcuts="4" aria-label="Orange" title="Orange (4)" aria-pressed="false"></button>
+      <button type="button" class="phone-tab-group-4" data-color="4" data-key="5" aria-keyshortcuts="5" aria-label="Green" title="Green (5)" aria-pressed="false"></button>
+    </div>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
     <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
     <button type="button" data-action="split-down" data-key="b" aria-keyshortcuts="B"><span>Split top / bottom</span><kbd>B</kbd></button>
@@ -639,6 +648,17 @@
     webButton.hidden = !windows[index].web
     webButton.querySelector('span').textContent = window.webTabs?.showsTerminal(id) ? 'Show page' : 'Show terminal'
     const grouped = groupOf(windows[index])
+    // The picked colour; in a group it is the whole group's, kept on its supervisor's tab ("no colour" there is automatic).
+    const colors = menu.querySelector('.phone-tab-colors')
+    const inGroup = Boolean(windows[index].group)
+    const picked = (inGroup ? windows.find(tab => tab.id === windows[index].group) : windows[index])?.color ?? null
+    colors.hidden = Boolean(windows[index].home)
+    colors.querySelector('span').textContent = inGroup ? 'Group colour' : 'Tab colour'
+    for (const swatch of colors.querySelectorAll('button'))
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.color === String(picked ?? '')))
+    const noColor = colors.querySelector('[data-color=""]')
+    noColor.setAttribute('aria-label', inGroup ? 'Automatic colour' : 'No colour')
+    noColor.title = noColor.getAttribute('aria-label') + ' (0)'
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
     foldButton.querySelector('span').textContent = collapsedGroups.has(windows[index].group) ? 'Show group' : 'Fold group'
@@ -872,6 +892,11 @@
       pickedModels[newAgent] = model
       renderModels()
       newName.focus()
+      return
+    }
+    const color = event.target.closest('button')?.dataset.color
+    if (color !== undefined) {
+      perform(menuId, 'color', { color: color === '' ? null : Number(color) })
       return
     }
     const action = event.target.closest('button')?.dataset.action
@@ -1258,6 +1283,7 @@
       const root = Boolean(tab.group) && tab.group === tab.id
       for (let color = 0; color < 5; color++) button.classList.toggle('phone-tab-group-' + color, tab.group_color === color)
       button.classList.toggle('phone-tab-grouped', Boolean(tab.group))
+      button.classList.toggle('phone-tab-colored', !tab.group && !tab.home && tab.group_color != null)
       button.classList.toggle('phone-tab-group-root', root)
       button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
       button.hidden = foldedAway(tab)

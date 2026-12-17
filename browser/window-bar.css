@@ -147,6 +147,18 @@ body.phone-terminal {
 .phone-tab-menu .phone-tab-models span { overflow-wrap: anywhere; }
 .phone-tab-menu .phone-tab-models kbd { min-width: 0; padding: 0 5px; font-size: 11px; }
 .phone-tab-menu .phone-tab-models [aria-pressed="true"] { border-color: #cfed94; background: #343d2b; }
+/* Tab colour: one row of round swatches; the picked one has a ring, "no colour" is struck through. */
+.phone-tab-menu .phone-tab-colors { display: flex; align-items: center; gap: 2px; padding-left: 12px; border: 1px solid #3c424c; border-radius: 7px; background: #272c34; }
+.phone-tab-menu .phone-tab-colors[hidden] { display: none; }
+.phone-tab-menu .phone-tab-colors span { flex: 1; }
+.phone-tab-menu .phone-tab-colors button { flex: none; display: grid; place-items: center; width: 34px; padding: 0; border: 0; background: none; }
+.phone-tab-menu .phone-tab-colors button::before {
+  content: ""; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; background: var(--group);
+}
+.phone-tab-menu .phone-tab-colors [data-color=""]::before {
+  border: 1px solid #8a93a0; background: linear-gradient(135deg, transparent 46%, #8a93a0 46% 54%, transparent 54%);
+}
+.phone-tab-menu .phone-tab-colors [aria-pressed="true"]::before { outline: 2px solid #eaedf2; outline-offset: 2px; }
 .phone-tab-menu button:disabled { opacity: .38; cursor: default; }
 .phone-tab-menu :is(button,input,textarea):focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
 .phone-tab-menu .phone-tab-danger, .phone-tab-menu-status { color: #f4afab; }
@@ -373,17 +385,27 @@ body.phone-terminal {
    tab that needs you colours the chip like a state dot. Colours avoid the state colours (yellow, red, blue) and
    read on the dark bar and on the light active tab. */
 .phone-tabs button[hidden] { display: none; }
-.phone-tabs button.phone-tab-group-0 { --group: #c58af9; }
-.phone-tabs button.phone-tab-group-1 { --group: #ff8bcb; }
-.phone-tabs button.phone-tab-group-2 { --group: #78d9ec; }
-.phone-tabs button.phone-tab-group-3 { --group: #fcad70; }
-.phone-tabs button.phone-tab-group-4 { --group: #81c995; }
+:is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-0 { --group: #c58af9; }
+:is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-1 { --group: #ff8bcb; }
+:is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-2 { --group: #78d9ec; }
+:is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-3 { --group: #fcad70; }
+:is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-4 { --group: #81c995; }
 .phone-tabs button.phone-tab-grouped { position: relative; }
 .phone-tabs button.phone-tab-grouped {
   border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
   background: color-mix(in srgb, var(--group) 12%, #272c34);
 }
 .phone-tabs button.phone-tab-grouped[aria-current] { background: #cfed94; border-color: var(--group); }
+/* A colour picked in the tab's menu, on a tab outside a group: the group look, its bar inside the tab. */
+.phone-tabs button.phone-tab-colored {
+  position: relative; border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
+  background: color-mix(in srgb, var(--group) 16%, #272c34);
+}
+.phone-tabs button.phone-tab-colored[aria-current] { background: #cfed94; border-color: var(--group); }
+.phone-tabs button.phone-tab-colored::before {
+  content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 3px; border-radius: 2px 2px 0 0;
+  background: var(--group); pointer-events: none;
+}
 /* Dragged past its group's edge: dropping it here takes it out. */
 .phone-tabs button.phone-tab-grouped.phone-tab-leaving { border: 1px dashed #f1f3f4; }
 .phone-tabs button.phone-tab-grouped.phone-tab-grouped.phone-tab-leaving.phone-tab-leaving::before { display: none; }
