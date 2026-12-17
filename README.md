@@ -105,7 +105,7 @@ removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
 
 ## Dagu workflows
 
-Optional: with [Dagu](https://github.com/dagucloud/dagu) beside the tower, an agent starts a prepared workflow and the user
+With a workflow file for [Dagu](https://github.com/dagucloud/dagu) (in the image, idle until there is one), an agent starts a prepared workflow and the user
 follows it, and answers its questions, in the side panel: [docs/dagu.md](docs/dagu.md).
 
 ## Home pane and dashboard

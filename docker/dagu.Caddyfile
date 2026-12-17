@@ -1,0 +1,21 @@
+# The gate before Dagu (dagu.sh), on 127.0.0.1 inside the container: it adds Dagu's password, for requests made to this
+# address only. The front door (Caddyfile) checks the browser's Origin and then asks here under this address; so do
+# agents (agent_tower/dagu.py). A web page under any other name is refused.
+{
+	admin off
+	auto_https off
+}
+
+http://:{$DAGU_GATE_PORT} {
+	bind 127.0.0.1
+	@elsewhere not host 127.0.0.1 localhost
+	respond @elsewhere "Not this address" 403
+	@foreign `{http.request.header.Origin} != "" && {http.request.header.Origin} != "http://" + {http.request.hostport}`
+	respond @foreign "Request from another website" 403
+	reverse_proxy 127.0.0.1:{$DAGU_SERVER_PORT} {
+		flush_interval -1
+		header_up Host 127.0.0.1:{$DAGU_SERVER_PORT}
+		header_up Origin http://127.0.0.1:{$DAGU_SERVER_PORT}
+		header_up Authorization {env.DAGU_GATE_AUTH}
+	}
+}

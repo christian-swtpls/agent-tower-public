@@ -51,7 +51,8 @@ SESSION = os.environ.get("TOWER_SESSION", "main")
 # is a number to raise when live code needs anything else from a new image (docs/releasing.md).
 BLOCKING = ("pyproject.toml", "uv.lock", "docker/svc.sh", "docker/tool-shim.sh", "docker/image-level")
 # Only a new image can change these too, but the live code runs without the change: switch, and say what is missing.
-DEFERRED = ("docker/entrypoint.sh", "docker/run-forever.sh", "docker/agent-wrapper.sh", "docker/tmux.conf")
+DEFERRED = ("docker/entrypoint.sh", "docker/run-forever.sh", "docker/agent-wrapper.sh", "docker/tmux.conf",
+            "docker/dagu.sh", "docker/dagu.Caddyfile")
 DOCKER_FILES = ("Caddyfile", "tower_seed.py", "tower_update.py", "tower-link", "first-run.md", "agent-wrapper.sh")
 
 

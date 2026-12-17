@@ -7,6 +7,7 @@
 #   TOWER_PASSWORD   required when TOWER_AUTH=password; user name is "tower"
 #   TOWER_PORT       port inside the container (default 8080)
 #   TOWER_SESSION    tmux session the page opens (default main)
+#   TOWER_DAGU       on (default: Dagu starts once there is a workflow, see dagu.sh) | off
 #   TOWER_SCREEN     Chrome's screen size (default 1600x1000)
 set -euo pipefail
 
@@ -116,6 +117,10 @@ fi
 # every start and records the pid, so `tower-update` can restart one service without touching tmux or Chrome.
 "$app/run-forever.sh" window-bar "$app/svc.sh" window-bar &
 "$app/run-forever.sh" terminal "$app/svc.sh" terminal &
+
+# Workflows beside a session (docs/dagu.md): Dagu and the gate before it, both idle until there is a workflow.
+"$app/run-forever.sh" dagu "$app/dagu.sh" server >"$HOME/.local/share/agent-tower/dagu.log" 2>&1 &
+"$app/run-forever.sh" dagu-gate "$app/dagu.sh" gate >"$HOME/.local/share/agent-tower/dagu-gate.log" 2>&1 &
 
 # Until a seed has set up the workspace, ~/work/CLAUDE.md is the first-run recipe: the first Claude opened there
 # walks the user through the GitHub login and the seed. tower-seed replaces it with the seed's own guide.

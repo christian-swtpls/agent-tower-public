@@ -8,7 +8,7 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 |---|---|---|
 | Seed, guide, skills, plugins (a seed repo) | `tower-seed --update`: hourly and on each `claude`/`codex`/`opencode` start | no |
 | Tower code: `browser/`, `src/`, `docker/Caddyfile`, `tower_seed.py`, `tower_update.py`, `tower-link`, `first-run.md`, `agent-wrapper.sh` | tag; seeded towers follow the newest release by themselves within the hour (`tower-seed --update` runs `tower-update --auto`), others need `tower-update vX` (or `TOWER_REF`); restarts only changed services, sessions survive | tag only (the image need not change for running towers) |
-| `entrypoint.sh`, `run-forever.sh`, `tmux.conf`, `Dockerfile`, system packages, browsers | the next image; running towers still get the tower code of the same release, and `tower-update` names the changed start-up files it left out | yes |
+| `entrypoint.sh`, `run-forever.sh`, `dagu.sh`, `dagu.Caddyfile`, `tmux.conf`, `Dockerfile`, system packages, browsers | the next image; running towers still get the tower code of the same release, and `tower-update` names the changed start-up files it left out | yes |
 | `pyproject.toml`/`uv.lock`, `svc.sh`, `tool-shim.sh`, a higher `docker/image-level` | a new image; recreating the container ends running sessions (files and logins stay in the volume). Until then `tower-update` refuses this version **and every later one** | yes, and tell users |
 
 `tower-update` refuses a version whose code can't run on the running image, so it is safe to try.

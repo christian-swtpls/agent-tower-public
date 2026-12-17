@@ -53,6 +53,20 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex "opencode-ai@${OPENCO
     && npm cache clean --force \
     && opencode --version
 
+# Dagu (GPL-3.0, https://github.com/dagucloud/dagu), unchanged: the workflows beside a session. Pinned with its checksums:
+# the panel relies on details of its page (docs/dagu.md), so try a new version there first.
+ARG DAGU_VERSION=2.30.1
+RUN case "$(dpkg --print-architecture)" in \
+      arm64) arch=arm64 sum=5d53bfab3fec0df4ac62ae75db32e79daed05b0a449e9f35f03d63e1338a9c96 ;; \
+      *) arch=amd64 sum=c50565efcde0bb29f322046315f4b8bb4fc36c6e1685f581e5fb9e307de8664e ;; \
+    esac \
+    && curl -fsSL -o /tmp/dagu.tgz \
+       "https://github.com/dagucloud/dagu/releases/download/v${DAGU_VERSION}/dagu_${DAGU_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sum  /tmp/dagu.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/dagu.tgz -C /usr/local/bin dagu && mkdir -p /usr/local/share/doc/dagu \
+    && tar -xzf /tmp/dagu.tgz -C /usr/local/share/doc/dagu LICENSE THIRD-PARTY-NOTICES.txt \
+    && rm /tmp/dagu.tgz && dagu version
+
 # agent-tower itself, in its own venv.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md /opt/agent-tower/src/
@@ -69,7 +83,7 @@ COPY browser /opt/browser-tmux
 # first.
 COPY docker/Caddyfile docker/entrypoint.sh docker/run-forever.sh docker/svc.sh docker/first-run.md \
      docker/tower_seed.py docker/tower_update.py docker/tower-link docker/tool-shim.sh docker/agent-wrapper.sh \
-     docker/image-level \
+     docker/image-level docker/dagu.sh docker/dagu.Caddyfile \
      /opt/agent-tower/docker/
 COPY docker/tmux.conf /etc/tmux.conf
 ARG TOWER_COMMIT=dev
@@ -95,6 +109,7 @@ ENV HOME=/home/user PATH=/opt/agent-tower/bin:/home/user/.local/bin:/usr/local/b
     PYTHONPATH=/home/user/.local/share/agent-tower/live/src \
     TOWER_PORT=8080 TOWER_SESSION=main DISPLAY=:99 \
     BROWSER=tower-link GH_BROWSER=tower-link \
+    AGENT_TOWER_DAGU_URL=http://127.0.0.1:18095/apps/18095 \
     OPENCODE_DISABLE_AUTOUPDATE=1
 # ^ opencode would update itself in place; the image pins its version (OPENCODE_VERSION) instead.
 EXPOSE 8080
