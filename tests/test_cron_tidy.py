@@ -1,0 +1,150 @@
+"""Closing the tabs of finished cron runs (cron_tidy.py)."""
+import subprocess
+
+import pytest
+
+from agent_tower import cron, cron_tidy, store
+
+T0 = 1_800_000_000.0
+PROMPT = cron.with_report_hint("hourly", "look for work")
+IDLE = "some output\n\x1b[0m❯ \x1b[2mTry something\x1b[0m\n"
+
+
+class Tmux:
+    def __init__(self):
+        self.panes, self.killed = {}, []
+
+    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE):
+        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{name}", screen]
+
+    def __call__(self, *args):
+        if args[0] == "list-panes":
+            return "".join(row + "\n" for row, _ in self.panes.values()) * 2   # two sessions of one group
+        pane = args[args.index("-t") + 1]
+        if pane not in self.panes:
+            raise subprocess.CalledProcessError(1, "tmux")
+        if args[0] == "capture-pane":
+            return self.panes[pane][1]
+        if args[0] == "kill-pane":
+            self.killed.append(pane)
+            del self.panes[pane]
+            return ""
+        return f"{pane}\tclaude\n"
+
+
+@pytest.fixture
+def tmux():
+    return Tmux()
+
+
+def hook(conn, sid, pane, event, ts, **fields):
+    store.ingest_hook(conn, {"session_id": sid, "hook_event_name": event, "cwd": "/w", **fields},
+                      {"pid": 1, "tmux_pane": pane}, ts)
+
+
+def run(cfg, conn, tmux, n, at=T0, report="ok", says="No new mails.", **tab):
+    """A finished run: started at `at`, done a minute later."""
+    sid, pane = f"sid-{n}", f"%{n}"
+    cron.record_run(cfg.home, "hourly", at, session=sid, result="started")
+    hook(conn, sid, pane, "SessionStart", at, source="startup")
+    hook(conn, sid, pane, "UserPromptSubmit", at + 1, prompt=PROMPT)
+    if report:
+        cron.record_run(cfg.home, "hourly", at, report={"status": report, "message": "", "at": at + 50})
+    hook(conn, sid, pane, "Stop", at + 60, last_assistant_message=says)
+    tmux.add(pane, **tab)
+    return sid, pane
+
+
+def tidy(cfg, tmux, now, in_pane=lambda *a: True):
+    cron_tidy.tidy(cfg.home, cfg.db, tmux, now, in_pane)
+    return tmux.killed
+
+
+def test_a_clean_run_closes_ten_minutes_after_it_finished(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1)
+    assert tidy(cfg, tmux, T0 + 60 + 599) == []
+    assert tidy(cfg, tmux, T0 + 60 + 600) == ["%1"]
+    assert "hourly  closed its tab @1: reported ok" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+@pytest.mark.parametrize("kw", [{"report": "warn"}, {"report": "fail"}, {"report": None},
+                                {"says": "Found it.\n\nShould I deploy it?"}, {"says": "Should I " + "x" * 300 + "?"}])
+def test_other_runs_wait_until_they_were_looked_at_or_a_day(cfg, conn, tmux, kw):
+    sid, _ = run(cfg, conn, tmux, 1, **kw)
+    assert tidy(cfg, tmux, T0 + 23 * 3600) == []
+    conn.execute("UPDATE notifications SET read_at=? WHERE session_key=?", (T0 + 23 * 3600, sid))
+    conn.commit()
+    assert tidy(cfg, tmux, T0 + 23 * 3600 + 3599) == []
+    assert tidy(cfg, tmux, T0 + 24 * 3600) == ["%1"]
+
+
+def test_an_unread_run_closes_after_a_day(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, report="warn")
+    assert tidy(cfg, tmux, T0 + 60 + 24 * 3600) == ["%1"]
+
+
+def test_at_most_three_open_runs_per_job_the_newest(cfg, conn, tmux):
+    for n in range(1, 6):
+        run(cfg, conn, tmux, n, at=T0 + n * 3600, report="warn")
+    assert sorted(tidy(cfg, tmux, T0 + 6 * 3600)) == ["%1", "%2"]
+
+
+@pytest.mark.parametrize("tab", [{"viewers": 1}, {"panes": 2}, {"needs_you": "paste the code"},
+                                 {"name": "my own tab"}, {"screen": "❯ half a sentence\n"},
+                                 {"screen": "· Thinking… (esc to interrupt)\n❯ \n"}])
+def test_tabs_that_are_never_closed(cfg, conn, tmux, tab):
+    run(cfg, conn, tmux, 1, **tab)
+    assert tidy(cfg, tmux, T0 + 9 * 86400) == []
+
+
+def test_a_tab_the_user_typed_into_stays_until_the_next_run_in_it(cfg, conn, tmux):
+    sid, pane = run(cfg, conn, tmux, 1)
+    hook(conn, sid, pane, "UserPromptSubmit", T0 + 100, prompt="why didn't you start?")
+    hook(conn, sid, pane, "Stop", T0 + 120, last_assistant_message="Because.")
+    assert tidy(cfg, tmux, T0 + 9 * 86400) == []
+    run(cfg, conn, tmux, 1, at=T0 + 10 * 86400)   # a resume job types its prompt into the same session
+    assert tidy(cfg, tmux, T0 + 10 * 86400 + 660) == ["%1"]
+
+
+def test_a_wake_up_is_not_the_user(cfg, conn, tmux):
+    sid, pane = run(cfg, conn, tmux, 1)
+    hook(conn, sid, pane, "UserPromptSubmit", T0 + 100, prompt="<task-notification>done</task-notification>")
+    hook(conn, sid, pane, "Stop", T0 + 120, last_assistant_message="All updated.")
+    assert tidy(cfg, tmux, T0 + 120 + 600) == ["%1"]
+
+
+def test_open_prompts_background_work_and_waiting_for_keep_the_tab(cfg, conn, tmux):
+    a, b, c = (run(cfg, conn, tmux, n)[0] for n in (1, 2, 3))
+    hook(conn, a, "%1", "PermissionRequest", T0 + 100, tool_name="Bash", tool_input={"command": "x"})
+    conn.execute("UPDATE agents SET background='[{}]' WHERE key=?", (b,))
+    conn.execute("UPDATE agents SET waiting_for='User: A or B' WHERE key=?", (c,))
+    conn.commit()
+    assert tidy(cfg, tmux, T0 + 9 * 86400) == []
+
+
+def test_a_run_cut_off_by_a_restart_closes_after_a_day(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1)
+    hook(conn, "sid-1", "%1", "UserPromptSubmit", T0 + 3600, prompt=PROMPT)
+    cron.record_run(cfg.home, "hourly", T0 + 3600, session="sid-1", result="typed")
+    hook(conn, "sid-1", "%1", "SessionStart", T0 + 3700, source="resume")
+    assert tidy(cfg, tmux, T0 + 3700 + 3600) == []
+    assert tidy(cfg, tmux, T0 + 3700 + 86400) == ["%1"]
+
+
+def test_a_pane_id_reused_after_a_restart_is_left_alone(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1)
+    assert tidy(cfg, tmux, T0 + 9 * 86400, in_pane=lambda *a: False) == []
+
+
+def test_the_scheduler_tidies_and_survives_a_failure(cfg, conn, tmux, monkeypatch):
+    calls = []
+
+    def boom(*args):
+        calls.append(args)
+        raise OSError("no tmux")
+    monkeypatch.setattr(cron_tidy, "tidy", boom)
+    scheduler = cron.Scheduler(cron.Runner(cfg.home, cfg.db, tmux, background=False))
+    scheduler.tick(T0)
+    scheduler.tick(T0 + 15)   # same minute
+    scheduler.tick(T0 + 60)
+    assert len(calls) == 2

@@ -168,3 +168,17 @@ def test_running_opencode_sessions_are_not_reopened_twice(tmp_path):
         (proc / pid / "comm").write_text(comm + "\n")
         (proc / pid / "cmdline").write_bytes("\0".join(args).encode() + b"\0")
     assert reopen.running_sessions(proc) == {"ses_abc123"}
+
+
+def test_a_removed_folder_reopens_where_the_session_started(tmp_path, monkeypatch):
+    """Agents remove their worktree when done; in the home folder Claude would stop at its trust question."""
+    start = tmp_path / "work"
+    start.mkdir()
+    transcript = tmp_path / ".claude/projects/-work" / f"{SID}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(start)}) + "\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    gone = {"session_id": SID, "project_path": str(tmp_path / "gone")}
+    assert reopen.folder_of(gone) == str(start)
+    assert reopen.folder_of({**gone, "project_path": str(transcript.parent)}) == str(transcript.parent)
+    assert reopen.folder_of({**gone, "session_id": SID2}) == str(tmp_path)
