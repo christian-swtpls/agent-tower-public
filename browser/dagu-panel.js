@@ -91,7 +91,9 @@
     ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
     ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
     ${part('ww-dock')} [role="tab"] .rounded-full { background: var(--status-warning); color: #20291a; }
-    ${part('timeline-row')} { height: 36px; }
+    ${part('timeline-row')} { height: 38px; }
+    ${part('timeline-row')}::after { position: absolute; left: .5rem; bottom: 3px; font-size: 11px; line-height: 13px; color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    ${part('timeline-row')}:not([data-row-id^="step:"])::after { left: 1.5rem; }
     :has(> * > ${part('timeline-row')}) { overflow: clip; }   /* the times, above and below (times()), stay in view in a long list */
     :has(> * > ${part('timeline-row')}) > :is(:first-child, .tower-times) { position: sticky; z-index: 12; top: -13px; }   /* over the 12 px around the list */
     :has(> * > ${part('timeline-row')}) > .tower-times { top: auto; bottom: -13px; border: 0 solid var(--border); border-top-width: 1px; }
@@ -130,6 +132,7 @@
       const page = frame.contentDocument
       if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME + SHAPE + ASK }))
     } catch {}   // a page of another origin: not ours to colour
+    try { new MutationObserver(hover).observe(frame.contentDocument.body, { childList: true }) } catch {}
     look()
     frame.classList.remove('dagu-loading')
   }
@@ -171,6 +174,8 @@
       seen = { id: f.id, dag: f.dag, path: f.path, run: at.run, params: details.params, state, step: node ? node.step.name || node.step.id : null, node,
                done: nodes.filter(n => DONE.includes(n.statusLabel)).length, total: nodes.length }
       await items(seen, nodes.flatMap(n => n.subRuns ?? []).length)
+      if (past.run !== at.run) await recall(at, nodes)
+      durations(nodes)
     } catch {   // Dagu restarts or is busy: what was known stays
     } finally { looking = false }
     show()
@@ -179,19 +184,19 @@
 
   // A step that runs one workflow per item (one per test file, say): Dagu's timeline calls them #01, #02. Name them by
   // their first value and count them on our line. Labels are a stylesheet: the page's own nodes are never touched.
-  let counted = { key: '', text: '' }
+  let counted = { key: '', text: '', subs: [] }
   const itemName = params => {
     const value = /^\s*\w+=(?:"([^"]*)"|(\S*))/.exec(params ?? '')
     return plain((value?.[1] ?? value?.[2] ?? '').split('/').pop().replace(/\.\w+$/, '').replace(/^test_/, '')).slice(0, 60)
   }
   async function items(f, all) {
     const key = `${f.run} ${f.state}`
-    if (!all) { counted = { key, text: '' }; return }
+    if (!all) { counted = { key, text: '', subs: [] }; return }
     const page = frame.contentDocument
     if (counted.key === key && f.state !== 'running' && page.getElementById('tower-items')) return
     const subs = (await api(f, '/sub-dag-runs')).subRuns ?? []   // the started ones only
     const bad = subs.filter(s => s.statusLabel === 'failed').length
-    counted = { key, text: ` (${subs.filter(s => s.finishedAt).length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` }
+    counted = { key, subs, text: ` (${subs.filter(s => s.finishedAt).length} of ${Math.max(all, subs.length)}${bad ? `, ${bad} failed` : ''})` }
     let sheet = page.getElementById('tower-items')
     if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-items' }))
     const css = subs.filter(s => itemName(s.params)).map(s => {
@@ -202,6 +207,81 @@
       return `${color ? `${row} [data-testid^="timeline-bar"] { background-color: var(--status-${color}) !important; border-color: var(--status-${color}) !important; } ` : ''}${label} { font-size: 0 !important; } ${label}::after { content: ${JSON.stringify(itemName(s.params))}; font-size: 13px; }`
     }).join('\n')
     if (sheet.textContent !== css) sheet.textContent = css
+  }
+
+  // How long each step and item took, and how long it took last time. Compared with earlier runs of the same workflow,
+  // first those with the same first input (the same extension, say); a step that never got through before has no last time.
+  const ENOUGH = 3        // earlier runs whose items are asked for
+  let past = { run: null, steps: new Map(), items: new Map(), total: 0 }
+  let spent = 0           // what this run has worked so far
+  let rows = new Map()    // timeline row id (an item's: its run id) -> {now, last, of}
+  const ms = n => n.startedAt ? (n.finishedAt ? Date.parse(n.finishedAt) : Date.now()) - Date.parse(n.startedAt) : null
+  const took = t => {
+    const all = Math.round(t / 1000), h = Math.floor(all / 3600), m = Math.floor(all / 60) % 60
+    return h ? `${h}h ${m}m` : m ? `${m}m ${all % 60}s` : `${all}s`
+  }
+  const nameOf = n => n.step.name || n.step.id
+  const human = n => Boolean(n.step.humanTask || n.step.approval)   // how long someone thought about it says nothing
+  function worked(nodes) {   // time with at least one step at work: without waiting for an answer or for a retry
+    let sum = 0, until = 0
+    for (const n of nodes.filter(n => n.startedAt && !human(n)).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
+      const from = Math.max(until, Date.parse(n.startedAt)), to = Date.parse(n.startedAt) + ms(n)
+      if (to > from) { sum += to - from; until = to }
+    }
+    return sum
+  }
+  async function recall(f, nodes) {
+    const root = f.path.split('/dags/')[0]
+    const response = await fetch(`${root}/api/v1/dags/${encodeURIComponent(f.dag)}/dag-runs`, { cache: 'no-store' })
+    if (!response.ok) return
+    const first = params => given(params)[0]?.join(' ') ?? ''
+    const began = Math.min(...nodes.filter(n => n.startedAt).map(n => Date.parse(n.startedAt)))
+    const mine = first(seen.params)
+    const runs = ((await response.json()).dagRuns ?? [])
+      .filter(r => r.dagRunId !== f.run && r.finishedAt && Date.parse(r.finishedAt) <= began && r.nodes)
+      .sort((a, b) => (first(b.params) === mine) - (first(a.params) === mine) || Date.parse(b.finishedAt) - Date.parse(a.finishedAt))
+    const found = { run: f.run, steps: new Map(), items: new Map(), total: 0, of: '' }
+    const other = r => first(r.params) === mine ? '' : first(r.params)
+    for (const r of runs) {
+      for (const n of r.nodes) {
+        const through = n.statusLabel === 'succeeded' || n.statusLabel === 'partially_succeeded' || (n.statusLabel === 'failed' && n.subRuns?.length)
+        if (through && n.startedAt && n.finishedAt && !human(n) && !found.steps.has(nameOf(n))) found.steps.set(nameOf(n), { last: ms(n), of: other(r) })
+      }
+      const whole = !r.nodes.some(n => ['aborted', 'not_started', 'running', 'waiting', 'rejected'].includes(n.statusLabel))
+      if (whole && !found.total) Object.assign(found, { total: worked(r.nodes), of: other(r) })
+    }
+    for (const r of runs.filter(r => r.nodes.some(n => n.subRuns?.length)).slice(0, ENOUGH)) {
+      for (const s of (await api({ ...f, run: r.dagRunId }, '/sub-dag-runs')).subRuns ?? []) {
+        if (['succeeded', 'failed'].includes(s.statusLabel) && s.finishedAt && !found.items.has(itemName(s.params))) found.items.set(itemName(s.params), { last: ms(s), of: other(r) })
+      }
+    }
+    past = found
+  }
+  function durations(nodes) {
+    const known = past.run === seen.run ? past : { steps: new Map(), items: new Map() }
+    spent = worked(nodes)
+    rows = new Map([
+      ...nodes.filter(n => n.startedAt).map(n => [`step:${nameOf(n)}`, { now: ms(n), ...known.steps.get(nameOf(n)) }]),
+      ...counted.subs.filter(s => s.startedAt).map(s => [s.dagRunId, { now: ms(s), ...known.items.get(itemName(s.params)) }])])
+    const page = frame.contentDocument
+    let sheet = page.getElementById('tower-durations')
+    if (!sheet) page.head.append(sheet = Object.assign(page.createElement('style'), { id: 'tower-durations' }))
+    const css = [...rows].map(([id, t]) => {
+      const row = `[data-testid="timeline-row"][data-row-id$="${CSS.escape(id)}"]`
+      return `${row}::after { content: ${JSON.stringify(took(t.now) + (t.last == null ? '' : ` · last ${took(t.last)}`))}; } ${row} > [title] { transform: translateY(-7px); }`
+    }).join('\n')
+    if (sheet.textContent !== css) sheet.textContent = css
+  }
+  // Dagu's own box on a bar says how long it took: one more line for the last time.
+  function hover() {
+    const page = frame.contentDocument
+    const box = page.querySelector('[data-slot="tooltip-content"]')
+    const id = page.querySelector('[data-testid="timeline-row"]:hover')?.dataset.rowId
+    if (!box || !id || box.querySelector('.tower-last')) return
+    const t = rows.get(id) ?? [...rows].find(([key]) => !key.startsWith('step:') && id.endsWith(key))?.[1]
+    if (t?.last == null) return
+    const line = Object.assign(page.createElement('div'), { className: 'tower-last', textContent: `Last run${t.of ? ` (${t.of})` : ''}: ${took(t.last)}` })
+    ;(box.firstElementChild?.tagName === 'DIV' ? box.firstElementChild : box).append(line)
   }
 
   // `EXT=geo PR=7 NOTE="two words"`, as Dagu keeps them: "EXT geo · PR 7 · NOTE two words". Empty ones say nothing.
@@ -240,7 +320,8 @@
     if (!f || shown !== f.id) return
     const now = seen?.id === f.id ? seen : f
     tell(now === seen ? seen.params : '')
-    status.textContent = say(now) + (now === seen ? counted.text : '')
+    const last = past.run === now.run && past.total ? `, last time ${took(past.total)}${past.of ? ` (${past.of})` : ''}` : ''
+    status.textContent = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
     question(now === seen ? seen : null)
