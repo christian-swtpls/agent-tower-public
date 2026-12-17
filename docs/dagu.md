@@ -10,8 +10,13 @@ the question at the step that waits for the user, with the answer one click away
   earlier runs that had the same first parameter, so put the one that matters most first.
 - **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer.
 - **The question belongs to the run on screen:** it goes as soon as the page shows another one.
-- **The watcher** follows a panel for up to 7 days and ends when its session has had no tab for 10 minutes. It does not
-  survive a reboot: open the workflow again (`agent-tower dagu open NAME`), and a run still going is picked up.
+- **Several runs at once:** one button per run above the page, named by its first input ("map") or its workflow. What waits for
+  the user comes first. A new run comes on screen by itself only when the one there has ended. ✕ on a button puts a run that
+  ended away; one that went well leaves by itself after an hour, unless it is the newest. A run started in Dagu's page gets a
+  button too.
+- **The watcher** (one per session) follows all its runs for up to 7 days and ends when its session has had no tab for 10 minutes. It does not
+  survive a reboot: open the workflow again (`agent-tower dagu open NAME`), and its run still going is picked up.
+  `agent-tower dagu close [NAME]` takes the session's runs, or those of one workflow, out of the panel; they go on in Dagu.
 - **Checked on Dagu 2.30.1.** The panel uses Dagu's `data-testid`s for the colours and the place of the question. If an update
   moves them, the question stands above the page instead.
 

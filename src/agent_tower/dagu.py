@@ -6,14 +6,16 @@ serves it like any web tab, behind the tower's own sign-in. AGENT_TOWER_DAGU_URL
 home says where, for example
 http://127.0.0.1:18090/apps/18090 (Dagu started with DAGU_PORT=18090 DAGU_BASE_PATH=/apps/18090).
 
-A watcher (`agent-tower dagu watch ID`) follows the newest run of the workflow since it was opened here, or the one
-still going then, whoever started it. Nothing is approved from here: that is a click in Dagu's page. It is a convention, like the steps panel: whoever can
+A session can have several runs at once, one row each (dagu_panels). A row follows one run: the one started with it, else
+the one still going, else the next one anybody starts. A run started in Dagu's page gets a row of its own beside the
+session that shows its workflow. One watcher per session (`agent-tower dagu watch KEY`) follows them all. Nothing is approved from here: that is a click in Dagu's page. It is a convention, like the steps panel: whoever can
 reach Dagu's API can approve too.
 """
 from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -37,13 +39,17 @@ NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@+-]*")   # no spaces or quotes: Dagu splits one string
 ENDED = ("succeeded", "partially_succeeded", "failed", "aborted", "cancelled", "canceled", "rejected", "error")
 POLL_S = 2
+LOOK_S = 30                # a run that ended is looked at this often: it can be repeated
+TIDY_S = 3600             # a run that went well leaves by itself after this, unless it is the only one
+SETTLE_S = 15             # a run nobody has a row for is somebody's `open --start` that is just being written down
 WATCH_S = 7 * 24 * 3600   # a question can wait over a weekend
 GONE_S = 600              # a session without a tab for this long is over (a tower restart gives it back sooner)
 
 
 TABLE = """CREATE TABLE IF NOT EXISTS dagu_panels (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_key TEXT NOT NULL, dag TEXT NOT NULL, opened_at REAL NOT NULL, closed_at REAL,
-    run_id TEXT, state TEXT, total INTEGER, step TEXT, done INTEGER)"""   # the newest run, as last seen
+    run_id TEXT, state TEXT, total INTEGER, step TEXT, done INTEGER, params TEXT, ended_at REAL)"""   # the run, as last seen
+LATER = {"params": "TEXT", "ended_at": "REAL"}   # columns a database from before several runs per session lacks
 
 
 def store_in(home) -> sqlite3.Connection:
@@ -51,6 +57,12 @@ def store_in(home) -> sqlite3.Connection:
     own = sqlite3.connect(Path(home) / "dagu.db", timeout=10, isolation_level=None)
     own.row_factory = sqlite3.Row
     own.execute(TABLE)
+    have = {row["name"] for row in own.execute("PRAGMA table_info(dagu_panels)")}
+    for name in LATER.keys() - have:
+        try:
+            own.execute(f"ALTER TABLE dagu_panels ADD COLUMN {name} {LATER[name]}")
+        except sqlite3.OperationalError:
+            pass   # another process was faster
     return own
 
 
@@ -87,25 +99,29 @@ def listed(dag: str, since: float) -> list[dict]:
     return [r for r in runs if r.get("name") == dag]
 
 
-def newest(dag: str, since: float) -> dict | None:
-    """The newest run of `dag` since then: {run, state, done, total, step}."""
-    runs = [r for r in listed(dag, since) if _when(r.get("startedAt")) >= since - 2]
-    if not runs:
-        return None
-    run = max(runs, key=lambda r: _when(r.get("startedAt")))["dagRunId"]
+def look(dag: str, run: str) -> dict:
+    """One run as it is now: {run, state, done, total, step, params, ended}."""
     details = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"]
     nodes = [(n["step"].get("name") or n["step"]["id"], n.get("statusLabel")) for n in details.get("nodes") or []]
     # Dagu takes an answer only once nothing runs any more: until then the running step is the news, not the waiting one.
     order = ("running", "waiting", "failed") if details["statusLabel"] == "running" else ("waiting", "failed", "rejected", "running")
     front = next((name for want in order for name, state in nodes if state == want), None)
     return {"run": run, "state": details["statusLabel"], "total": len(nodes), "step": front,
-            "done": sum(state in ("succeeded", "skipped", "partially_succeeded") for _, state in nodes)}
+            "done": sum(state in ("succeeded", "skipped", "partially_succeeded") for _, state in nodes),
+            "params": details.get("params") or "",
+            "ended": (_when(details.get("finishedAt")) or time.time()) if details["statusLabel"] in ENDED else None}
 
 
-def going(dag: str) -> float | None:
-    """When the newest run of `dag` started, if it has not ended: a panel opened again goes on showing it."""
+def going(dag: str) -> str | None:
+    """The newest run of `dag`, if it has not ended: a workflow opened again goes on showing it."""
     run = max(listed(dag, time.time()), key=lambda r: _when(r.get("startedAt")), default=None)
-    return _when(run.get("startedAt")) or None if run and run.get("statusLabel") in ("queued", "running", "waiting") else None
+    return run["dagRunId"] if run and run.get("statusLabel") in ("queued", "running", "waiting") else None
+
+
+def since(dag: str, start: float) -> list[str]:
+    """The runs of `dag` started from then on, oldest first."""
+    runs = [r for r in listed(dag, start) if _when(r.get("startedAt")) >= start - 2]
+    return [r["dagRunId"] for r in sorted(runs, key=lambda r: _when(r.get("startedAt")))]
 
 
 def asks(dag: str, run: str) -> str | None:
@@ -123,16 +139,19 @@ def ping(conn: sqlite3.Connection, home, key: str, dag: str, now: dict) -> None:
         log.exception("no push for %s", dag)
 
 
-def by_session(home) -> dict[str, dict]:
-    """Session key -> the workflow beside it, for its tab and the panel."""
+def by_session(home) -> dict[str, list[dict]]:
+    """Session key -> the runs beside it, oldest first, for its tab and the panel."""
     path = urllib.parse.urlsplit(base() or "").path
     if not path or not (Path(home) / "dagu.db").exists():
         return {}
     with closing(store_in(home)) as own:
         rows = own.execute("SELECT * FROM dagu_panels WHERE closed_at IS NULL ORDER BY id").fetchall()
-    return {r["session_key"]: {"id": r["id"], "dag": r["dag"], "run": r["run_id"], "state": r["state"], "done": r["done"],
-                               "total": r["total"], "step": r["step"], "path": f"{path}/dags/{r['dag']}"}
-            for r in rows}
+    found: dict[str, list[dict]] = {}
+    for r in rows:
+        found.setdefault(r["session_key"], []).append(
+            {"id": r["id"], "dag": r["dag"], "run": r["run_id"], "state": r["state"], "done": r["done"], "total": r["total"],
+             "step": r["step"], "params": r["params"] or "", "path": f"{path}/dags/{r['dag']}"})
+    return found
 
 
 def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: str, *, start: bool = False, params=()) -> dict:
@@ -147,69 +166,153 @@ def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: s
     try:
         api(f"/dags/{dag}")
         now = time.time()
-        if start:
-            api(f"/dags/{dag}/start", {"params": " ".join(params)} if params else {})
-        else:
-            now = going(dag) or now
+        run = api(f"/dags/{dag}/start", {"params": " ".join(params)} if params else {}).get("dagRunId") if start else going(dag)
     except (OSError, ValueError) as error:   # HTTPError is an OSError
         return {"ok": False, "error": f"Dagu: {error}"}
-    close(conn, own, key)
-    panel = own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at) VALUES (?,?,?)", (key, dag, now)).lastrowid
+    # The same run opened again, and a workflow opened without a run so far, keep their one row.
+    same = own.execute("SELECT id FROM dagu_panels WHERE session_key=? AND dag=? AND closed_at IS NULL AND run_id IS ?",
+                       (key, dag, run)).fetchone()
+    waits = own.execute("SELECT id FROM dagu_panels WHERE session_key=? AND dag=? AND closed_at IS NULL AND run_id IS NULL",
+                        (key, dag)).fetchone()
+    if same:
+        panel = same["id"]
+    elif waits:
+        panel = waits["id"]
+        own.execute("UPDATE dagu_panels SET run_id=?, params=? WHERE id=?", (run, " ".join(params), panel))
+    else:
+        panel = own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at, run_id, params) VALUES (?,?,?,?,?)",
+                            (key, dag, now, run, " ".join(params))).lastrowid
     subprocess.Popen([sys.executable, "-c", "import sys; from agent_tower.cli import main; sys.exit(main())", "dagu", "watch",
-                      str(panel)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                      key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
     return {"ok": True, "id": panel, "next": "The user sees the workflow beside this terminal. Never approve a step yourself. "
             f"End your turn: a message starting [dagu #{panel}] says when it waits for them or ended."}
 
 
-def close(conn: sqlite3.Connection, own: sqlite3.Connection, key: str) -> dict:
-    own.execute("UPDATE dagu_panels SET closed_at=? WHERE session_key=? AND closed_at IS NULL", (time.time(), key))
-    inbox.resolve(conn, key, time.time(), (KIND,))
+def close(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: str | None = None) -> dict:
+    """Away with the session's rows, or with those of one workflow. The runs go on."""
+    for row in own.execute("SELECT * FROM dagu_panels WHERE session_key=? AND closed_at IS NULL AND (? IS NULL OR dag=?)",
+                           (key, dag, dag)).fetchall():
+        shut(conn, own, row)
     return {"ok": True}
 
 
+def shut(conn: sqlite3.Connection, own: sqlite3.Connection, row) -> None:
+    own.execute("UPDATE dagu_panels SET closed_at=? WHERE id=?", (time.time(), row["id"]))
+    settled(conn, row)
+
+
+def settled(conn: sqlite3.Connection, row) -> None:
+    """This run's question is answered or gone; another run's stays open."""
+    inbox.resolve(conn, row["session_key"], time.time(), (KIND,), tool=f"run:{row['id']}")
+
+
+def dismiss(conn: sqlite3.Connection, own: sqlite3.Connection, panel: int) -> dict:
+    """The user's ✕ on a run that has ended."""
+    row = own.execute("SELECT * FROM dagu_panels WHERE id=? AND closed_at IS NULL", (panel,)).fetchone()
+    if row is None:
+        return {"ok": True}
+    if row["state"] not in ENDED:
+        return {"ok": False, "error": "this run is still going"}
+    shut(conn, own, row)
+    return {"ok": True}
+
+
+def name_of(dag: str, params: str) -> str:
+    """What tells this run from others of its workflow: "deploy-extension EXT=map"."""
+    first = next(iter((params or "").split()), "")
+    return f"{dag} {first}" if first.partition("=")[2].strip('"') else dag
+
+
 def message(panel: int, dag: str, now: dict) -> str:
-    how = f"{now['done']} of {now['total']} steps done"
+    how, what = f"{now['done']} of {now['total']} steps done", name_of(dag, now.get("params"))
     if now["state"] == "waiting":
-        return f"[dagu #{panel}] {dag} waits for the user at \"{now['step']}\", {how}."
+        return f"[dagu #{panel}] {what} waits for the user at \"{now['step']}\", {how}."
     at = f" at \"{now['step']}\"" if now["step"] and now["state"] != "succeeded" else ""
-    return f"[dagu #{panel}] {dag} {now['state']}{at}, {how}. Run {now['run']}."
+    return f"[dagu #{panel}] {what} {now['state']}{at}, {how}. Run {now['run']}."
 
 
-def watch(conn: sqlite3.Connection, own: sqlite3.Connection, home, panel: int, *, type_text=tabs.send_when_idle, poll: float = POLL_S,
-          timeout: float = WATCH_S) -> None:
-    """The detached worker of one panel, until it is closed or its session is gone."""
-    with open(home / f"dagu-{panel}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        until, owed, there = time.monotonic() + timeout, None, time.monotonic()
+def adopt(own: sqlite3.Connection, key: str, rows, looked: dict) -> None:
+    """Runs of this session's workflows that nobody has a row for, such as one started in Dagu's page."""
+    known = {r["run_id"] for r in own.execute("SELECT run_id FROM dagu_panels WHERE run_id IS NOT NULL")}
+    for dag in {r["dag"] for r in rows}:
+        mine = [r for r in rows if r["dag"] == dag]
+        unbound = next((r for r in mine if r["run_id"] is None), None)
+        for run in since(dag, min(r["opened_at"] for r in mine)):
+            if run in known:
+                continue
+            if unbound is not None:
+                own.execute("UPDATE dagu_panels SET run_id=? WHERE id=?", (run, unbound["id"]))
+                unbound = None
+            elif time.time() - looked.setdefault(run, time.time()) >= SETTLE_S:
+                own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at, run_id) SELECT ?,?,?,? WHERE NOT EXISTS"
+                            " (SELECT 1 FROM dagu_panels WHERE run_id=?)", (key, dag, time.time(), run, run))
+
+
+def follow(conn: sqlite3.Connection, own: sqlite3.Connection, home, row) -> str | None:
+    """One row brought up to date; what to tell the agent, if its run now waits or ended."""
+    now = look(row["dag"], row["run_id"])
+    if tuple(now[k] for k in ("state", "total", "step", "done", "params")) != \
+            (row["state"], row["total"], row["step"], row["done"], row["params"]):
+        own.execute("UPDATE dagu_panels SET state=?, total=?, step=?, done=?, params=?, ended_at=? WHERE id=?",
+                    (now["state"], now["total"], now["step"], now["done"], now["params"], now["ended"], row["id"]))
+    if now["state"] == row["state"] and (now["state"] != "waiting" or now["step"] == row["step"]):
+        return None
+    settled(conn, row)
+    if now["state"] == "waiting":
+        inbox.add(conn, row["session_key"], KIND, f"{name_of(row['dag'], now['params'])} waits for you: {now['step']}", time.time(),
+                  tool=f"run:{row['id']}")
+        ping(conn, home, row["session_key"], row["dag"], now)
+    return message(row["id"], row["dag"], now) if now["state"] in (*ENDED, "waiting") else None
+
+
+def watch(conn: sqlite3.Connection, own: sqlite3.Connection, home, key: str, *, type_text=tabs.send_when_idle,
+          poll: float = POLL_S, timeout: float = WATCH_S, patience: float = 10) -> None:
+    """The detached worker of one session, until its last row is closed or the session is gone."""
+    with open(Path(home) / f"dagu-{hashlib.sha256(key.encode()).hexdigest()[:16]}.lock", "w") as lock:
+        give_up = time.monotonic() + patience   # one that is just ending does not see the row this one came for
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= give_up:
+                    return
+                time.sleep(.2)
+        until, there = time.monotonic() + timeout, time.monotonic()
+        owed: dict[int, str] = {}      # row -> news the agent has not had yet
+        looked: dict = {}              # row -> when it was last looked at; run -> when it was first seen
         while time.monotonic() < until:
-            row = own.execute("SELECT * FROM dagu_panels WHERE id=? AND closed_at IS NULL", (panel,)).fetchone()
-            if row is None:
+            rows = own.execute("SELECT * FROM dagu_panels WHERE session_key=? AND closed_at IS NULL ORDER BY id", (key,)).fetchall()
+            if not rows:
                 return
-            key = row["session_key"]
             if questions.pane_of(conn, key):
                 there = time.monotonic()
             elif time.monotonic() - there > GONE_S:
                 close(conn, own, key)
                 return
+            for row in rows:
+                if row["state"] == "succeeded" and row["ended_at"] and time.time() - row["ended_at"] > TIDY_S and row["id"] != rows[-1]["id"]:
+                    shut(conn, own, row)
+                    continue
+                if row["run_id"] is None or (row["state"] in ENDED and time.monotonic() - looked.get(row["id"], -LOOK_S) < LOOK_S):
+                    continue
+                looked[row["id"]] = time.monotonic()
+                try:
+                    news = follow(conn, own, home, row)
+                except (OSError, ValueError, KeyError, sqlite3.OperationalError):
+                    continue   # Dagu restarts or is busy: what was known stays
+                if news:
+                    owed[row["id"]] = news
             try:
-                now = newest(row["dag"], row["opened_at"])
-            except (OSError, ValueError, KeyError):
-                now = None   # Dagu restarts or is busy: what was known stays
-            if now and tuple(now.values()) != (row["run_id"], row["state"], row["total"], row["step"], row["done"]):
-                own.execute("UPDATE dagu_panels SET run_id=?, state=?, total=?, step=?, done=? WHERE id=?",
-                             (*now.values(), panel))
-                if (now["run"], now["state"]) != (row["run_id"], row["state"]):
-                    inbox.resolve(conn, key, time.time(), (KIND,))
-                    if now["state"] == "waiting":
-                        inbox.add(conn, key, KIND, f"{row['dag']} waits for you: {now['step']}", time.time())
-                        ping(conn, home, key, row["dag"], now)
-                    owed = message(panel, row["dag"], now) if now["state"] in (*ENDED, "waiting") else None
-            if owed:
+                adopt(own, key, rows, looked)
+            except (OSError, ValueError, KeyError, sqlite3.OperationalError):
+                pass
+            for panel, text in list(owed.items()):
                 pane = questions.pane_of(conn, key)
                 agent = conn.execute("SELECT session_id FROM agents WHERE key=?", (key,)).fetchone()
-                if pane and type_text(pane, owed, timeout=poll * 2, session=agent["session_id"]):
-                    owed = None
+                if pane and type_text(pane, text, timeout=poll * 2, session=agent["session_id"]):
+                    del owed[panel]
             time.sleep(poll)
 
 
@@ -218,13 +321,17 @@ def cli(cfg, args) -> int:
     from .cli import whoami
     conn, own = db.connect(cfg.db), store_in(cfg.home)
     if args.action == "watch":
-        watch(conn, own, cfg.home, int(args.name))
+        watch(conn, own, cfg.home, args.name)
         return 0
+    if args.action == "dismiss":
+        result = dismiss(conn, own, int(args.name))
+        print(json.dumps(result))
+        return 0 if result["ok"] else 1
     key = args.session or whoami(conn)
     if not key:
         result = {"ok": False, "error": "no session found: pass --session <key>"}
     else:
         key = runs._top_session(conn, key) or key
-        result = close(conn, own, key) if args.action == "close" else open_for(conn, own, key, args.name, start=args.start, params=args.param)
+        result = close(conn, own, key, args.name) if args.action == "close" else open_for(conn, own, key, args.name, start=args.start, params=args.param)
     print(json.dumps(result, indent=1))
     return 0 if result["ok"] else 1
