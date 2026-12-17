@@ -2,7 +2,7 @@
 .phone-tabs button.phone-chrome-tab { border-style: dashed; }
 .phone-tabs button.phone-chrome-tab.phone-chrome-active { background: #9fd3ff; border: 1px solid #9fd3ff; color: #10202e; }
 /* While Chrome is showing, the active tmux tab looks like any other tab. */
-.chrome-mode .phone-tabs button[aria-current]:not(.phone-chrome-tab) { background: #272c34; border-color: #3c424c; color: inherit; }
+.chrome-mode .phone-tabs button[aria-current]:not(.phone-chrome-tab) { background: #272c34; border-color: #3c424c; color: var(--tab-closed-text); }
 .chrome-mode #terminal-container { display: none !important; }
 .chrome-mode .phone-terminal-keyboard { display: none; }
 

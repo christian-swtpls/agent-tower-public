@@ -37,14 +37,17 @@ body.phone-terminal {
   padding: 0 12px;
   font: 650 14px system-ui, sans-serif;
   white-space: nowrap;
-  color: inherit;
+  color: var(--tab-closed-text);
   background: #272c34;
   border: 1px solid #3c424c;
   border-radius: 8px;
   cursor: pointer;
   touch-action: manipulation;
 }
+/* Only the open tab is filled and ringed. Closed tabs are dimmer, and a group's or picked colour never fills them. */
+.phone-tabs { --tab-closed-text: #b3bbc7; }
 .phone-tabs button[aria-current] { background: #cfed94; border-color: #cfed94; color: #20291a; }
+body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-current] { --tab-ring: 0 0 0 2px #cfed94; }
 .phone-tabs button:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 .phone-terminal-toolbar .phone-session-select {
   flex: none;
@@ -257,7 +260,7 @@ body.phone-terminal {
 .phone-tab-menu .phone-tab-model { margin: 0 0 12px; font-size: 13px; opacity: .65; }
 .phone-tabs button > span:first-child { display: inline-block; vertical-align: middle; text-align: left; }
 .phone-tabs button > span:first-child small {
-  display: block; margin-top: 1px; font-size: 11px; font-weight: 500; line-height: 1.1; opacity: .6;
+  display: block; margin-top: 1px; font-size: 11px; font-weight: 500; line-height: 1.1; opacity: .75;
   max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
@@ -310,7 +313,7 @@ body.phone-terminal {
    the state. The top
    bar is attention only: yellow / red when you are needed, white when a turn finished since you last looked (that
    tab's name is bold too). */
-.phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
+.phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-ring, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
 .phone-tabs button.phone-tab-needs-input { --tab-state: inset 0 3px 0 #f5d547; }
 .phone-tabs button.phone-long-wait { --tab-state: inset 0 3px 0 #ff5c57; }
 .phone-tabs button.phone-tab-unread { --tab-state: inset 0 3px 0 #ffffff; }
@@ -332,6 +335,8 @@ body.phone-terminal {
 .phone-tabs button[aria-current].phone-tab-working .phone-tab-dot { background: #2f5f9e; }
 .phone-tabs button.phone-tab-unread > span:first-child { font-weight: 800; color: #ffffff; }
 .phone-tabs button.phone-tab-unread > span:first-child small { opacity: .9; }
+body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-current] > span:first-child :is(small, .phone-tab-doing) { opacity: .85; }
+.phone-tabs button.phone-tab-needs-input:not([aria-current]) { color: #eaedf2; }
 /* The tower tab (home pane): pinned first, logo only; an amber dot when a newer tower release is out. */
 .phone-tabs button.phone-tab-home { padding-left: 10px; padding-right: 10px; }
 .phone-tabs button.phone-tab-home .phone-tab-grip { display: none; }
@@ -377,7 +382,7 @@ body.phone-terminal {
 /* It takes the tab's own text colour (light on dark tabs, dark on the active light tab) and room for three lines. */
 .phone-tabs button:has(.phone-tab-doing) { padding-top: 3px; padding-bottom: 3px; }
 .phone-tabs button > span:first-child .phone-tab-doing {
-  display: block; margin-top: 1px; font-size: 11px; font-weight: 600; line-height: 1.15; opacity: .7;
+  display: block; margin-top: 1px; font-size: 11px; font-weight: 600; line-height: 1.15; opacity: .75;
   max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* Tab groups: tabs a supervisor started with /delegate follow its tab in its colour, joined by a bar along their
@@ -392,16 +397,14 @@ body.phone-terminal {
 :is(.phone-tabs, .phone-tab-colors) button.phone-tab-group-4 { --group: #81c995; }
 .phone-tabs button.phone-tab-grouped { position: relative; }
 .phone-tabs button.phone-tab-grouped {
-  border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
-  background: color-mix(in srgb, var(--group) 12%, #272c34);
+  border-color: color-mix(in srgb, var(--group) 35%, #3c424c);
 }
-.phone-tabs button.phone-tab-grouped[aria-current] { background: #cfed94; border-color: var(--group); }
+.phone-tabs button.phone-tab-grouped[aria-current] { border-color: #cfed94; }
 /* A colour picked in the tab's menu, on a tab outside a group: the group look, its bar inside the tab. */
 .phone-tabs button.phone-tab-colored {
-  position: relative; border-color: color-mix(in srgb, var(--group) 60%, #3c424c);
-  background: color-mix(in srgb, var(--group) 16%, #272c34);
+  position: relative; border-color: color-mix(in srgb, var(--group) 35%, #3c424c);
 }
-.phone-tabs button.phone-tab-colored[aria-current] { background: #cfed94; border-color: var(--group); }
+.phone-tabs button.phone-tab-colored[aria-current] { border-color: #cfed94; }
 .phone-tabs button.phone-tab-colored::before {
   content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 3px; border-radius: 2px 2px 0 0;
   background: var(--group); pointer-events: none;
