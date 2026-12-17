@@ -3,8 +3,9 @@
 .dagu-panel h2 { font-size: 15px; }
 .dagu-panel header a { color: #aeb6c2; font-size: 13px; }
 .dagu-panel iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #181b20; }
+.dagu-panel iframe.dagu-loading { visibility: hidden; }
 .dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }
-.dagu-failed header { box-shadow: inset 3px 0 #f4afab; }
+.dagu-failed header { box-shadow: inset 3px 0 #ff5c57; }
 .dagu-ask { flex: none; display: grid; gap: 10px; padding: 12px 14px 14px; background: #2b2a1c; border-bottom: 1px solid #a08a2c; }
 .dagu-ask[hidden] { display: none; }
 .dagu-question { color: #eaedf2; font-size: 15px; font-weight: 600; }

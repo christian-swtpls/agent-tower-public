@@ -48,6 +48,37 @@
     } catch {}
   }
 
+  // Dagu's colours are named variables (2.30): give its dark theme the Tower's, with one meaning per colour on the whole
+  // page: blue works, yellow waits for the user, green is done, red failed. A name Dagu drops is simply ignored, and its
+  // light theme stays its own.
+  const COLORS = {
+    '#181b20': 'background sidebar sidebar-primary-foreground',
+    '#20242b': 'card surface',
+    '#272c34': 'popover surface-variant secondary muted sidebar-accent sidebar-hover',
+    '#303640': 'accent sidebar-active',
+    '#353a43': 'border sidebar-border',
+    '#3c424c': 'border-strong input',
+    '#eaedf2': 'foreground card-foreground popover-foreground secondary-foreground accent-foreground sidebar-accent-foreground',
+    '#aeb6c2': 'muted-foreground sidebar-foreground status-neutral graph-neutral',
+    '#cfed94': 'primary primary-fill ring sidebar-primary sidebar-ring',
+    '#ddf5ad': 'primary-hover primary-fill-hover',
+    '#20291a': 'primary-foreground success-foreground',
+    '#7fb3ff': 'status-running graph-running',
+    '#f5d547': 'status-warning graph-warning',
+    '#81c995': 'status-success graph-success success',
+    '#ff5c57': 'status-error graph-error destructive',
+    '#ff8bcb': 'status-aborted graph-aborted',
+  }
+  const THEME = `:root.dark { ${Object.entries(COLORS).map(([color, names]) => names.split(' ').map(name => `--${name}: ${color};`).join(' ')).join(' ')} }`
+  function paint() {
+    try {
+      const page = frame.contentDocument
+      if (!page.getElementById('tower-colors')) page.head.append(Object.assign(page.createElement('style'), { id: 'tower-colors', textContent: THEME }))
+    } catch {}   // a page of another origin: not ours to colour
+    frame.classList.remove('dagu-loading')
+  }
+  const load = src => { frame.classList.add('dagu-loading'); frame.src = src }   // hidden until painted: no flash of other colours
+
   // ---------------------------------------------------------------- the question
 
   const SETTLE = 1200   // the answer stays off this long after a question appeared: no click meant for something else
@@ -116,7 +147,9 @@
       if (shown !== f.id) {
         frame?.remove()
         darken()
-        frame = make('iframe', { src: f.path, title: `Dagu: ${f.dag}` })
+        frame = make('iframe', { title: `Dagu: ${f.dag}` })
+        frame.addEventListener('load', paint)
+        load(f.path)
         panel.append(frame)
         shown = f.id
         run = null
@@ -127,7 +160,7 @@
         run = f.run
         let at = null
         try { at = new URL(frame.contentWindow.location.href).searchParams.get('run') } catch {}
-        if (at !== run) frame.src = `${f.path}?run=${encodeURIComponent(run)}`
+        if (at !== run) load(`${f.path}?run=${encodeURIComponent(run)}`)
       }
       title.textContent = f.dag
       status.textContent = say(f)
