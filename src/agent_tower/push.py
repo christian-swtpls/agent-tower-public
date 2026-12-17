@@ -351,9 +351,10 @@ def _buttons(conn, session_key: str | None, kind: str, body: str, whole: bool, l
 
 def notify(conn, home: Path, body: str, *, title: str | None = None, session_key: str | None = None,
            kind: str = "manual", force: bool = False, post=_post, now: float | None = None,
-           buttons: list[str] | None = None) -> dict:
+           buttons: list[str] | None = None, url: str | None = None) -> dict:
     """Push one notification to every subscribed device, unless rate limits say no (force skips them).
-    `buttons`: up to two labels the agent offers (see the module doc); other pushes get theirs by kind."""
+    `buttons`: up to two labels the agent offers (see the module doc); other pushes get theirs by kind.
+    `url`: a page of the tower a tap opens instead of the terminal (confirm.py)."""
     now = now or time.time()
     body = " ".join(str(body or "").split())
     whole = len(body) <= BODY_LIMIT
@@ -383,12 +384,12 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
     if reason:
         _record(conn, session_key, kind, body, now, f"skipped: {reason}")
         return {"ok": False, "sent": 0, "reason": f"skipped: {reason}"}
-    url = "/"
+    page, url = url, "/"
     if where.get("session"):
         url = "/?arg=" + urllib.parse.quote(where["session"])
     if where.get("window"):
         url += "#window=" + urllib.parse.quote(where["window"], safe="@")
-    message = {"title": title, "body": body, "url": url, "tag": f"{session_key or 'tower'}:{kind}",
+    message = {"title": title, "body": body, "url": page or url, "tag": f"{session_key or 'tower'}:{kind}" + (f":{page}" if page else ""),
                "window": where.get("window"), "session": where.get("session"), "id": row,
                "actions": [{"action": action, "title": label} for action, label in actions]}
     try:
