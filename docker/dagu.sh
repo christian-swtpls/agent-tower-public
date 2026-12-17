@@ -36,7 +36,7 @@ case "$1" in
     exec env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" ${TZ:+TZ="$TZ"} \
       DAGU_HOME="$DAGU_HOME" DAGU_DAGS_DIR="$workflows" DAGU_BASE_PATH="/apps/$DAGU_GATE_PORT" \
       DAGU_AUTH_MODE=basic DAGU_AUTH_BASIC_USERNAME=gate DAGU_AUTH_BASIC_PASSWORD_FILE="$DAGU_HOME/password" \
-      DAGU_SKIP_EXAMPLES=true DAGU_CHECK_UPDATES=false DAGU_COORDINATOR_ENABLED=false DAGU_TERMINAL_ENABLED=false \
+      DAGU_DAG_DISCOVERY_SYMLINKS=true DAGU_SKIP_EXAMPLES=true DAGU_CHECK_UPDATES=false DAGU_COORDINATOR_ENABLED=false DAGU_TERMINAL_ENABLED=false \
       "${DAGU_BIN:-dagu}" start-all --host 127.0.0.1 --port "$DAGU_SERVER_PORT" ;;
   gate)
     DAGU_GATE_AUTH="Basic $(printf 'gate:%s' "$(cat "$DAGU_HOME/password")" | base64 -w0)"

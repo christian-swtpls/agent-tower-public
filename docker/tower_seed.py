@@ -14,6 +14,7 @@ A seed is a folder in a git repo with a tower-seed.toml:
     ref = "develop"                  # optional branch or tag to clone
     skills = ".claude/skills"        # optional: link the repo's own skills (glob allowed); the clone is then
                                      # fast-forwarded hourly, but only when clean and on that branch
+    workflows = "workflows"          # optional, the same for Dagu workflows (docs/dagu.md): the *.yaml in that folder
     [[skills]]                       # cloned to ~/work/<dir> (or reuses a [[repos]] clone) and kept updated;
     repo = "org/skills"              # every folder with a SKILL.md under path (default skills/ or the root)
     path = "plugins/*/skills"        # is linked into ~/.claude/skills and ~/.codex/skills
@@ -48,6 +49,7 @@ HOME = Path.home()
 WORK = Path(os.environ.get("TOWER_WORK", HOME / "work"))
 STATE = HOME / ".config" / "agent-tower" / "seed"
 SEEDS = HOME / ".local" / "share" / "tower-seed"
+WORKFLOWS = HOME / ".config" / "agent-tower" / "workflows"
 SKILL_DIRS = (HOME / ".claude" / "skills", HOME / ".codex" / "skills")
 
 
@@ -126,6 +128,26 @@ def skill_folders(root: Path, pattern: str = "") -> list[Path]:
     else:
         bases = [root / "skills" if (root / "skills").is_dir() else root]
     return [p for base in bases for p in sorted(base.iterdir()) if (p / "SKILL.md").is_file()]
+
+
+def link_workflows(root: Path, folder: str) -> list[str]:
+    """Link each workflow (*.yaml in that folder) to where the tower's Dagu looks. A file or link of the same name from
+    somewhere else is kept; a link whose workflow is gone from the repo is removed."""
+    source = root / folder.strip("/")
+    WORKFLOWS.mkdir(parents=True, exist_ok=True)
+    for link in WORKFLOWS.iterdir():
+        if link.is_symlink() and not link.exists() and link.readlink().parent == source:
+            link.unlink()
+    names = []
+    for file in sorted(source.glob("*.yaml")):
+        link = WORKFLOWS / file.name
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(file)
+        elif link.resolve() != file.resolve():
+            log(f"workflow {file.stem}: {link} is already there, kept")
+            continue
+        names.append(file.stem)
+    return names
 
 
 def link_skills(root: Path, pattern: str = "") -> list[str]:
@@ -231,10 +253,12 @@ def apply(seed_root: Path, config: dict, *, first: bool) -> None:
         ref = item.get("ref", "")
         if not (dest / ".git").is_dir():
             log(f"repo {item['repo']} -> {dest}" + ("" if clone(item["repo"], dest, ref) else " FAILED"))
-        elif item.get("skills"):
-            update(dest, ref, switch=False)   # repo skills follow the repo, but never at the cost of local work
+        elif item.get("skills") or item.get("workflows"):
+            update(dest, ref, switch=False)   # they follow the repo, but never at the cost of local work
         if item.get("skills") and (dest / ".git").is_dir():
             log(f"skills from {item['repo']}: {', '.join(link_skills(dest, item['skills'])) or 'none'}")
+        if item.get("workflows") and (dest / ".git").is_dir():
+            log(f"workflows from {item['repo']}: {', '.join(link_workflows(dest, item['workflows'])) or 'none'}")
     for item in config.get("skills", []):
         if item["repo"] in clones:      # already cloned as a [[repos]] entry: reuse it, don't touch the user's work
             dest = clones[item["repo"]]

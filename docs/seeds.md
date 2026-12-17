@@ -28,6 +28,7 @@ email = "jane@acme.com"
 repo = "acme/backend"
 ref = "develop"           # optional: branch or tag to clone
 skills = ".claude/skills" # optional: link the repo's own skills (glob allowed, e.g. "services/*/.claude/skills")
+workflows = "workflows"   # optional: link the repo's Dagu workflows, the *.yaml in that folder (docs/dagu.md)
 
 [[skills]]                # a skill repo: cloned to ~/work/<name> (or the [[repos]] clone is reused) and kept updated
 repo = "acme/claude-skills"
@@ -53,8 +54,8 @@ plugins that run their own scripts (`${CLAUDE_PLUGIN_ROOT}`): those only work in
   fast-forwards happen. A skill link that points somewhere else (another repo's skill with the same name) is kept,
   with a warning. Settings are merged: keys already set stay as they are.
 - **What updates hourly.** The seed, `[[skills]]` repos (moved to their `ref`), `[[repos]]` that have a `skills`
-  key (fast-forwarded only when clean and still on their branch; a branch the user switched to is left alone),
-  skill links, and plugin marketplaces (plugins added to the marketplace get installed). Plain `[[repos]]` are only
+  or `workflows` key (fast-forwarded only when clean and still on their branch; a branch the user switched to is left alone),
+  skill and workflow links, and plugin marketplaces (plugins added to the marketplace get installed). Plain `[[repos]]` are only
   ever cloned, never updated: they are the user's working copies.
 
 What goes where:
