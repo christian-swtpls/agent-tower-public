@@ -842,8 +842,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -994,6 +994,54 @@ def test_reorder_moves_in_tmux_order_when_groups_change_the_shown_order(tmux):
     window_bar.apply_window_action("s", shown, {"action": "reorder", "window": "@2", "before": "@1"})
     swaps = [c for c in tmux if c[0] == "swap-window"]
     assert swaps == [("swap-window", "-d", "-s", "=s:@2", "-t", "=s:@1", ";", "select-window", "-t", "=s:@1")]
+
+
+def grouped_tabs(**options):
+    """1 started 2 and 3, 3 started 4; 5 is on its own, 6 started 7."""
+    tabs = [tab(i, active=i == 1, **({"ungrouped": True} if options.get(f"t{i}") else {})) for i in range(1, 8)]
+    panes = {t["id"]: [f"%{t['id'][1:]}"] for t in tabs}
+    info = {f"%{i}": {"key": f"k{i}", "delegated_by": up} for i, up in
+            {1: None, 2: "k1", 3: "k1", 4: "k3", 5: None, 6: None, 7: "k6"}.items()}
+    return window_bar.group_tabs(tabs, panes, info)
+
+
+def test_a_tab_taken_out_of_its_group_stands_alone_with_the_tabs_it_started():
+    by = {t["id"]: t for t in grouped_tabs(t3=True)}
+    assert by["@3"]["group_parent"] is None and by["@3"]["left_group"] and by["@3"]["group"] == "@3"
+    assert by["@4"]["group"] == "@3" and not by["@4"]["left_group"]
+    assert by["@1"]["group_size"] == 1 and by["@2"]["group"] == "@1"
+
+
+def test_dropping_a_tab_outside_its_group_takes_it_out_and_moves_it(tmux):
+    act = lambda payload: window_bar.apply_window_action("s", grouped_tabs(), payload)
+    mark = ("set-option", "-w", "-t", "=s:@2", "@ungrouped", "1")
+    act({"action": "reorder", "window": "@2", "before": "@5", "ungroup": True})
+    assert mark in tmux
+    assert [c[4] + c[6] for c in tmux if c[0] == "swap-window"]
+    tmux.clear()
+    act({"action": "reorder", "window": "@2", "before": "@4"})   # inside the group: only the order changes
+    assert mark not in tmux
+    tmux.clear()
+    moves = []
+    real, window_bar.move_before = window_bar.move_before, lambda s, c, t, before: moves.append(before)
+    try:
+        act({"action": "reorder", "window": "@2", "before": "@7", "ungroup": True})   # between 6 and its tab 7
+        act({"action": "reorder", "window": "@2", "before": "@6", "ungroup": True})
+    finally:
+        window_bar.move_before = real
+    assert moves == [None, "@6"]
+
+
+def test_menu_takes_a_tab_out_of_its_group_and_puts_it_back(tmux):
+    tabs = grouped_tabs()
+    window_bar.apply_window_action("s", tabs, {"action": "ungroup", "window": "@2"})
+    window_bar.apply_window_action("s", tabs, {"action": "regroup", "window": "@2"})
+    assert ("set-option", "-w", "-t", "=s:@2", "@ungrouped", "1") in tmux
+    assert ("set-option", "-w", "-u", "-t", "=s:@2", "@ungrouped") in tmux
+    tmux.clear()
+    for payload in ({"action": "ungroup"}, {"action": "reorder", "before": None, "ungroup": True}):
+        assert window_bar.apply_window_action("s", tabs, {**payload, "window": "@1"})[0] == HTTPStatus.CONFLICT
+    assert not [c for c in tmux if c[0] == "set-option"]   # the supervisor's own tab can't leave
 
 
 def test_tab_shows_what_runs_on_a_third_line_and_lists_it_all_on_hover(monkeypatch):
@@ -1170,10 +1218,10 @@ def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_k
 
 
 def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\tnb\n"
-            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\tx\n"
-            "@3\t2\t0\t1\t\tbash\t/apps/22/\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\tplain\n")
+    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\tnb\n"
+            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\tx\n"
+            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\tssh\n"
+            "@4\t3\t0\t1\t\tbash\t\t\tplain\n")
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1189,7 +1237,7 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
 
 def test_only_tabs_the_scheduler_named_count_as_cron_tabs(monkeypatch):
     # ⏰ names are left out of the bar; your own tab that a job typed into (@cron) has no ⏰ and stays.
-    rows = "@1\t0\t1\t1\t\tclaude\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\tmy work ⏰\n"
+    rows = "@1\t0\t1\t1\t\tclaude\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\tmy work ⏰\n"
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
