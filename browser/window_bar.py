@@ -648,8 +648,8 @@ def tab_state(session, window):
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             # Its list of questions for the user (questions-panel.js), and whether there is an agent to ask for one.
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
-            # The Dagu workflow beside it (dagu-panel.js).
-            "dagu": next((f["dagu"] for f in found if f.get("dagu")), None),
+            # The Dagu runs beside it (dagu-panel.js).
+            "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
 
@@ -1613,6 +1613,20 @@ def tower_questions(action, set_id=None, pane=None, answers=None):
     return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
 
 
+def tower_dagu(action, panel):
+    """The ✕ on a Dagu run that has ended (`agent-tower dagu dismiss`)."""
+    global _tower_cache
+    if action != "dismiss" or type(panel) is not int or panel <= 0:
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown action."}
+    try:
+        r = subprocess.run([TOWER, "dagu", "dismiss", str(panel)], capture_output=True, text=True, timeout=15)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Agent Tower did not answer."}
+    _tower_cache = (0.0, _tower_cache[1])
+    return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
+
+
 TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"],
                "tokens": ["tokens", "--json"]}
 
@@ -1839,6 +1853,9 @@ def handler(default_session, origin):
             if url.path == "/questions":
                 self.questions_action()
                 return
+            if url.path == "/dagu":
+                self.dagu_action()
+                return
             if url.path == "/tower":   # Tower control's "Pull newest master"
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
                     self.send(HTTPStatus.FORBIDDEN, {})
@@ -1911,6 +1928,22 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.CONFLICT, {"text": "No agent runs in this tab."})
                     return
             self.send(*tower_questions(action, payload.get("id"), pane, payload.get("answers")))
+
+        def dagu_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            self.send(*tower_dagu(payload.get("action"), payload.get("id")))
 
         def push_action(self, action):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

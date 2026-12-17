@@ -1,4 +1,5 @@
-// A Dagu workflow beside the session that opened it (agent_tower/dagu.py): Dagu's own page in a frame, served under
+// The Dagu runs beside the session that opened them (agent_tower/dagu.py): one button per run, and Dagu's own page for the
+// one picked, in a frame served under
 // /apps/<port>/ like a web tab. What a run asks the user stands at the step that asks it, with the answer one click away;
 // everything else is done in Dagu's page.
 (() => {
@@ -17,8 +18,11 @@
   const bar = make('header', {})
   bar.append(words, full, shut)
   const ask = make('div', { className: 'dagu-ask', hidden: true })
-  panel.append(bar, ask)
-  const chip = make('button', { type: 'button', className: 'questions-chip', hidden: true })
+  const strip = make('div', { className: 'dagu-runs', hidden: true })   // one button per run, when there are several
+  strip.setAttribute('role', 'group')
+  strip.setAttribute('aria-label', 'Runs')
+  panel.append(strip, bar, ask)
+  const chip = make('button', { type: 'button', className: 'questions-chip dagu-chip', hidden: true })
   document.body.append(panel, chip)
 
   const CLOSED = 'dagu-closed'
@@ -32,16 +36,41 @@
   let run = null     // the run the frame was last pointed at
 
   const plain = name => String(name ?? '').replaceAll('_', ' ')
-  const flow = target => target?.dagu ?? null
+  const ENDED = ['succeeded', 'partially_succeeded', 'failed', 'aborted', 'cancelled', 'canceled', 'rejected', 'error']
+  const RED = ['failed', 'rejected', 'error']
+  const gone = new Set()     // ended runs the user put away: until the tower says so too
+  const picked = new Map()   // tmux window -> the run on screen there
+  const runs = target => (target?.dagu ?? []).filter(f => !gone.has(f.id))
+  // What matters most first: it waits for the user, it failed, it works, the rest; of equals the newest.
+  const weight = f => f.state === 'waiting' ? 0 : RED.includes(f.state) ? 1 : ENDED.includes(f.state) ? 3 : 2
+  const first = list => [...list].sort((a, b) => weight(a) - weight(b) || b.id - a.id)[0] ?? null
+  // To look at: what waits, else what works, else the newest.
+  const opening = list => [...list].sort((a, b) => (b.state === 'waiting') - (a.state === 'waiting') || ENDED.includes(a.state) - ENDED.includes(b.state) || b.id - a.id)[0] ?? null
+  // The run on screen stays until the user picks another one.
+  const flow = target => {
+    const list = runs(target)
+    return list.find(f => f.id === picked.get(target?.id)) ?? opening(list)
+  }
   const say = f => {
     const of = f.total ? ` · ${f.done} of ${f.total}` : ''
     if (!f.state) return 'no new run yet'
     if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
     return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
   }
-  const label = f => `${f.dag} ${say(f)}`
-  const open = () => Boolean(flow(tab)) && !closed.has(flow(tab).id)
-  const side = window.sidePanel.add({ panel, chip, ready: open, chipText: () => flow(tab) ? label(flow(tab)) : '', covers() {} })
+  // The chip over a terminal that has no room for more: "map needs you +2".
+  const brief = target => {
+    const list = runs(target), f = first(list)
+    if (!f) return ''
+    const how = f.state === 'waiting' ? 'needs you' : f.state && ENDED.includes(f.state) ? f.state.replaceAll('_', ' ') : f.total ? `${f.done}/${f.total}` : '…'
+    return `${names(list).get(f.id)} ${how}${list.length > 1 ? ` +${list.length - 1}` : ''}`
+  }
+  const label = target => {
+    const list = runs(target), f = first(list)
+    return f ? `${list.length > 1 ? `${list.length} workflows · ` : ''}${names(list).get(f.id)} ${say(f)}` : ''
+  }
+  // ✕ puts the panel away for the runs it had: a new one opens it again.
+  const open = () => runs(tab).some(f => !closed.has(f.id))
+  const side = window.sidePanel.add({ panel, chip, ready: open, chipText: () => brief(tab), covers() {} })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {
@@ -300,6 +329,60 @@
   const given = params => [...String(params ?? '').matchAll(/(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g)]
     .map(([, name, quoted, bare]) => [name, quoted ?? bare]).filter(([, value]) => value)
 
+  // A run's short name: its first input when that is a word ("map"), else its workflow. Two alike get the first input that
+  // differs, else the number of the row.
+  function names(list) {
+    const short = new Map(list.map(f => {
+      const value = given(f.params)[0]?.[1] ?? ''
+      return [f.id, plain(/[a-z]/i.test(value) ? value.split('/').pop() : f.dag).slice(0, 28)]
+    }))
+    for (const name of new Set(short.values())) {
+      const same = list.filter(f => short.get(f.id) === name)
+      if (same.length < 2) continue
+      const values = same.map(f => new Map(given(f.params)))
+      const differs = [...values[0].keys()].find(key => new Set(values.map(v => v.get(key))).size === same.length)
+      same.forEach((f, i) => short.set(f.id, `${name} ${differs ? values[i].get(differs).split('/').pop().slice(0, 20) : `#${f.id}`}`))
+    }
+    return short
+  }
+
+  let drawn = ''
+  function buttons(f) {
+    const list = runs(tab)
+    strip.hidden = list.length < 2
+    const front = [...list].sort((a, b) => (b.state === 'waiting') - (a.state === 'waiting') || b.id - a.id)
+    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params])])
+    if (strip.hidden || key === drawn) return
+    drawn = key
+    const short = names(list), had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
+    strip.replaceChildren(...front.map(r => {
+      const ended = ENDED.includes(r.state)
+      const item = make('span', { className: `dagu-run dagu-run-${r.state === 'waiting' ? 'waits' : RED.includes(r.state) ? 'failed' : r.state === 'succeeded' ? 'done' : ended ? 'stopped' : 'works'}` })
+      item.dataset.id = r.id
+      const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
+      show.setAttribute('aria-pressed', String(r.id === f.id))
+      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? '✗' : '◼') : r.total ? `${r.done}/${r.total}` : '…'}`)
+      show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
+      item.append(show)
+      if (ended) {
+        const away = make('button', { type: 'button', className: 'dagu-away', textContent: '✕', title: 'Put this run away' })
+        away.setAttribute('aria-label', `Put ${short.get(r.id)} away`)
+        away.addEventListener('click', () => dismiss(r))
+        item.append(away)
+      }
+      return item
+    }))
+    if (had) strip.querySelector(`[data-id="${had}"] button`)?.focus()
+  }
+  async function dismiss(r) {
+    gone.add(r.id)
+    sync()
+    try {
+      const response = await fetch('/dagu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'dismiss', id: r.id }) })
+      if (!response.ok) throw new Error()
+    } catch { gone.delete(r.id); sync() }   // it comes back: the tower still has it
+  }
+
   function tell(params) {
     const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
     if (inputs.title === text) return
@@ -465,50 +548,58 @@
   }
 
   function sync() {
-    const f = flow(tab)
-    if (f && !met.has(f.id)) {
-      met.add(f.id)
+    const fresh = runs(tab).filter(f => !met.has(f.id))
+    if (fresh.length) {
+      const before = runs(tab).find(f => f.id === picked.get(tab.id))
+      const started = fresh.find(f => f.run && f.run === onScreen())   // in Dagu's page: it is on screen already
+      for (const f of fresh) met.add(f.id)
+      // A new run comes on screen by itself only when nobody can be reading: the one there has ended.
+      if (started) { picked.set(tab.id, started.id); shown = started.id; run = started.run; seen = null }
+      else if (!before || ENDED.includes(before.state)) picked.set(tab.id, opening(before ? fresh : runs(tab)).id)
       // Never cover the terminal under someone's fingers: the chip says it is there.
-      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) closed.add(f.id)
+      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) for (const f of fresh) closed.add(f.id)
+      else if (fresh.some(f => !closed.has(f.id))) side.raise()   // just opened by the agent
     }
+    const f = flow(tab)
     if (f && open()) {
+      picked.set(tab.id, f.id)
       if (shown !== f.id) {
         drop()
         darken()
         frame = make('iframe', { title: `Dagu: ${f.dag}` })
         frame.addEventListener('load', paint)
-        load(`${f.path}?dock=timeline`)
+        run = f.run
+        load(`${f.path}?${run ? `run=${encodeURIComponent(run)}&` : ''}dock=timeline`)
         panel.append(frame)
         shown = f.id
-        side.raise()   // just opened by the agent
       }
-      // Dagu stays on the run it shows when another one is started elsewhere: follow the newest, once per run.
-      if (f.run && f.run !== run) {
+      if (f.run && f.run !== run) {   // opened before its run started
         run = f.run
         if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
       title.textContent = f.dag
-      full.href = f.path
+      full.href = f.run ? `${f.path}?run=${encodeURIComponent(f.run)}` : f.path
+      buttons(f)
       show()
     }
     window.sidePanel.place()
   }
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
-    if (shown && !event.detail.some(window => flow(window)?.id === shown)) drop()
+    if (shown && !event.detail.some(window => runs(window).some(f => f.id === shown))) drop()
     sync()
   })
   const tabs = {
-    label: target => flow(target) ? label(flow(target)) : '',
+    label,
     open(target) {
-      closed.delete(flow(target)?.id)
-      met.add(flow(target)?.id)
+      for (const f of runs(target)) { closed.delete(f.id); met.add(f.id) }
+      picked.set(target.id, first(runs(target))?.id)   // what the label named
       keep()
       side.raise()
       if (tab?.id === target.id) sync()
     },
   }
-  shut.addEventListener('click', () => { closed.add(flow(tab)?.id); keep(); drop(); window.sidePanel.place(); window.term?.focus() })
+  shut.addEventListener('click', () => { for (const f of runs(tab)) closed.add(f.id); keep(); drop(); window.sidePanel.place(); window.term?.focus() })
   chip.addEventListener('click', () => { if (tab) tabs.open(tab) })
   window.daguPanel = tabs
 })()
