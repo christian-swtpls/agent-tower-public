@@ -457,6 +457,11 @@ short and specific.
   `@daily`, `@weekly`, `@monthly`, `@yearly`. If both day of month and day of week are restricted, the job runs
   when either matches, as in Vixie cron.
 - **Tabs:** a job's tab is named "⏰ <job name>" (cut to 48 characters, the ⏰ kept), so scheduled tabs stand out.
+- **Finished tabs close by themselves** (`cron_tidy.py`, checked once a minute): a run that reported ok and ends
+  without a question closes 10 minutes after it finished. A run that reported warn or fail, sent no report or ends with
+  a question stays until an hour after you looked at it, at most 24 hours, and at most three per job. A tab you are
+  looking at, typed a prompt into, or that works or waits for you is never closed. Jobs need no "close your tab"
+  step in their prompt. The report and the session stay: read or resume it from the job's previous runs.
 - **Rules:** a run is skipped while the job's previous run still works (its tab's agent is mid-turn, or a resume prompt
   still waits for the session to go idle). Runs missed while the tower was down are not made up. Each run (started,
   typed, skipped, failed) goes into `<home>/cron.log`.

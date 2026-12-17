@@ -157,12 +157,21 @@ def _same_server(cfg: Config, start: float) -> bool:
         return False
 
 
+def folder_of(tab) -> str:
+    """The session's last folder, or where it started when that is gone (a worktree its agent removed). Home only as
+    the last resort: there Claude stops at its "trust this folder" question and the tab never comes back."""
+    from .cron import transcript_cwd
+    for folder in (tab.get("project_path"), transcript_cwd(tab["session_id"])):
+        if folder and Path(folder).is_dir():
+            return folder
+    return str(Path.home())
+
+
 def open_tabs(tabs, tmux_session: str, tmux: Tmux = run_tmux) -> list[dict]:
     """One tab per session at the end of `tmux_session`, without switching to it. Returns the tabs opened."""
     opened = []
     for tab in tabs:
-        folder = tab.get("project_path")
-        folder = folder if folder and Path(folder).is_dir() else str(Path.home())
+        folder = folder_of(tab)
         name = tab_name(tab)
         try:
             window = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"={tmux_session}:",
