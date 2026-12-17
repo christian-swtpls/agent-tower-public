@@ -13,6 +13,8 @@
     <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
     <button type="button" data-action="notify-test" data-key="t" aria-keyshortcuts="T" hidden><span>Send a test notification</span><kbd>T</kbd></button>
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
+    <button type="button" data-action="ungroup" data-key="o" aria-keyshortcuts="O" hidden><span>Take out of group</span><kbd>O</kbd></button>
+    <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
     <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
     <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
@@ -640,6 +642,8 @@
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
     foldButton.querySelector('span').textContent = collapsedGroups.has(windows[index].group) ? 'Show group' : 'Fold group'
+    menu.querySelector('[data-action="ungroup"]').hidden = !windows[index].group_parent
+    menu.querySelector('[data-action="regroup"]').hidden = !windows[index].left_group
     const closeGroup = menu.querySelector('[data-action="close-group"]')
     closeGroup.hidden = grouped.length < 1
     closeGroup.disabled = grouped.length >= windows.length
@@ -1046,7 +1050,16 @@
     })
     const last = remaining[remaining.length - 1]
     const line = next ? along(buttons.get(next.id)).start - 3 : last ? along(buttons.get(last.id)).end + 3 : bounds.start
-    return { before: next?.id ?? null, line: Math.max(bounds.start + 2, Math.min(bounds.end - 3, line)) }
+    return { before: next?.id ?? null, ungroup: outsideGroup(at), line: Math.max(bounds.start + 2, Math.min(bounds.end - 3, line)) }
+  }
+
+  // Whether the dragged tab is held past either end of its group: dropping it there takes it out. The supervisor's
+  // own tab can't leave, its group follows it.
+  function outsideGroup(at) {
+    const tab = windows.find(window => window.id === drag.id)
+    if (!tab?.group_parent) return false
+    const boxes = shownWindows().filter(window => window.group === tab.group).map(window => along(buttons.get(window.id)))
+    return at < (boxes[0].start + boxes[0].end) / 2 || at > boxes[boxes.length - 1].end
   }
 
   function drawDropPosition() {
@@ -1055,6 +1068,7 @@
     const side = sideTabs()
     const position = dropPosition()
     marker.hidden = !position
+    buttons.get(drag.id)?.classList.toggle('phone-tab-leaving', Boolean(position?.ungroup))
     if (position) {
       const edge = 30
       const at = side ? drag.y : drag.x
@@ -1104,8 +1118,9 @@
       window.cancelAnimationFrame(drag.frame)
       drag = undefined
       marker.hidden = true
-      button.classList.remove('phone-tab-moving')
-      if (position && position.before !== next) perform(id, 'reorder', { before: position.before })
+      button.classList.remove('phone-tab-moving', 'phone-tab-leaving')
+      if (position && (position.ungroup || position.before !== next))
+        perform(id, 'reorder', { before: position.before, ...(position.ungroup ? { ungroup: true } : {}) })
     }
     grip.addEventListener('pointerup', event => endDrag(event, true))
     grip.addEventListener('pointercancel', event => endDrag(event, false))

@@ -384,6 +384,9 @@ body.phone-terminal {
   background: color-mix(in srgb, var(--group) 12%, #272c34);
 }
 .phone-tabs button.phone-tab-grouped[aria-current] { background: #cfed94; border-color: var(--group); }
+/* Dragged past its group's edge: dropping it here takes it out. */
+.phone-tabs button.phone-tab-grouped.phone-tab-leaving { border: 1px dashed #f1f3f4; }
+.phone-tabs button.phone-tab-grouped.phone-tab-grouped.phone-tab-leaving.phone-tab-leaving::before { display: none; }
 .phone-tabs button.phone-tab-grouped::before {
   content: ""; position: absolute; left: -1px; right: -7px; bottom: -4px; height: 3px;
   background: var(--group); pointer-events: none;
@@ -479,6 +482,7 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tabs button.phone-long-wait:not(.phone-tab-home)::after { background: #ff5c57; }
 /* A group: its other tabs are indented under the first one and hang on a line in the group's colour. */
 .tabs-side .phone-tabs button.phone-tab-grouped:not(.phone-tab-group-root) { width: calc(100% - 16px); margin-left: 16px; }
+.tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-leaving:not(.phone-tab-group-root) { width: 100%; margin-left: 0; }
 .tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-grouped::before { display: none; }
 .tabs-side .phone-tabs button.phone-tab-grouped.phone-tab-grouped:not(.phone-tab-group-root)::before {
   display: block; inset: -7px auto -1px -10px; width: 2px; height: auto; border-radius: 0;
