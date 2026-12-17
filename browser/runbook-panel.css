@@ -1,4 +1,17 @@
 /* The steps panel (runbook-panel.js). It wears the questions panel's clothes (questions-panel.css); only its own here. */
+/* Progress: a piece per step, in the colours of the step's mark. */
+.runbook-panel header { padding-bottom: 8px; border-bottom: 0; }
+.runbook-bar { flex: none; display: flex; gap: 3px; padding: 0 16px 12px; border-bottom: 1px solid #2a2f37; }
+.runbook-bar i { flex: 1; height: 6px; border-radius: 3px; background: #353a43; }
+.runbook-bar .runbook-piece-current { background: #6b7482; }
+.runbook-bar .runbook-piece-done { background: #cfed94; }
+.runbook-bar .runbook-piece-skipped { background: repeating-linear-gradient(135deg, #7d8794 0 3px, #353a43 3px 6px); }
+.runbook-bar :is(.runbook-piece-failed, .runbook-piece-unknown) { background: #f4afab; }
+.runbook-bar :is(.runbook-piece-starting, .runbook-piece-running) {
+  background: #8fbcff; animation: runbook-pulse 1.6s ease-in-out var(--pulse-at, 0s) infinite;
+}
+@keyframes runbook-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .runbook-bar i { animation: none !important; } }
 .runbook-step { border-bottom: 1px solid #2a2f37; }
 .runbook-step > summary {
   display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 16px; cursor: pointer; list-style: none;

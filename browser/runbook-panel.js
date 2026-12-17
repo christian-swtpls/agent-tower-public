@@ -117,6 +117,14 @@
     return details
   }
 
+  // One piece per step. How far a running command is, nobody knows: its piece only pulses, in time across redraws.
+  function drawBar() {
+    const bar = h('div', { className: 'runbook-bar', ariaHidden: 'true' }, ...book.steps.map(step =>
+      h('i', { className: `runbook-piece-${step.state}${step.current ? ' runbook-piece-current' : ''}` })))
+    bar.style.setProperty('--pulse-at', `-${Date.now() % 1600}ms`)
+    return bar
+  }
+
   function render() {
     const list = panel.querySelector('.questions-list')
     const scroll = list?.scrollTop ?? 0
@@ -130,6 +138,7 @@
     panel.replaceChildren(
       h('header', {}, h('div', {}, h('h2', { id: 'runbook-title', textContent: book.title }),
         h('p', { textContent: `${through} of ${book.steps.length} through` })), close),
+      drawBar(),
       h('div', { className: 'questions-list' }, ...book.steps.map(drawStep)),
       h('footer', {}, status, h('div', { className: 'runbook-buttons' })))
     panel.querySelector('.questions-list').scrollTop = scroll
