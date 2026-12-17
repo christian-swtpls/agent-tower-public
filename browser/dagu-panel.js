@@ -412,7 +412,7 @@
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? '✗' : '◼') : r.total ? `${r.done}/${r.total}` : '…'}`)
+      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`)
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
       if (ended) {
