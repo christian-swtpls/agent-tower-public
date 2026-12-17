@@ -24,7 +24,8 @@ prompt is typed into) and open right after the other cron tabs; the browser bar 
 peek at a job's session (its tab's screen, or its transcript's last turns once the tab is closed), the run log.
 
 Rules: a run is skipped while the job's previous run still works; runs missed while the tower was down are not
-caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home.
+caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home. Once a minute the
+scheduler closes the tabs of finished runs (cron_tidy.py has the rules).
 
 Reports: at the end of a run the agent posts one line with `cron_jobs(action="report", name=…, status=ok|warn|fail,
 message=…)` (`report()`). The latest report is kept in the job's state (`report`: status, message, at) and shows under
@@ -924,7 +925,16 @@ class Scheduler:
                 continue   # a restarted scheduler never runs the same minute twice
             update_state(self.runner.home, job.name, fired_minute=minute)
             fired.append((job.name, self.runner.run(job, now)))
+        self.tidy(now)
         return fired
+
+    def tidy(self, now: float) -> None:
+        """Close the tabs of finished runs (cron_tidy.py), once a minute. Never stops the scheduler."""
+        from .cron_tidy import tidy
+        try:
+            tidy(self.runner.home, self.runner.db_path, self.runner.tmux, now)
+        except (subprocess.SubprocessError, OSError, sqlite3.Error):
+            log.exception("cron: closing finished tabs failed")
 
 
 # ------------------------------------------------------------------ views ----
