@@ -68,6 +68,7 @@ log = logging.getLogger("agent_tower.cron")
 
 STATE_FILE = "cron-state.json"
 LOG_FILE = "cron.log"
+REMOVED_FILE = "cron-removed.jsonl"   # the notes, runs and report of removed jobs
 LOCK_FILE = "cron.lock"
 HEARTBEAT = "_scheduler"   # state entry of the running scheduler (job names never start with _)
 PROMPTS_DIR = "cron-prompts"
@@ -82,6 +83,7 @@ TICK_S = 15
 REPORT_STATUSES = ("ok", "warn", "fail")
 REPORT_MAX = 200          # characters of a report's message
 NOTES_MAX = 4000          # characters of a job's handover notes
+NOTES_KEPT = 30          # earlier notes kept per job (notes_history), so one bad run never loses what was known
 LAST_ANSWER_MAX = 1500    # characters of the last run's last answer, handed on when that run left no notes
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")   # an alias (opus, sonnet, haiku, fable) or a model id
 
@@ -459,6 +461,9 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         notes = clean_notes(state.get("notes"))
         if notes:
             out["notes"] = notes
+        history = [clean_notes(h) for h in state.get("notes_history") or []]
+        if any(history):
+            out["notes_history"] = [h for h in history if h][::-1]   # newest first
     return out
 
 
@@ -491,7 +496,16 @@ def set_notes(home: Path, name: str, text: str, now: float | None = None, sessio
     """Replace the job's handover notes (empty text clears them). Returns what is stored."""
     text = _clip_notes(text)
     entry = {"text": text, "at": now or time.time(), "session": session, "by": by} if text else None
-    update_state(home, name, notes=entry)
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        job = state.setdefault(name, {})
+        old = clean_notes(job.get("notes"))
+        if old and (not entry or old["text"] != entry["text"]):   # the notes they replace stay in the history
+            history = [h for h in job.get("notes_history") or [] if clean_notes(h)]
+            job["notes_history"] = (history + [old])[-NOTES_KEPT:]
+        job["notes"] = entry
+        _write_state(home, state)
     return entry
 
 
@@ -511,6 +525,26 @@ def read_state(home: Path) -> dict:
         return {}
 
 
+def _state_for_update(home: Path) -> dict:
+    """The state, read under its lock to be changed and written back. An unreadable file is copied aside first
+    (cron-state.json.broken-<time>), so writing a fresh one never loses the notes and runs that were in it."""
+    path = Path(home) / STATE_FILE
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return data
+    except ValueError:
+        pass
+    if raw.strip():
+        shutil.copy2(path, path.with_name(f"{STATE_FILE}.broken-{int(time.time())}"))
+        log.error("cron: %s was unreadable; copied aside", path)
+    return {}
+
+
 def _write_state(home: Path, state: dict) -> None:
     tmp = home / (STATE_FILE + ".tmp")
     tmp.write_text(json.dumps(state, indent=1))
@@ -523,7 +557,7 @@ def rename_state(home: Path, old: str, new: str) -> None:
     if not (home / STATE_FILE).exists():
         return
     with _locked(home / (STATE_FILE + ".lock")):
-        state = read_state(home)
+        state = _state_for_update(home)
         if old in state:
             state[new] = state.pop(old)
             _write_state(home, state)
@@ -534,10 +568,11 @@ def drop_history(home: Path, name: str) -> None:
     if not (home / STATE_FILE).exists():
         return
     with _locked(home / (STATE_FILE + ".lock")):
-        state = read_state(home)
-        if isinstance(state.get(name), dict) and {"report", "runs", "notes"} & state[name].keys():
-            for key in ("report", "runs", "notes"):
-                state[name].pop(key, None)
+        state = _state_for_update(home)
+        if isinstance(state.get(name), dict) and {"report", "runs", "notes", "notes_history"} & state[name].keys():
+            gone = {k: state[name].pop(k) for k in ("report", "runs", "notes", "notes_history") if k in state[name]}
+            with open(home / REMOVED_FILE, "a") as fh:   # a removed job's history is archived, never just dropped
+                fh.write(json.dumps({"job": name, "removed_at": time.time(), **gone}, ensure_ascii=False) + "\n")
             _write_state(home, state)
 
 
@@ -545,7 +580,7 @@ def update_state(home: Path, name: str, **fields) -> dict:
     """Merge `fields` into the job's state under a file lock (the scheduler and `cron run` both write it)."""
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
-        state = read_state(home)
+        state = _state_for_update(home)
         entry = {**state.get(name, {}), **fields}
         state[name] = entry
         _write_state(home, state)
@@ -560,7 +595,7 @@ def record_run(home: Path, name: str, at: float | None = None, **fields) -> None
     updated or added; without `at`, the newest run is updated (a report knows only its job)."""
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
-        state = read_state(home)
+        state = _state_for_update(home)
         entry = state.setdefault(name, {})
         runs = entry["runs"] = clean_runs(entry.get("runs"))
         if at is None:
@@ -763,8 +798,9 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
                  f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
                  'notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
                  "everything it needs: the state of things, what you already handled (so it is not done twice), open "
-                 "items and what to watch for. Rewrite the whole notes each time (they replace the old ones), keep what "
-                 "still matters, drop what is done. Short, at most a few hundred words.")
+                 "items and what to watch for. Rewrite the whole notes each time (they replace the old ones): carry over "
+                 "every agreement, appointment, address, amount, id and promise that is not finished yet, word for "
+                 "word where it matters; drop only what is done. Short, at most a few hundred words.")
     return "\n\n".join(parts)
 
 

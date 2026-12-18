@@ -770,3 +770,34 @@ def test_notes_by_hand_from_the_form_and_the_mcp_tool(cfg, tmp_path, monkeypatch
     cron.set_notes(cfg.home, "hi", "y" * (cron.NOTES_MAX + 50))
     assert len(cron.read_state(cfg.home)["hi"]["notes"]["text"]) == cron.NOTES_MAX
     assert cron.remove_job("hi", path, home=cfg.home)["ok"] and "notes" not in cron.read_state(cfg.home)["hi"]
+
+
+def test_replaced_notes_are_kept_and_a_removed_jobs_history_is_archived(cfg, tmp_path, monkeypatch):
+    import json
+    path = tmp_path / "jobs.toml"
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
+    cron.add_job("hi", "0 8 * * *", "x", folder=str(tmp_path))
+    cron.set_notes(cfg.home, "hi", "Kathrin: Sun 17-19, Unteramlach 90", now=1.0)
+    cron.report(cfg.home, "hi", "ok", "", notes="bad run forgot everything", now=2.0)
+    cron.set_notes(cfg.home, "hi", "", now=3.0)
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["notes"] is None
+    assert [h["text"] for h in st["notes_history"]] == ["Kathrin: Sun 17-19, Unteramlach 90", "bad run forgot everything"]
+    cron.set_notes(cfg.home, "hi", "again", now=4.0)
+    listed = cron.listing(cfg.home, FakeTmux(), now=5.0)["jobs"][0]
+    assert listed["notes_history"][0]["text"] == "bad run forgot everything"
+    for i in range(cron.NOTES_KEPT + 5):
+        cron.set_notes(cfg.home, "hi", f"n{i}")
+    assert len(cron.read_state(cfg.home)["hi"]["notes_history"]) == cron.NOTES_KEPT
+    assert cron.remove_job("hi", path, home=cfg.home)["ok"]
+    [archived] = [json.loads(line) for line in (cfg.home / cron.REMOVED_FILE).read_text().splitlines()]
+    assert archived["job"] == "hi" and archived["notes"]["text"] == f"n{cron.NOTES_KEPT + 4}"
+    assert len(archived["notes_history"]) == cron.NOTES_KEPT
+
+
+def test_an_unreadable_state_file_is_copied_aside_before_it_is_written(cfg):
+    (cfg.home / cron.STATE_FILE).write_text('{"hi": {"notes": {"text": "precious"')
+    cron.update_state(cfg.home, "hi", last_run=1.0)
+    [broken] = list(cfg.home.glob(cron.STATE_FILE + ".broken-*"))
+    assert "precious" in broken.read_text()
+    assert cron.read_state(cfg.home)["hi"]["last_run"] == 1.0
