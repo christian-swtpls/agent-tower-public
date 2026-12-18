@@ -724,23 +724,38 @@ DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
 
 
+SHELLS = ("bash", "sh", "zsh", "dash")
+
+
 def behind_node(pane):
     """Codex from npm runs behind a `node` launcher, which is all tmux reports: `codex` if that is what it is.
     The same as agent_tower.tabs.behind_node, which this script can't import."""
+    return agent_behind(pane, "node")
+
+
+def agent_behind(pane, command):
+    """The agent tmux can't see: Codex behind its `node` launcher, or an agent a shell runs in its own process
+    group (`bash -c 'claude …; exec bash'`, where tmux reports the shell). Else `command`.
+    The same as agent_tower.tabs.agent_behind, which this script can't import."""
+    if command != "node" and command not in SHELLS:
+        return command
     try:
         tty = run_tmux("display", "-p", "-t", pane, "#{pane_tty}").strip().removeprefix("/dev/")
         rows = subprocess.run(["ps", "-t", tty, "-o", "stat=,comm="], capture_output=True, text=True,
                               timeout=2).stdout.splitlines() if tty else []
     except (subprocess.SubprocessError, OSError):
-        return "node"
-    foreground = {row.split(None, 1)[1].strip() for row in rows if "+" in row.split(None, 1)[0]}
-    return "codex" if "codex" in foreground else "node"
+        return command
+    foreground = {row.split(None, 1)[1].strip() for row in rows
+                  if len(row.split(None, 1)) == 2 and "+" in row.split(None, 1)[0]}
+    if command == "node":
+        return "codex" if "codex" in foreground else "node"
+    return next((agent for agent in ("claude", "codex", "opencode") if agent in foreground), command)
 
 
 def agent_is_idle(pane):
     """True when the agent is not mid-turn and its input box holds nothing but the dim placeholder."""
     command = run_tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip()
-    if (behind_node(pane) if command == "node" else command) not in RENAMEABLE:
+    if agent_behind(pane, command) not in RENAMEABLE:
         return False
     screen = run_tmux("capture-pane", "-e", "-p", "-t", pane).splitlines()
     if any("esc to interrupt" in ESCAPES.sub("", line) for line in screen):
@@ -793,8 +808,7 @@ def rename_sessions_in_window(session, window, name):
     still_wanted = lambda: run_tmux("display", "-p", "-t", f"={session}:{window}", "#{window_name}").strip() == name
     for row in rows.splitlines():
         pane, _, command = row.partition("\t")
-        if command == "node":
-            command = behind_node(pane)
+        command = agent_behind(pane, command)
         if command in RENAMEABLE:
             Thread(target=rename_session_when_idle, args=(pane, name, still_wanted), daemon=True).start()
         elif command == "opencode":
@@ -1229,8 +1243,7 @@ def pane_layout(session, window):
         if len(values) != 8 or not PANE_ID.fullmatch(values[0]):
             continue
         pane, left, top, width, height, active, zoomed, command = values
-        if command == "node":
-            command = behind_node(pane)
+        command = agent_behind(pane, command)
         found.append(dict(id=pane, left=int(left), top=int(top), width=int(width), height=int(height),
                           active=active == "1", zoomed=zoomed == "1", command=command,
                           agent=command in AGENTS or pane in known))
