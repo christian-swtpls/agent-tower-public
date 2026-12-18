@@ -170,15 +170,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cron", help="scheduled jobs that open or resume agent tabs (no action: run the scheduler "
                                     "alone; the Tower home pane runs it otherwise)")
     p.add_argument("action", nargs="?", choices=("list", "add", "save", "rm", "pause", "unpause", "run", "queue", "next",
-                                                    "peek"),
+                                                    "peek", "notes"),
                    help="save: a job as JSON on stdin (old_name renames); next EXPR: its next runs; "
-                        "peek NAME: its session's screen or last turns")
+                        "peek NAME: its session's screen or last turns; notes NAME: print its handover notes, or "
+                        "set them from stdin (empty clears)")
     p.add_argument("name", nargs="?")
     p.add_argument("--when", help="cron expression in local time: minute hour day-of-month month day-of-week")
     p.add_argument("--prompt")
-    p.add_argument("--mode", choices=("open", "resume"), help="default: resume with --session, else open")
+    p.add_argument("--mode", choices=("open", "resume"), help="open: a fresh session every run (default); "
+                   "resume: one long session (with --session)")
     p.add_argument("--folder", help="open: the folder of the new tab (default ~)")
     p.add_argument("--session", help="resume: the Claude session id")
+    p.add_argument("--model", help="claude --model for every run: opus, sonnet, haiku, fable or a model id "
+                                   "(default: the user's default model)")
     p.add_argument("--paused", action="store_true", help="add it paused")
     p = sub.add_parser("confirm", help="a yes only the user can give, with a passkey on their phone: ask TEXT --key KEY; add NAME "
                        "sets a phone up; keys lists them (docs/confirm.md)")

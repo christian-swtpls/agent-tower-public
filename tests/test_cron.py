@@ -188,7 +188,7 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     assert run["at"] == 1000.0 and run["result"] == what
     assert command.startswith(f"claude --session-id {run['session']} -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
-    assert open(prompt_file).read() == cron.with_report_hint("hi", "say hi and stop")
+    assert open(prompt_file).read() == cron.fresh_prompt("hi", "say hi and stop", {})
     st = cron.read_state(cfg.home)["hi"]
     assert st["pane"] == "%91" and st["last_run"] == 1000.0
     assert "started" in (cfg.home / cron.LOG_FILE).read_text()
@@ -694,3 +694,110 @@ def test_the_last_runs_are_kept_with_their_session_and_report(cfg, tmp_path, mon
     cron.update_state(cfg.home, "hi", runs=["junk", {"at": "x"}, {"at": 5.0}])
     assert cron.listing(cfg.home, FakeTmux())["jobs"][0]["runs"] == [{"at": 5.0, "report": None}]
     assert cron.remove_job("hi", path, home=cfg.home)["ok"] and "runs" not in cron.read_state(cfg.home)["hi"]
+
+
+def prompt_of(tmux):
+    command = tmux.typed()[-1]
+    return open(command.split("cat ")[1].split(";")[0].strip("'")).read()
+
+
+def test_a_model_is_passed_to_claude_and_a_bad_one_refused(cfg, tmp_path, monkeypatch):
+    tmux = FakeTmux()
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path), model="sonnet"), now=1000.0)
+    assert " --model sonnet -n " in tmux.typed()[-1]
+    tmux = FakeTmux()
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path), name="other"), now=1000.0)
+    assert "--model" not in tmux.typed()[-1]
+    assert cron.validate({"name": "x", "when": "0 8 * * *", "prompt": "p", "model": "opus; rm -rf"}, 1)[0] is None
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    assert cron.add_job("m", "0 8 * * *", "p", folder=str(tmp_path), model="claude-haiku-5-5")["job"]["model"] \
+        == "claude-haiku-5-5"
+    assert cron.load_jobs()[0][0].model == "claude-haiku-5-5"
+
+
+def test_a_fresh_run_starts_with_the_notes_of_the_run_before(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    tmux = FakeTmux()
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
+    first = prompt_of(tmux)
+    assert "fresh session" in first and "No handover notes yet" in first and "Task:\nsay hi and stop" in first
+    assert 'notes="<handover for the next run>"' in first and "(Scheduled run of cron job 'hi'" in first
+    out = cron.report(cfg.home, "hi", "ok", "done", now=1100.0, notes="Kathrin holds the piano until Sunday.")
+    session = cron.read_state(cfg.home)["hi"]["runs"][-1]["session"]
+    assert out["notes"]["session"] == session and out["notes"]["by"] == "run"
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=2000.0)
+    second = prompt_of(tmux)
+    assert "Handover notes (from a run" in second and "Kathrin holds the piano until Sunday." in second
+    assert "left no notes" not in second
+    # a report without notes keeps the old ones
+    cron.report(cfg.home, "hi", "ok", "nothing new", now=2100.0)
+    assert cron.read_state(cfg.home)["hi"]["notes"]["text"] == "Kathrin holds the piano until Sunday."
+    listed = cron.listing(cfg.home, FakeTmux(), now=2200.0)["jobs"][0]
+    assert listed["notes"]["text"].startswith("Kathrin")
+
+
+def test_a_run_without_notes_hands_on_its_last_answer(cfg, tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(cron.Path, "home", classmethod(lambda cls: tmp_path))
+    cron.update_state(cfg.home, "hi", notes={"text": "old notes", "at": 10.0, "by": "hand"},
+                      runs=[{"at": 500.0, "session": SID}])
+    folder = tmp_path / ".claude/projects/-x"
+    folder.mkdir(parents=True)
+    lines = [{"type": "user", "message": {"content": "go"}},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "Andrea answered: Monday 18:00."},
+                                                          {"type": "tool_use", "name": "Bash"}]}}]
+    (folder / f"{SID}.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+    text = cron.fresh_prompt("hi", "check", cron.read_state(cfg.home)["hi"])
+    assert "Handover notes (set by hand" in text and "old notes" in text
+    assert "left no notes. Its last answer was:\nAndrea answered: Monday 18:00." in text and "⚙" not in text
+
+
+def test_notes_by_hand_from_the_form_and_the_mcp_tool(cfg, tmp_path, monkeypatch):
+    from agent_tower import mcp_server
+    path = tmp_path / "jobs.toml"
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
+    monkeypatch.setattr(mcp_server, "cfg", cfg)
+    base = {"name": "hi", "when": "0 8 * * *", "prompt": "x", "mode": "open", "folder": str(tmp_path)}
+    assert cron.save_job({**base, "notes": "seeded"}, path, home=cfg.home)["ok"]
+    assert cron.read_state(cfg.home)["hi"]["notes"]["by"] == "hand"
+    cron.report(cfg.home, "hi", "ok", "", notes="from the run")
+    assert cron.save_job({**base, "old_name": "hi", "notes": "from the run"}, path, home=cfg.home)["ok"]
+    assert cron.read_state(cfg.home)["hi"]["notes"]["by"] == "run"   # unchanged text is no edit
+    assert mcp_server.cron_jobs(None, action="notes", name="hi", notes="")["notes"] is None
+    assert "notes" not in cron.listing(cfg.home, FakeTmux())["jobs"][0]
+    assert not mcp_server.cron_jobs(None, action="notes", name="nope", notes="x")["ok"]
+    cron.set_notes(cfg.home, "hi", "y" * (cron.NOTES_MAX + 50))
+    assert len(cron.read_state(cfg.home)["hi"]["notes"]["text"]) == cron.NOTES_MAX
+    assert cron.remove_job("hi", path, home=cfg.home)["ok"] and "notes" not in cron.read_state(cfg.home)["hi"]
+
+
+def test_replaced_notes_are_kept_and_a_removed_jobs_history_is_archived(cfg, tmp_path, monkeypatch):
+    import json
+    path = tmp_path / "jobs.toml"
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(path))
+    cron.add_job("hi", "0 8 * * *", "x", folder=str(tmp_path))
+    cron.set_notes(cfg.home, "hi", "Kathrin: Sun 17-19, Unteramlach 90", now=1.0)
+    cron.report(cfg.home, "hi", "ok", "", notes="bad run forgot everything", now=2.0)
+    cron.set_notes(cfg.home, "hi", "", now=3.0)
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["notes"] is None
+    assert [h["text"] for h in st["notes_history"]] == ["Kathrin: Sun 17-19, Unteramlach 90", "bad run forgot everything"]
+    cron.set_notes(cfg.home, "hi", "again", now=4.0)
+    listed = cron.listing(cfg.home, FakeTmux(), now=5.0)["jobs"][0]
+    assert listed["notes_history"][0]["text"] == "bad run forgot everything"
+    for i in range(cron.NOTES_KEPT + 5):
+        cron.set_notes(cfg.home, "hi", f"n{i}")
+    assert len(cron.read_state(cfg.home)["hi"]["notes_history"]) == cron.NOTES_KEPT
+    assert cron.remove_job("hi", path, home=cfg.home)["ok"]
+    [archived] = [json.loads(line) for line in (cfg.home / cron.REMOVED_FILE).read_text().splitlines()]
+    assert archived["job"] == "hi" and archived["notes"]["text"] == f"n{cron.NOTES_KEPT + 4}"
+    assert len(archived["notes_history"]) == cron.NOTES_KEPT
+
+
+def test_an_unreadable_state_file_is_copied_aside_before_it_is_written(cfg):
+    (cfg.home / cron.STATE_FILE).write_text('{"hi": {"notes": {"text": "precious"')
+    cron.update_state(cfg.home, "hi", last_run=1.0)
+    [broken] = list(cfg.home.glob(cron.STATE_FILE + ".broken-*"))
+    assert "precious" in broken.read_text()
+    assert cron.read_state(cfg.home)["hi"]["last_run"] == 1.0
