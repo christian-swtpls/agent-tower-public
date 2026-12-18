@@ -645,9 +645,9 @@ def pane_command(pane: str, tmux: Tmux) -> str | None:
     try:
         out = tmux("display-message", "-p", "-t", pane, "#{pane_id}\t#{pane_current_command}").strip()
         pid, _, command = out.partition("\t")
-        if command == "node":
-            from .tabs import behind_node
-            command = behind_node(tmux("display-message", "-p", "-t", pane, "#{pane_tty}").strip())
+        from .tabs import SHELLS, agent_behind
+        if command == "node" or command in SHELLS:
+            command = agent_behind(command, tmux("display-message", "-p", "-t", pane, "#{pane_tty}").strip())
     except (subprocess.SubprocessError, OSError):
         return None
     return command if pid == pane else None
