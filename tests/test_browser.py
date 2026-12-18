@@ -843,8 +843,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\t\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\t\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\t\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\t\t\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -1243,10 +1243,10 @@ def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_k
 
 
 def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\t3\tnb\n"
-            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\t9\tx\n"
-            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\t\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\t\t\tplain\n")
+    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\t3\t\tnb\n"
+            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\t9\t\tx\n"
+            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\t\t\tssh\n"
+            "@4\t3\t0\t1\t\tbash\t\t\t\t\tplain\n")
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1263,7 +1263,7 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
 
 def test_only_tabs_the_scheduler_named_count_as_cron_tabs(monkeypatch):
     # ⏰ names are left out of the bar; your own tab that a job typed into (@cron) has no ⏰ and stays.
-    rows = "@1\t0\t1\t1\t\tclaude\t\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\t\tmy work ⏰\n"
+    rows = "@1\t0\t1\t1\t\tclaude\t\t\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\t\t\tmy work ⏰\n"
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1354,3 +1354,48 @@ def test_a_running_bash_command_or_background_shell_marks_the_tab(monkeypatch):
         "%1": base | {"key": "a", "shell": False}, "%2": base | {"key": "b", "shell": True}})
     assert window_bar.tab_state("s", "@1")["shell"] is True
     assert window_bar.tab_state("s", "@2")["shell"] is False
+
+
+def test_close_with_learnings_needs_the_skill_and_a_claude_pane(tmux, monkeypatch, tmp_path):
+    monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(window_bar, "LEARNINGS_SKILL", tmp_path / "missing.md")
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.CONFLICT
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("x")
+    monkeypatch.setattr(window_bar, "LEARNINGS_SKILL", skill)
+    monkeypatch.setattr(window_bar, "claude_pane", lambda session, window: None)
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.CONFLICT
+    monkeypatch.setattr(window_bar, "claude_pane", lambda session, window: "%5")
+    assert window_bar.apply_window_action("s", [WINDOWS[1]], {"action": "close-learnings", "window": "@2"})[0] \
+        == HTTPStatus.CONFLICT   # the last tab stays
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.OK
+    assert ("set-option", "-w", "-t", "=s:@2", "@close_after_learnings", "1") in tmux
+    assert act({"action": "keep-open", "window": "@2"})[0] == HTTPStatus.OK
+    assert ("set-option", "-w", "-u", "-t", "=s:@2", "@close_after_learnings") in tmux
+
+
+def _learn_run(monkeypatch, screens, questions, marked=lambda: True):
+    """Drive learn_then_close with a scripted idle/questions sequence; returns the closed tabs."""
+    monkeypatch.setattr(window_bar, "type_when_idle", lambda pane, command, wanted, timeout: command == "/learnings")
+    steps = iter(screens)
+    monkeypatch.setattr(window_bar, "agent_is_idle", lambda pane: next(steps, True))
+    asks = iter(questions)
+    monkeypatch.setattr(window_bar, "tab_state", lambda session, window: {"questions": next(asks, None)})
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {}))
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *a: "1\n" if marked() else "\n")
+    monkeypatch.setattr(window_bar, "LEARN_SETTLE", 0)
+    monkeypatch.setattr(window_bar.time, "sleep", lambda s: None)
+    closed = []
+    monkeypatch.setattr(window_bar, "close_tab", lambda session, window: closed.append(window))
+    window_bar.learn_then_close("s", "@2", "%5", timeout=5)
+    return closed
+
+
+def test_learn_then_close_waits_for_the_turn_and_open_questions(monkeypatch):
+    # busy, busy, then idle with questions open twice, then idle and answered: closes
+    closed = _learn_run(monkeypatch, [False, False, True, True, True, True], [{"count": 2}, {"count": 2}, None, None])
+    assert closed == ["@2"]
+
+
+def test_learn_then_close_stops_when_keep_open_unsets_the_mark(monkeypatch):
+    assert _learn_run(monkeypatch, [False, True, True], [None, None], marked=lambda: False) == []

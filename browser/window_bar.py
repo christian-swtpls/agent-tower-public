@@ -483,16 +483,19 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{window_name}")
+    learnings = learnings_available()
     for row in rows.splitlines():
-        values = row.split("\t", 9)
-        if len(values) != 10 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 10)
+        if len(values) != 11 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, ungrouped, color, name = values
+        item, index, active, panes, box, command, web, ungrouped, color, closing, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
             labels = [*labels, update]   # a newer tower release is out (the Tower's System tab says how)
+        if closing == "1":
+            labels = [*labels, "📝 closes after learnings"]
         if chrome_counts.get(item):
             labels = [*labels, f"🌐{chrome_counts[item]}"]   # Chrome pages its agent opened
         result.append(dict(id=item, index=index, active=active == "1", panes=int(panes), name=name,
@@ -503,6 +506,8 @@ def windows(session, viewing=False):
                            cron=name.lstrip().startswith(CRON_CLOCK),
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
                            ungrouped=ungrouped == "1",
+                           # Close with learnings: offered when the skill is installed; `closing` while it waits.
+                           learnings=learnings, closing=closing == "1",
                            color=int(color) if color in TAB_COLORS else None))
     result = group_tabs(result, _window_panes(session), pane_info())
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
@@ -775,14 +780,18 @@ def prompt_text(pane):
 
 
 def rename_session_when_idle(pane, name, still_wanted=lambda: True, timeout=1800, settle=3):
-    """Type /rename into a Claude or Codex pane once it is idle, so it never lands in a half-typed prompt.
+    """Type /rename into a Claude or Codex pane once it is idle, so it never lands in a half-typed prompt."""
+    type_when_idle(pane, f"/rename {name}", still_wanted, timeout, settle)
+
+
+def type_when_idle(pane, command, still_wanted=lambda: True, timeout=1800, settle=3):
+    """Type `command` into a Claude or Codex pane once it is idle; True once it was sent.
 
     The agent must stay idle for `settle` seconds first: at startup Codex can show the prompt and then open a
     dialog (an update offer, say). Enter is pressed only if the command shows up in the prompt; otherwise the
     typed text is cleared and we wait again, so a stray Enter never answers a dialog.
     """
     deadline = time.monotonic() + timeout
-    command = f"/rename {name}"
     idle_since = None
     while time.monotonic() < deadline and still_wanted():
         try:
@@ -795,12 +804,70 @@ def rename_session_when_idle(pane, name, still_wanted=lambda: True, timeout=1800
                 time.sleep(0.5)   # let the slash-command popup settle before Enter
                 if (prompt_text(pane) or "").startswith(command):
                     run_tmux("send-keys", "-t", pane, "Enter")
-                    return
+                    return True
                 run_tmux("send-keys", "-t", pane, "C-u")
                 idle_since = None
         except (subprocess.SubprocessError, OSError):
-            return
+            return False
         time.sleep(1)
+    return False
+
+
+# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs, e.g. the LOLA seed's)
+# with the user still there to answer its questions in the side pane, and the tab closes once that turn is over and
+# no question is open. The window option marks the tab while it waits; "Keep tab open" unsets it and stops the wait.
+LEARNINGS_SKILL = Path.home() / ".claude/skills/learnings/SKILL.md"
+CLOSING = "@close_after_learnings"
+LEARN_CLOSE_TIMEOUT = 4 * 3600
+LEARN_START_WAIT = 60    # seconds to see the /learnings turn start before treating it as already over
+LEARN_SETTLE = 10        # seconds idle, with no open question, before the tab closes
+
+
+def learnings_available():
+    return LEARNINGS_SKILL.is_file()
+
+
+def claude_pane(session, window):
+    """The tab's first pane running Claude, or None."""
+    rows = run_tmux("list-panes", "-t", f"={session}:{window}", "-F", "#{pane_id}\t#{pane_current_command}")
+    for row in rows.splitlines():
+        pane, _, command = row.partition("\t")
+        if PANE_ID.fullmatch(pane) and agent_behind(pane, command) == "claude":
+            return pane
+    return None
+
+
+def learn_then_close(session, window, pane, timeout=LEARN_CLOSE_TIMEOUT, poll=2):
+    """Type /learnings into `pane`, wait until that turn is over and its questions are answered, then close the tab."""
+    address = f"={session}:{window}"
+
+    def wanted():
+        try:
+            return run_tmux("show-options", "-w", "-v", "-t", address, CLOSING).strip() == "1"
+        except (subprocess.SubprocessError, OSError):
+            return False   # the tab is gone
+
+    deadline = time.monotonic() + timeout
+    if not type_when_idle(pane, "/learnings", wanted, timeout):
+        return
+    sent, started, idle_since = time.monotonic(), False, None
+    while time.monotonic() < deadline and wanted():
+        try:
+            idle = agent_is_idle(pane)
+            if not started:
+                started = not idle or time.monotonic() - sent >= LEARN_START_WAIT
+            else:
+                tower_panes()   # refresh the hook-observed state (cached a few seconds)
+                if idle and not tab_state(session, window).get("questions"):
+                    idle_since = idle_since or time.monotonic()
+                    if time.monotonic() - idle_since >= LEARN_SETTLE:
+                        close_tab(session, window)
+                        return
+                else:
+                    idle_since = None
+        except (subprocess.SubprocessError, OSError):
+            return
+        time.sleep(poll)
 
 
 def rename_sessions_in_window(session, window, name):
@@ -1388,6 +1455,18 @@ def apply_window_action(session, current, payload):
         if len(current) <= 1:
             return HTTPStatus.CONFLICT, {"error": "The last tab must stay open."}
         close_tab(session, target)
+    elif action == "close-learnings":
+        if not learnings_available():
+            return HTTPStatus.CONFLICT, {"error": "No learnings skill is installed (~/.claude/skills/learnings)."}
+        if len(current) <= 1:
+            return HTTPStatus.CONFLICT, {"error": "The last tab must stay open."}
+        pane = claude_pane(session, target)
+        if not pane:
+            return HTTPStatus.CONFLICT, {"error": "No Claude session runs in this tab."}
+        run_tmux("set-option", "-w", "-t", address, CLOSING, "1")
+        Thread(target=learn_then_close, args=(session, target, pane), daemon=True).start()
+    elif action == "keep-open":
+        run_tmux("set-option", "-w", "-u", "-t", address, CLOSING)
     elif action == "close_group":
         # Closes the tabs the confirm listed (`windows`) that are still in this tab's group: a tab that joined the
         # group after the confirm opened stays open.
