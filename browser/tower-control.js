@@ -745,9 +745,12 @@
     for (const job of jobs) {
       const target = job.window && document.querySelector(`.phone-tabs button[data-window="${job.window}"]`)
       const failed = String(job.result || '').startsWith('failed')
-      const runs = job.mode === 'open'
-        ? h('span', {}, 'new tab in ', h('code', {}, job.folder))
-        : h('span', {}, 'resume ', h('code', {}, job.session_title || job.session?.slice(0, 8)))
+      const runs = h('span', {}, job.mode === 'open'
+        ? h('span', {}, 'fresh session in ', h('code', {}, job.folder))
+        : h('span', {}, 'resume ', h('code', {}, job.session_title || job.session?.slice(0, 8))),
+      job.model ? h('span', { class: 'tc-sub' }, 'model ', h('code', {}, job.model)) : null,
+      job.mode === 'open' ? h('span', { class: 'tc-sub', title: job.notes?.text || '' },
+        job.notes ? `handover notes ${job.notes.by === 'hand' ? 'by hand' : 'from a run'}, ${ago(job.notes.at)}` : 'no handover notes yet') : null)
       const state = job.paused ? h('span', { class: 'tc-state tc-paused-tag' }, 'paused')
         : job.working ? h('span', { class: 'tc-state', title: job.working }, 'working')
         : job.queued ? h('span', { class: 'tc-state' }, 'queued') : null
@@ -801,7 +804,7 @@
     editing = job
     draft = { old_name: job.name || null, name: job.name || '', when: job.when || '0 8 * * 1-5',
       mode: job.mode || 'open', folder: job.folder || '~/work', session: job.session || '', prompt: job.prompt || '',
-      paused: Boolean(job.paused) }
+      model: job.model || '', notes: job.notes?.text || '', paused: Boolean(job.paused) }
     formError = ''
     confirmDelete = false
     preview = null
@@ -828,8 +831,10 @@
       if (draft?.when === expr) draw()
     }, 250)
   }
+  // Model of every run (claude --model): '' = the user's default; any other model id goes in the text box.
+  const MODELS = [['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']]
   function field(name, label, input, hint) {
-    return h('label', { class: name === 'prompt' ? 'tc-wide' : '' }, label, input, hint)
+    return h('label', { class: ['prompt', 'notes'].includes(name) ? 'tc-wide' : '' }, label, input, hint)
   }
   function form() {
     const set = key => event => { draft[key] = event.target.type === 'checkbox' ? event.target.checked : event.target.value }
@@ -837,11 +842,16 @@
       : preview.ok ? h('span', { class: 'tc-hint' }, `${preview.text} · next: ${preview.next.map(when).join(', ') || 'never'}`)
       : h('span', { class: 'tc-hint tc-error' }, preview.error)
     const mode = h('div', { class: 'tc-seg', role: 'group' },
-      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'open'), onclick: () => { draft.mode = 'open'; draw() } }, 'Open a new tab'),
-      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'resume'), onclick: () => { draft.mode = 'resume'; draw() } }, 'Resume a session'))
+      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'open'), onclick: () => { draft.mode = 'open'; draw() } }, 'Fresh session every run'),
+      h('button', { type: 'button', 'aria-pressed': String(draft.mode === 'resume'), onclick: () => { draft.mode = 'resume'; draw() } }, 'Keep one session'))
+    const known = MODELS.some(([id]) => id === draft.model)
+    const model = h('div', { class: 'tc-seg', role: 'group' }, MODELS.map(([id, text]) =>
+      h('button', { type: 'button', 'aria-pressed': String(draft.model === id), onclick: () => { draft.model = id; draw() } }, text)),
+    h('input', { class: 'tc-seg-input', value: known ? '' : draft.model, placeholder: 'or a model id', autocomplete: 'off', spellcheck: false,
+      'aria-label': 'Model id', oninput: event => { draft.model = event.target.value.trim() } }))
     const where = draft.mode === 'open'
       ? field('folder', 'Folder', h('input', { 'data-field': 'folder', value: draft.folder, oninput: set('folder'), autocomplete: 'off', spellcheck: false }),
-        h('span', { class: 'tc-hint' }, 'The new tab runs claude "<prompt>" here.'))
+        h('span', { class: 'tc-hint' }, 'Every run is a new tab with a fresh claude session here, started with the handover notes below.'))
       : field('session', 'Session id', h('input', { 'data-field': 'session', value: draft.session, oninput: set('session'),
           placeholder: 'e.g. e97b9fa8-df86-4180-9eb2-23706fd7528d', autocomplete: 'off', spellcheck: false }),
         h('span', { class: 'tc-hint' }, 'Typed into its tab once idle; resumed in a new tab if closed. A session can add itself with the cron_jobs tool (session "this").'))
@@ -853,8 +863,12 @@
           oninput: event => { draft.when = event.target.value; checkWhen() } }), hint),
       h('label', {}, 'What it does', mode),
       where,
+      h('label', {}, 'Model', model),
       field('prompt', 'Prompt', h('textarea', { 'data-field': 'prompt', value: draft.prompt, oninput: set('prompt'), required: true,
         placeholder: 'What the agent should do, e.g. /board-upkeep audit' })),
+      draft.mode === 'open' ? field('notes', 'Handover notes', h('textarea', { 'data-field': 'notes', value: draft.notes, oninput: set('notes'),
+        placeholder: 'What the next run should know. Each run rewrites these at its end; edit them to seed or correct the job.' }),
+      h('span', { class: 'tc-hint' }, 'Given to the next run at its start, together with the prompt.')) : null,
       h('label', { class: 'tc-check' }, h('input', { type: 'checkbox', checked: draft.paused, onchange: set('paused') }), 'Paused'),
       formError ? h('p', { class: 'tc-form-error' }, formError) : null,
       h('div', { class: 'tc-form-actions' },

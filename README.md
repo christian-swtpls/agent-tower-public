@@ -448,19 +448,28 @@ short and specific.
   name = "morning board"
   when = "0 8 * * 1-5"            # minute hour day-of-month month day-of-week, the tower's local time
   folder = "~/work"
-  prompt = "/board-upkeep audit"   # mode "open" (the default): a new tab runs claude "<prompt>" in folder
+  prompt = "/board-upkeep audit"   # mode "open" (the default): every run a fresh session in a new tab in folder
+  model = "sonnet"                 # optional: claude --model (opus, sonnet, haiku, fable or a model id)
 
   [[job]]
   name = "prod errors"
   when = "0 */4 * * *"
-  session = "<claude session id>"  # mode "resume": typed into that session's tab once it is idle, or
-  prompt = "Any new prod errors?"  # `claude --resume <id> "<prompt>"` in a new tab when its tab is closed
+  session = "<claude session id>"  # mode "resume" (one long session, prefer open): typed into its tab once idle,
+  prompt = "Any new prod errors?"  # or `claude --resume <id> "<prompt>"` in a new tab when its tab is closed
   paused = false
   ```
 
   `when` takes `*`, lists, ranges, steps, names (`mon-fri`, `jan`), day of week 0-7 (7 is Sunday) and `@hourly`,
   `@daily`, `@weekly`, `@monthly`, `@yearly`. If both day of month and day of week are restricted, the job runs
   when either matches, as in Vixie cron.
+- **Fresh sessions with handover notes:** an open job starts a fresh session every run, so no run drags the
+  context of the ones before. What a run needs to know comes from the job's **handover notes**: the run's prompt
+  starts with them, and at its end the agent rewrites them in its report (`notes="…"`, up to 4000 characters, they
+  replace the old ones). A run that reported without notes keeps the old ones; a run that left no notes also hands
+  on its session's last answer. Seed or correct the notes by hand in the job's form, with
+  `cron_jobs(action="notes", name=…, notes=…)` or `agent-tower cron notes NAME < file` (without stdin it prints
+  them). They live in `cron-state.json` (`notes`), follow a rename and go with a removed job. The Cron tab shows
+  their age and who wrote them under "Runs".
 - **Tabs:** a job's tab is named "⏰ <job name>" (cut to 48 characters, the ⏰ kept), so scheduled tabs stand out.
 - **Finished tabs close by themselves** (`cron_tidy.py`, checked once a minute): a run that reported ok and ends
   without a question closes 10 minutes after it finished. A run that reported warn or fail, sent no report or ends with
@@ -490,8 +499,8 @@ short and specific.
   scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
 
   **Run reports:** at the end of a scheduled run the agent posts one line,
-  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…")` (one line, cut at 200
-  characters). Every run's prompt gets a last line naming its job and asking for this report. Under the job's
+  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", notes="…")` (one line, cut at 200
+  characters; `notes` are the handover above). Every run's prompt names its job and asks for this report. Under the job's
   "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
   the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
   the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
@@ -502,9 +511,9 @@ short and specific.
   to its status line, and `agent-tower install` sets `agent-tower statusline` as the status line if you have none
   (yours is kept; then Claude shows the plan only). Codex's numbers come from its own session logs. They are as fresh
   as the last turn of each.
-- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`;
+- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`, `notes`;
   `session="this"` resumes the calling session, e.g. "every morning at 8, check the board here"). From a shell:
-  `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next` (`run` runs at once inside tmux; `queue` hands the run
+  `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next|notes` (`add --model`; `run` runs at once inside tmux; `queue` hands the run
   to the scheduler).
   These tools rewrite `jobs.toml` and keep only its header comment.
 

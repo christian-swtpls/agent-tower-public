@@ -78,6 +78,7 @@
 .tc-seg { display: inline-flex; align-self: flex-start; border: 1px solid #3c424c; border-radius: 8px; overflow: hidden; }
 .tc-seg button { border: 0; background: #0f1115; color: #b9bec6; padding: 8px 14px; font: 600 13px system-ui, sans-serif; cursor: pointer; }
 .tc-seg button[aria-pressed="true"] { background: #2b3a2a; color: #b6e3a8; }
+.tc-seg .tc-seg-input { border: 0; border-left: 1px solid #3c424c; border-radius: 0; background: #0f1115; color: #e6e9ee; padding: 8px 10px; width: 14ch; font: 13px ui-monospace, monospace; }
 .tc-check { flex-direction: row !important; align-items: center; gap: 8px !important; }
 .tc-check input { width: 18px; height: 18px; }
 .tc-form-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -253,3 +254,4 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 }
 /* Three-column lists (open cron tabs, a job's previous runs): the last column is text and wraps. */
 .tc-log.tc-runs td:last-child { width: auto; white-space: normal; }
+.tc-form .tc-seg { flex-wrap: wrap; }

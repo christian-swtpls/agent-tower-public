@@ -7,7 +7,8 @@ Jobs live in ~/.config/agent-tower/jobs.toml (AGENT_TOWER_JOBS overrides it), re
     when = "0 8 * * 1-5"          # minute hour day-of-month month day-of-week, the tower's local time
     folder = "~/work"
     prompt = "/board-upkeep audit"
-    mode = "open"                 # a new tab, `claude "<prompt>"` in `folder`
+    mode = "open"                 # a fresh session in a new tab every run, `claude "<prompt>"` in `folder`
+    model = "sonnet"              # optional: `claude --model <model>`; the user's default model without it
 
     [[job]]
     name = "prod errors"
@@ -22,6 +23,11 @@ Job tabs are named "⏰ <job name>", carry the tmux window option @cron = job na
 prompt is typed into) and open right after the other cron tabs; the browser bar shows them as one group on its left. In the browser terminal the logo tab opens Tower control
 (browser/tower-control.js, via `agent-tower cron list|save|peek|…`): the jobs, a form to add or edit them, a read-only
 peek at a job's session (its tab's screen, or its transcript's last turns once the tab is closed), the run log.
+
+Handover notes: a fresh run remembers nothing of the runs before, so each one starts with the job's notes. The
+agent writes them at the end of its run (`cron_jobs(action="report", …, notes=…)`), they are kept in the job's state
+(`notes`: text, at, session, by) and can be set by hand (Tower control's form, `agent-tower cron notes NAME`). A run
+that left no notes hands on the last answer of its session instead (`carried()`).
 
 Rules: a run is skipped while the job's previous run still works; runs missed while the tower was down are not
 caught up; each run (started, typed, skipped, failed) is appended to cron.log in the Tower's home. Once a minute the
@@ -75,6 +81,9 @@ DELIVER_TIMEOUT_S = 3600  # a resume prompt waits at most this long for the sess
 TICK_S = 15
 REPORT_STATUSES = ("ok", "warn", "fail")
 REPORT_MAX = 200          # characters of a report's message
+NOTES_MAX = 4000          # characters of a job's handover notes
+LAST_ANSWER_MAX = 1500    # characters of the last run's last answer, handed on when that run left no notes
+MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")   # an alias (opus, sonnet, haiku, fable) or a model id
 
 Tmux = Callable[..., str]
 
@@ -248,6 +257,7 @@ class Job:
     folder: str = "~"
     session: str | None = None
     paused: bool = False
+    model: str | None = None
 
 
 def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
@@ -277,7 +287,11 @@ def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
     paused = raw.get("paused", False)
     if not isinstance(paused, bool):
         return None, f"{label}: paused must be true or false"
-    return Job(name, raw["when"], schedule, prompt, mode, folder, session if mode == "resume" else None, paused), None
+    model = raw.get("model") or None
+    if model is not None and (not isinstance(model, str) or not MODEL.match(model)):
+        return None, f"{label}: model must be a name such as opus, sonnet, haiku, fable or a model id"
+    return Job(name, raw["when"], schedule, prompt, mode, folder, session if mode == "resume" else None, paused,
+               model), None
 
 
 def read_raw(path: Path | None = None) -> list:
@@ -351,7 +365,8 @@ def _locked(path: Path):
 
 
 def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: str | None = None,
-            session: str | None = None, paused: bool = False, path: Path | None = None) -> dict:
+            session: str | None = None, paused: bool = False, path: Path | None = None,
+            model: str | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid."""
     path = path or jobs_path()
     raw = {"name": name, "when": when, "mode": mode or ("resume" if session else "open")}
@@ -359,6 +374,8 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
         raw["folder"] = folder or "~"
     if session:
         raw["session"] = session
+    if model:
+        raw["model"] = model
     raw["prompt"] = prompt
     if paused:
         raw["paused"] = True
@@ -385,11 +402,15 @@ def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> d
     out = add_job(name, job.get("when") or "", job.get("prompt") or "", mode=job.get("mode"),
                   folder=job.get("folder") or None,
                   session=(job.get("session") or None) if job.get("mode") != "open" else None,
-                  paused=bool(job.get("paused")), path=path)
+                  paused=bool(job.get("paused")), path=path, model=job.get("model") or None)
     if out["ok"] and old and old != name:
         remove_job(old, path)
         if home:
             rename_state(home, old, name)
+    if out["ok"] and home and isinstance(job.get("notes"), str):
+        had = (clean_notes(read_state(home).get(name, {}).get("notes")) or {}).get("text", "")
+        if job["notes"].strip() != had:   # only an edit counts as notes by hand
+            set_notes(home, name, job["notes"])
     return out
 
 
@@ -425,7 +446,7 @@ def pause_job(name: str, paused: bool = True, path: Path | None = None) -> dict:
 def describe(job: Job, now: datetime | None = None, state: dict | None = None) -> dict:
     nxt = None if job.paused else job.schedule.next_after(now or datetime.now())
     out = {"name": job.name, "when": job.when, "mode": job.mode, "prompt": job.prompt, "paused": job.paused,
-           "next_run": nxt.isoformat(timespec="minutes") if nxt else None}
+           "model": job.model, "next_run": nxt.isoformat(timespec="minutes") if nxt else None}
     if job.mode == "open":
         out["folder"] = job.folder
     else:
@@ -435,6 +456,9 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         rep = clean_report(state.get("report"))
         if rep:
             out["report"] = rep
+        notes = clean_notes(state.get("notes"))
+        if notes:
+            out["notes"] = notes
     return out
 
 
@@ -447,6 +471,28 @@ def clean_report(rep) -> dict | None:
     if not isinstance(rep, dict) or rep.get("status") not in REPORT_STATUSES:
         return None
     return {"status": rep["status"], "message": str(rep.get("message") or ""), "at": _num(rep.get("at"))}
+
+
+def clean_notes(notes) -> dict | None:
+    """A job's stored handover notes (text, at, session, by), or None if there are none."""
+    if not isinstance(notes, dict) or not isinstance(notes.get("text"), str) or not notes["text"].strip():
+        return None
+    return {"text": notes["text"], "at": _num(notes.get("at")), "session": notes.get("session"),
+            "by": notes.get("by") if notes.get("by") in ("run", "hand") else "run"}
+
+
+def _clip_notes(text: str) -> str:
+    text = str(text or "").strip()
+    return text if len(text) <= NOTES_MAX else text[:NOTES_MAX - 1] + "…"
+
+
+def set_notes(home: Path, name: str, text: str, now: float | None = None, session: str | None = None,
+              by: str = "hand") -> dict | None:
+    """Replace the job's handover notes (empty text clears them). Returns what is stored."""
+    text = _clip_notes(text)
+    entry = {"text": text, "at": now or time.time(), "session": session, "by": by} if text else None
+    update_state(home, name, notes=entry)
+    return entry
 
 
 def report_alert(state: dict) -> bool:
@@ -489,9 +535,9 @@ def drop_history(home: Path, name: str) -> None:
         return
     with _locked(home / (STATE_FILE + ".lock")):
         state = read_state(home)
-        if isinstance(state.get(name), dict) and {"report", "runs"} & state[name].keys():
-            state[name].pop("report", None)
-            state[name].pop("runs", None)
+        if isinstance(state.get(name), dict) and {"report", "runs", "notes"} & state[name].keys():
+            for key in ("report", "runs", "notes"):
+                state[name].pop(key, None)
             _write_state(home, state)
 
 
@@ -669,6 +715,63 @@ def with_report_hint(name: str, prompt: str) -> str:
             f'line: cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="…").)')
 
 
+def _stamp(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%a %d %b %H:%M") if ts else "earlier"
+
+
+def last_answer(session_id: str | None) -> str | None:
+    """The last thing a Claude session said (its last assistant text, tool calls left out), cut from the front."""
+    path = transcript_file(session_id)
+    if not path:
+        return None
+    for turn in reversed(last_turns(path, 4)):
+        if turn["role"] != "assistant":
+            continue
+        text = "\n".join(line for line in turn["text"].splitlines() if not line.startswith("⚙ ")).strip()
+        if text:
+            return text if len(text) <= LAST_ANSWER_MAX else "…" + text[-(LAST_ANSWER_MAX - 1):]
+    return None
+
+
+def carried(st: dict) -> dict:
+    """What the job's previous runs hand on to the next one: the notes, and the last answer of the previous run's
+    session when that run left no notes of its own (it ended without a report, or before notes were asked for)."""
+    notes = clean_notes(st.get("notes"))
+    runs = clean_runs(st.get("runs"))
+    prev = runs[-1] if runs else None
+    answer = None
+    if prev and prev.get("session") and (not notes or notes["at"] < _num(prev["at"])):
+        answer = last_answer(prev["session"])
+    return {"notes": notes, "previous": prev, "answer": answer}
+
+
+def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
+    """The prompt of a fresh run: who it is, the handover from the runs before, the task, and how to report."""
+    c = carried(st or {})
+    notes, prev, answer = c["notes"], c["previous"], c["answer"]
+    parts = [f"(Scheduled run of cron job {name!r}. This is a fresh session: you know nothing of earlier runs except "
+             "what is handed on below.)"]
+    if notes:
+        who = "set by hand" if notes["by"] == "hand" else "from a run"
+        parts.append(f"Handover notes ({who}, {_stamp(notes['at'])}):\n{notes['text']}")
+    if answer:
+        parts.append(f"The previous run ({_stamp(_num(prev['at']))}) left no notes. Its last answer was:\n{answer}")
+    if not notes and not answer:
+        parts.append("No handover notes yet: this is the first run that keeps them.")
+    parts.append(f"Task:\n{prompt.strip()}")
+    parts.append("When you are done, report the outcome: "
+                 f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
+                 'notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
+                 "everything it needs: the state of things, what you already handled (so it is not done twice), open "
+                 "items and what to watch for. Rewrite the whole notes each time (they replace the old ones), keep what "
+                 "still matters, drop what is done. Short, at most a few hundred words.")
+    return "\n\n".join(parts)
+
+
+def model_flag(model: str | None) -> str:
+    return f" --model {shlex.quote(model)}" if model else ""
+
+
 def prompt_arg(home: Path, job: str, prompt: str) -> str:
     """The prompt as one shell word read from a file, so newlines and quotes never meet the shell's line editor."""
     folder = Path(home) / PROMPTS_DIR
@@ -829,8 +932,9 @@ class Runner:
         if not Path(folder).is_dir():
             return self._done(job, f"failed ({why}): folder {job.folder} does not exist", now, pane=None, window=None)
         session = str(uuid.uuid4())   # chosen here, so the run's session is known whatever happens to its tab
-        command = (f"claude --session-id {session} -n {shlex.quote(tab_name(job.name))} "
-                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}")
+        prompt = fresh_prompt(job.name, job.prompt, read_state(self.home).get(job.name, {}))
+        command = (f"claude --session-id {session}{model_flag(job.model)} -n {shlex.quote(tab_name(job.name))} "
+                   f"{prompt_arg(self.home, job.name, prompt)}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
         return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
@@ -875,7 +979,8 @@ class Runner:
                               pane=None, window=None)
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
-        command = f"claude --resume {job.session} {prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}"
+        command = (f"claude --resume {job.session}{model_flag(job.model)} "
+                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
         return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, job.session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
@@ -1037,7 +1142,7 @@ def request_run(home: Path, name: str, now: float | None = None) -> dict:
 
 
 def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
-           path: Path | None = None) -> dict:
+           path: Path | None = None, notes: str | None = None) -> dict:
     """A run's one-line outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report").
     Kept as the job's latest report; warn and fail raise the Cron alert until an ok report clears it."""
     status = str(status or "").strip().lower()
@@ -1053,7 +1158,11 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
     update_state(home, name, report=entry)
     record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
-    return {"ok": True, "name": name, "report": entry}
+    out = {"ok": True, "name": name, "report": entry}
+    if notes is not None and str(notes).strip():   # no notes: the old ones stay, the next run also gets this answer
+        runs = clean_runs(read_state(home).get(name, {}).get("runs"))
+        out["notes"] = set_notes(home, name, notes, entry["at"], runs[-1].get("session") if runs else None, by="run")
+    return out
 
 
 def scheduler_alive(home: Path, now: float | None = None) -> bool:
@@ -1246,7 +1355,7 @@ def loop(cfg) -> int:
 
 
 def cli(cfg, args) -> int:
-    """`agent-tower cron [list|add|rm|pause|unpause|run|queue|peek]`."""
+    """`agent-tower cron [list|add|rm|pause|unpause|run|queue|peek|notes]`."""
     action = args.action
     if action is None:
         return loop(cfg)
@@ -1267,7 +1376,7 @@ def cli(cfg, args) -> int:
                   file=sys.stderr)
             return 2
         out = add_job(args.name, args.when, args.prompt, mode=args.mode, folder=args.folder, session=args.session,
-                      paused=args.paused)
+                      paused=args.paused, model=args.model)
     elif action == "save":
         try:
             out = save_job(json.loads(sys.stdin.read()), home=cfg.home)
@@ -1277,6 +1386,15 @@ def cli(cfg, args) -> int:
         out = remove_job(args.name or "", home=cfg.home)
     elif action in ("pause", "unpause"):
         out = pause_job(args.name or "", action == "pause")
+    elif action == "notes":
+        if not any(j.name == args.name for j in load_jobs()[0]):
+            out = {"ok": False, "error": f"no valid job named {args.name!r}"}
+        elif sys.stdin.isatty():
+            notes = clean_notes(read_state(cfg.home).get(args.name or "", {}).get("notes"))
+            print((notes or {}).get("text", ""))
+            return 0
+        else:
+            out = {"ok": True, "notes": set_notes(cfg.home, args.name, sys.stdin.read())}
     elif action == "queue":
         out = request_run(cfg.home, args.name or "")
     elif action == "run":
