@@ -15,17 +15,16 @@
       <button type="button" class="phone-tab-group-4" data-color="4" data-key="5" aria-keyshortcuts="5" aria-label="Green" title="Green (5)" aria-pressed="false"></button>
     </div>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
-    <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
-    <button type="button" data-action="split-down" data-key="b" aria-keyshortcuts="B"><span>Split top / bottom</span><kbd>B</kbd></button>
     <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U"><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
     <button type="button" data-action="web-view" data-key="v" aria-keyshortcuts="V" hidden><span>Show terminal</span><kbd>V</kbd></button>
     <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
-    <button type="button" data-action="notify-test" data-key="t" aria-keyshortcuts="T" hidden><span>Send a test notification</span><kbd>T</kbd></button>
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
     <button type="button" data-action="ungroup" data-key="o" aria-keyshortcuts="O" hidden><span>Take out of group</span><kbd>O</kbd></button>
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
     <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
+    <button type="button" class="phone-tab-danger" data-action="close-learnings" data-key="l" aria-keyshortcuts="L" hidden><span>Close with learnings</span><kbd>L</kbd></button>
+    <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
     <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
   </div>
   <form class="phone-tab-rename" hidden>
@@ -636,6 +635,10 @@
     model.hidden = !model.textContent
     menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
     menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
+    // Close with learnings: its agent runs /learnings first, then the tab closes; while it waits, it can be stopped.
+    const learnable = windows[index].learnings && windows[index].agent && windows.length > 1
+    menu.querySelector('[data-action="close-learnings"]').hidden = !learnable || windows[index].closing
+    menu.querySelector('[data-action="keep-open"]').hidden = !windows[index].closing
     // The agent's questions for the user (questions-panel.js): answer the open ones, or ask for them.
     const questionsButton = menu.querySelector('[data-action="questions"]')
     questionsButton.hidden = !windows[index].questions && !windows[index].agent
@@ -862,21 +865,11 @@
   menu.addEventListener('keydown', event => {
     if (options.hidden || event.ctrlKey || event.metaKey || event.altKey || event.target.matches('input, textarea')) return
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
-    const button = options.querySelector(`[data-key="${CSS.escape(key)}"]`)
+    // Two items can share a key when only one shows at a time (L: close with learnings / keep tab open).
+    const button = options.querySelector(`[data-key="${CSS.escape(key)}"]:not([hidden])`)
+      ?? options.querySelector(`[data-key="${CSS.escape(key)}"]`)
     if (!button) return
     event.preventDefault()
-    // T is hidden until the push check (refreshPushState) says this device is subscribed: a T pressed while
-    // that check still runs, often half a second on the first open, waits for it instead of being lost.
-    if (button.hidden && button.dataset.action === 'notify-test') {
-      if (testWaiting) return   // one test per wait, however often T is pressed
-      testWaiting = true
-      const id = menuId
-      pushState.then(() => {
-        testWaiting = false
-        if (menu.open && menuId === id && !options.hidden && !button.hidden && !button.disabled) button.click()
-      })
-      return
-    }
     if (!button.disabled && !button.hidden) button.click()
   })
 
@@ -949,8 +942,6 @@
       perform(menuId, 'close_group', { confirmed: true, windows: groupToClose })
     } else if (action === 'notify') {
       togglePush()
-    } else if (action === 'notify-test') {
-      pushRequest('/push/test', {}).then(data => flash(data.sent ? 'Test notification sent' : (data.reason || data.error || 'Not sent')))
     } else {
       perform(menuId, action)
     }
@@ -1919,7 +1910,7 @@
       openMenu(active.id)
       if (!menu.open) return
       focusTerminalOnClose = true   // opened from the keyboard, so Esc goes back to typing
-      if (!arg) return              // the whole menu: its letter keys (R, N, S, B, U, X) pick an item
+      if (!arg) return              // the whole menu: its letter keys (R, N, U, X, L) pick an item
       const button = options.querySelector(`[data-action="${arg}"]`)
       if (button.disabled) menu.close()
       else button.click()
@@ -1962,10 +1953,9 @@
   let pushKey = null        // the Tower's key, fetched when the menu opens so a tap can subscribe straight away
   let pushOn = false
   let pushChecked = false   // this page has re-registered its subscription with the Tower once
-  let pushState = Promise.resolve()   // the queue of showPushState() runs; a T pressed before it ends waits for it
-  let testWaiting = false             // a T is waiting for pushState
+  let pushState = Promise.resolve()   // the queue of showPushState() runs
   function refreshPushState() {
-    // One check at a time, so a T waits for every check started before it, the device's re-registration included.
+    // One check at a time.
     pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
     return pushState
   }
@@ -1993,7 +1983,6 @@
   }
   async function showPushState() {
     const button = menu.querySelector('[data-action="notify"]')
-    const test = menu.querySelector('[data-action="notify-test"]')
     const label = button.querySelector('span')
     if (!pushSupported) {
       button.disabled = true
@@ -2002,7 +1991,6 @@
       if (isIOS && window.isSecureContext) {
         label.textContent = '🔕 Notifications: add this page to the Home Screen first'
       }
-      test.hidden = test.disabled = true
       return
     }
     const registration = await swReady
@@ -2020,7 +2008,6 @@
     pushOn = Boolean(subscription) && Notification.permission === 'granted'
     button.disabled = false
     label.textContent = pushOn ? '🔕 Turn off notifications on this device' : '🔔 Turn on notifications on this device'
-    test.hidden = test.disabled = !pushOn
   }
   function togglePush() {
     if (pushOn) return turnOffPush()
