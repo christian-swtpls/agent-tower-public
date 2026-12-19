@@ -7,6 +7,7 @@
 # Env: DELEGATE_SESSION (tmux session, default: the current one), DELEGATE_CMD (default: claude),
 #      DELEGATE_PARENT (the supervisor's tower session key, default: `agent-tower whoami`; the browser bar groups
 #      the new tab with its supervisor's tab by it, through AGENT_TOWER_PARENT in the new tab's environment)
+# Only with the user's yes (SKILL.md). Each tab is logged in ~/.local/state/agent-tower/delegations.tsv.
 set -euo pipefail
 name=${1:?tab name}; brief=${2:?brief file}; dir=${3:-$PWD}
 [ -s "$brief" ] || { echo "brief file is empty or missing: $brief" >&2; exit 2; }
@@ -24,6 +25,9 @@ env_args=()
 # -d keeps focus where it is; the window outlives the session (exec bash) so its output stays readable.
 tmux new-window -d "${env_args[@]}" -t "$sess" -n "$name" -c "$dir" \
   "bash -lc '$cmd -n $name \"\$(cat $(printf %q "$brief"))\"; exec bash'"
+# One line per tab in a log, so the user can see who opened which tab and when.
+log="${XDG_STATE_HOME:-$HOME/.local/state}/agent-tower/delegations.tsv"
+mkdir -p "$(dirname "$log")" && printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${parent:--}" "$sess" "$name" "$brief" >>"$log" || true
 # Check it really started working: the prompt footer shows "esc to interrupt" while a turn runs.
 for _ in $(seq 1 20); do
   sleep 3
