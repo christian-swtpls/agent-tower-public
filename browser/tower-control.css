@@ -424,7 +424,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 
 /* Mutes (🔕): a row's mute menu, muted rows folded at the bottom of Waiting on you */
 .tc-need .tc-mute { flex: none; }
-.tower-control .tc-mute-btn { font-size: 13px; opacity: .45; filter: grayscale(1); }
+.tower-control .tc-mute-btn { font-size: 14px; opacity: .75; }
 .tc-need:hover .tc-mute-btn, .tower-control .tc-mute-btn[aria-expanded="true"] { opacity: 1; filter: none; }
 .tc-menu-title { padding: 6px 10px 4px; font-size: 11px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .05em; }
 .tc-muted-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid #3a321a; font-size: 13px; }
