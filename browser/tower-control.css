@@ -321,7 +321,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   .tc-job-when { grid-column: 2 / 4; grid-row: 3; }
   .tc-job-line .tc-menu { grid-column: 4; grid-row: 1; }
   .tc-job-line .tc-del-btn { grid-column: 4; grid-row: 2 / 4; }
-  .tc-job-details, .tc-act { padding-left: 4px; }
+  .tc-job-details, .tc-act, .tc-fu { padding-left: 4px; }
 }
 
 /* A visible delete on each job (two steps, as in the edit form) */
@@ -352,6 +352,16 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-act-other-form { display: flex; gap: 8px; }
 .tc-act-other-form input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c;
   background: #0b0d10; color: #e6e9ee; font: 14px system-ui, sans-serif; }
+.tc-fu { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 12px 26px; font-size: 13px; }
+.tc-fu-btn { align-self: flex-start; }
+.tower-control button.tc-fu-btn { border-style: dashed; color: #b9bec6; }
+.tc-fu-form { display: flex; gap: 8px; align-items: center; }
+.tc-fu-form input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c;
+  background: #0b0d10; color: #e6e9ee; font: 16px system-ui, sans-serif; }   /* 16px: iOS does not zoom in */
+.tower-control button.tc-fu-mic { min-width: 36px; }
+.tower-control button.tc-listening { border-color: #e5534b; color: #ffb3ae; animation: tc-listen 1.2s ease-in-out infinite; }
+@keyframes tc-listen { 50% { box-shadow: 0 0 0 4px rgba(229, 83, 75, .25); } }
+.tc-act + .tc-fu { margin-top: -4px; }
 .tc-act-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 9px;
   border: 1px solid #5a4b22; background: #1d1a12; color: #f5d37a; }
 .tc-act-stale span { flex: 1; min-width: 12em; }

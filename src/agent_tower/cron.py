@@ -105,6 +105,8 @@ DECISIONS_HANDED = 10     # the newest decisions every fresh run is told about
 TYPED_MAX = 700           # a longer decision is typed as a pointer to `agent-tower cron decision`
 ACTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 OTHER = "other"           # the action id of "Something else…"
+FOLLOWUP = "followup"     # the action of a decision the user wrote with "Follow up…" (#45), with or without a report
+FOLLOWUP_WHY = "follow-up"   # the `why` of the fresh run a follow-up starts when the run's tab is closed
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")   # an alias (opus, sonnet, haiku, fable) or a model id
 
 Tmux = Callable[..., str]
@@ -947,19 +949,22 @@ def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
 
 
 def _decision_line(d: dict) -> str:
-    what = f"wrote: {d['text']}" if d.get("action") == OTHER else f"chose {d.get('label')!r} ({d.get('kind')})"
+    what = f"wrote: {d['text']}" if d.get("action") == OTHER else \
+        f"asked as a follow-up: {d.get('text', '')}" if d.get("action") == FOLLOWUP else \
+        f"chose {d.get('label')!r} ({d.get('kind')})"
     line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}"
     if d.get("instruction"):
         line += f" — instruction: {d['instruction']}"
-    if d.get("text") and d.get("action") != OTHER:
+    if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP):
         line += f" — their note: {d['text']}"
     return line
 
 
-def decisions_text(st: dict, now: float | None = None) -> str:
-    """What a new run must know of the user's clicks: the decisions not carried out yet (do them first), the latest
-    ones (never ask again or contradict them), and the last report's actions nobody chose yet."""
-    decisions = clean_decisions(st.get("decisions"))
+def decisions_text(st: dict, now: float | None = None, leave_out: tuple = ()) -> str:
+    """What a new run must know of the user's clicks and follow-ups: the decisions not carried out yet (do them first),
+    the latest ones (never ask again or contradict them), and the last report's actions nobody chose yet. `leave_out`:
+    numbers of decisions the prompt gives elsewhere (a follow-up run's task)."""
+    decisions = [d for d in clean_decisions(st.get("decisions")) if d["n"] not in leave_out]
     parts = []
     pending = [d for d in decisions if d.get("status") in ("pending", "queued")]
     if pending:
@@ -968,12 +973,12 @@ def decisions_text(st: dict, now: float | None = None) -> str:
             lines.append(_decision_line(d))
             if d.get("summary"):
                 lines.append(f"   (the run it came from had found: {d['summary']})")
-        parts.append("The user chose this on a suggested action and it is not carried out yet. Do it first; the click "
-                     "is their go for exactly this, nothing more:\n" + "\n".join(lines))
+        parts.append("The user asked for this (a click on a suggested action, or a follow-up they wrote) and it is not "
+                     "carried out yet. Do it first; it is their go for exactly this, nothing more:\n" + "\n".join(lines))
     done = [d for d in decisions if d not in pending][-DECISIONS_HANDED:]
     if done:
-        parts.append("Earlier decisions of the user on suggested actions (newest last; never ask again or contradict "
-                     "them):\n" + "\n".join(_decision_line(d) for d in done))
+        parts.append("Earlier decisions of the user on suggested actions and follow-ups (newest last; never ask again or "
+                     "contradict them):\n" + "\n".join(_decision_line(d) for d in done))
     rep = clean_report(st.get("report"), now)
     still = open_actions(rep)
     if still:
@@ -1039,6 +1044,66 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
                  "every agreement, appointment, address, amount, id and promise that is not finished yet, word for "
                  "word where it matters; drop only what is done. Short, at most a few hundred words.")
     return "\n\n".join(parts)
+
+
+def pending_followups(st: dict) -> list[dict]:
+    return [d for d in clean_decisions(st.get("decisions"))
+            if d.get("action") == FOLLOWUP and d.get("status") in ("pending", "queued")]
+
+
+FOLLOWUP_HEAD = "(Follow-up of cron job "   # cron_tidy: a prompt that starts so came from cron, not from the user
+
+
+def _followup_task(name: str, st: dict) -> tuple[str, tuple]:
+    asked = pending_followups(st)
+    lines = [f"#{d['n']} ({_stamp(_num(d.get('at')))}): {d.get('text', '')}" for d in asked]
+    return ("The user's follow-up" + ("s" if len(asked) > 1 else "") + ", your task (their go for exactly this, "
+            "nothing more; a question gets an answer, not an action):\n" + "\n".join(lines or ["(none left)"]),
+            tuple(d["n"] for d in asked))
+
+
+def followup_report(name: str) -> str:
+    return ("When you are done, answer with a report: "
+            f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
+            f'answer or what you did>", {REPORT_HOW}). Pass notes="<the whole handover, rewritten>" only if this '
+            "changed something the job's next run must know; leave notes out otherwise, so the old ones stay.")
+
+
+def followup_prompt(name: str, prompt: str, st: dict | None = None) -> str:
+    """The prompt of a fresh session a follow-up starts (#45): the job as context (its prompt labelled as such, the
+    notes, the last report, the decisions), the user's text as the task. Not the scheduled task."""
+    st = st or {}
+    c = carried(st)
+    notes, prev, answer = c["notes"], c["previous"], c["answer"]
+    parts = [f"{FOLLOWUP_HEAD}{name!r}. The user asks something about this job; this is NOT its scheduled run. This is a "
+             "fresh session: you know nothing of earlier runs except what is handed on below.)",
+             f"The job's scheduled task, for context only (do not run it again unless the user asks for that):\n"
+             f"{prompt.strip()}"]
+    if notes:
+        who = "set by hand" if notes["by"] == "hand" else "from a run"
+        parts.append(f"Handover notes ({who}, {_stamp(notes['at'])}):\n{notes['text']}")
+    if answer:
+        parts.append(f"The previous run ({_stamp(_num(prev['at']))}) left no notes. Its last answer was:\n{answer}")
+    rep = clean_report(st.get("report"))
+    if rep:
+        parts.append(f"The last report ({_stamp(_num(rep.get('at')))}, {rep['status']}): {rep.get('message', '')}"
+                     + (f"\n{rep['summary']}" if rep.get("summary") else ""))
+    task, given = _followup_task(name, st)
+    decided = decisions_text(st, leave_out=given)
+    if decided:
+        parts.append(decided)
+    parts.append(task)
+    parts.append(followup_report(name))
+    return "\n\n".join(parts)
+
+
+def followup_hint(name: str, st: dict | None = None) -> str:
+    """A follow-up for a resume job's own session: the user's text as the task, with the decisions, never its prompt."""
+    st = st or {}
+    task, given = _followup_task(name, st)
+    decided = decisions_text(st, leave_out=given)
+    return (f"{FOLLOWUP_HEAD}{name!r}: this is not its scheduled run.)\n\n" + (decided + "\n\n" if decided else "")
+            + task + "\n\n" + followup_report(name))
 
 
 def model_flag(model: str | None) -> str:
@@ -1205,7 +1270,8 @@ class Runner:
         if not Path(folder).is_dir():
             return self._done(job, f"failed ({why}): folder {job.folder} does not exist", now, pane=None, window=None)
         session = str(uuid.uuid4())   # chosen here, so the run's session is known whatever happens to its tab
-        prompt = fresh_prompt(job.name, job.prompt, read_state(self.home).get(job.name, {}))
+        st = read_state(self.home).get(job.name, {})
+        prompt = followup_prompt(job.name, job.prompt, st) if why == FOLLOWUP_WHY else fresh_prompt(job.name, job.prompt, st)
         command = (f"claude --session-id {session}{model_flag(job.model)} -n {shlex.quote(tab_name(job.name))} "
                    f"{prompt_arg(self.home, job.name, prompt)}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
@@ -1213,12 +1279,16 @@ class Runner:
         return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
 
+    @staticmethod
+    def _resume_prompt(job: Job, st: dict, why: str) -> str:
+        return followup_hint(job.name, st) if why == FOLLOWUP_WHY else with_report_hint(job.name, job.prompt, st)
+
     def _resume(self, job: Job, now: float, why: str) -> str:
         record = find_session(self.db_path, job.session)
         pane = open_pane_of(record, self.tmux)
         st = read_state(self.home).get(job.name, {})
         if pane:
-            text = " ".join(with_report_hint(job.name, job.prompt, st).split())   # typed into a live prompt: one line
+            text = " ".join(self._resume_prompt(job, st, why).split())   # typed into a live prompt: one line
             update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
                          pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
             record_run(self.home, job.name, now, session=job.session, result=f"waiting ({why}) for {pane} to be idle",
@@ -1258,7 +1328,7 @@ class Runner:
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
         command = (f"claude --resume {job.session}{model_flag(job.model)} "
-                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt, st))}")
+                   f"{prompt_arg(self.home, job.name, self._resume_prompt(job, st, why))}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
         hand_over(self.home, job.name, now)
         return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, job.session, pane=pane, window=window,
@@ -1293,10 +1363,18 @@ class Scheduler:
         # Always, even with no jobs yet: a session that adds the first job sees at once that a scheduler runs.
         update_state(self.runner.home, HEARTBEAT, pid=os.getpid(), at=now)
         fired = []
-        for job in self.jobs:   # "run now" from the browser bar's cron list (request_run)
-            if state.get(job.name, {}).get("run_requested"):
-                update_state(self.runner.home, job.name, run_requested=None)
-                fired.append((job.name, self.runner.run(job, now, why="by hand")))
+        for job in self.jobs:   # "run now" from the browser bar's cron list, or a follow-up (request_run)
+            st = state.get(job.name, {})
+            if st.get("run_requested"):
+                why = st.get("run_why") or "by hand"
+                if why == FOLLOWUP_WHY:
+                    if not pending_followups(st):   # a run started since took it (decisions_text): nothing left
+                        update_state(self.runner.home, job.name, run_requested=None, run_why=None)
+                        continue
+                    if still_working(st, self.runner.tmux, now):
+                        continue   # queued, not skipped: it starts once the working run is done
+                update_state(self.runner.home, job.name, run_requested=None, run_why=None)
+                fired.append((job.name, self.runner.run(job, now, why=why)))
         minute = int(now // 60 * 60)
         if minute == self._checked:
             return fired
@@ -1410,12 +1488,13 @@ def acquire_lock(home: Path):
     return fh
 
 
-def request_run(home: Path, name: str, now: float | None = None) -> dict:
+def request_run(home: Path, name: str, now: float | None = None, why: str | None = None) -> dict:
     """Ask the running scheduler to run the job at its next tick (within TICK_S): the browser bar's "run now",
-    which runs outside tmux and so cannot open tabs itself."""
+    which runs outside tmux and so cannot open tabs itself. `why` FOLLOWUP_WHY: a follow-up's run, which waits while
+    a run works instead of being skipped, and is no run of the scheduled task."""
     if not any(j.name == name for j in load_jobs()[0]):
         return {"ok": False, "error": f"no valid job named {name!r}"}
-    update_state(home, name, run_requested=now or time.time())
+    update_state(home, name, run_requested=now or time.time(), run_why=why)
     alive = scheduler_alive(home, now)
     return {"ok": True, "queued": name, **({} if alive else {"warning": "no scheduler runs: open the Tower home tab"})}
 
@@ -1557,6 +1636,37 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
                      "link": "Opened.", "dismiss": "Marked as handled."}[action["kind"]]}
 
 
+def follow_up(home: Path, name: str, text: str | None, now: float | None = None, by: str = "user",
+              spawn: Callable[..., None] | None = None) -> dict:
+    """"Follow up…" on a job (#45): the user's question or command with the job as context. Stored as a numbered
+    decision (pending), with or without a report or open actions, and closes none of them. Delivered like a do
+    choice by a detached `agent-tower cron deliver NAME N`: typed into the last run's open tab, else a fresh session
+    (`followup_prompt`)."""
+    now = now or time.time()
+    text = _clip("".join(c for c in str(text or "") if c.isprintable() or c == "\n"), CHOICE_TEXT_MAX)
+    if not text:
+        return {"ok": False, "text": "Write or say what you want to ask or have done."}
+    if not any(j.name == name for j in load_jobs()[0]):
+        return {"ok": False, "gone": True, "text": "That job is gone (removed or renamed)."}
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.setdefault(name, {})
+        n = int(_num(st.get("decision_seq"))) + 1
+        decision = {"n": n, "action": FOLLOWUP, "label": "Follow-up", "kind": "do", "text": text, "at": now, "by": by,
+                    "status": "pending"}
+        rep = clean_report(st.get("report"), now)
+        if rep and rep.get("summary"):
+            decision["summary"] = rep["summary"]
+        st["decision_seq"] = n
+        st["decisions"] = (clean_decisions(st.get("decisions")) + [decision])[-DECISIONS_KEPT:]
+        _write_state(home, state)
+    write_log(home, name, f"follow-up #{n}: {text}"[:300], now)
+    (spawn or _spawn)("deliver", name, str(n))
+    return {"ok": True, "decision": decision,
+            "text": "Sent: the agent gets it as soon as it is idle, or a fresh session starts with it."}
+
+
 def find_decision(home: Path, name: str, n: int) -> dict | None:
     return next((d for d in clean_decisions(read_state(home).get(name, {}).get("decisions")) if d["n"] == n), None)
 
@@ -1564,6 +1674,15 @@ def find_decision(home: Path, name: str, n: int) -> dict | None:
 def decision_message(name: str, d: dict, full: bool = False) -> str:
     """What is typed into the run's session: one line (a newline in an agent's input box can submit it). Too long, it
     names the command that shows the whole decision."""
+    if d.get("action") == FOLLOWUP:
+        head = f"[follow-up #{d['n']} · {name}] "
+        tail = (" This is the user's go for exactly that, nothing more; a question gets an answer, not an action. When "
+                f'it is done, report again with cron_jobs(action="report", name={json.dumps(name)}, …).')
+        text = " ".join((head + f"The user asks, with this job as context: {d.get('text', '')}" + tail).split())
+        if full or len(text) <= TYPED_MAX:
+            return text
+        return " ".join((head + "The user wrote a long follow-up. Read it with: "
+                         f"agent-tower cron decision {shlex.quote(name)} {d['n']}" + tail).split())
     head = f"[action #{d['n']} · {name}] "
     if d.get("action") == OTHER:
         body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
@@ -1601,9 +1720,15 @@ def deliver(home: Path, db_path: Path, name: str, n: int, tmux: Tmux = run_tmux,
     if d is None or d.get("status") != "pending":
         return "gone"
     st = read_state(home).get(name, {})
-    run = next((r for r in clean_runs(st.get("runs"))
-                if isinstance(r.get("report"), dict) and _num(r["report"].get("at")) == d["run_at"]), None)
-    session = (run or {}).get("session")
+    followup = d.get("action") == FOLLOWUP
+    if followup:   # the job's own session (resume), else its last run's
+        job = next((j for j in load_jobs()[0] if j.name == name), None)
+        runs = [r for r in clean_runs(st.get("runs")) if r.get("session")]
+        session = job.session if job and job.mode == "resume" else (runs[-1]["session"] if runs else None)
+    else:
+        run = next((r for r in clean_runs(st.get("runs"))
+                    if isinstance(r.get("report"), dict) and _num(r["report"].get("at")) == d.get("run_at")), None)
+        session = (run or {}).get("session")
     pane = open_pane_of(find_session(db_path, session), tmux) if session else None
     if pane:
         if type_text is None:
@@ -1614,7 +1739,7 @@ def deliver(home: Path, db_path: Path, name: str, n: int, tmux: Tmux = run_tmux,
             write_log(home, name, f"decision #{n} typed into its run's tab {pane}")
             return "sent"
     _set_decision(home, name, n, status="queued")
-    out = request_run(home, name)
+    out = request_run(home, name, why=FOLLOWUP_WHY if followup else None)
     write_log(home, name, f"decision #{n}: " + ("a fresh run is queued with it" if out.get("ok") else
                                                  f"left for the next run ({out.get('error')})"))
     return "queued" if out.get("ok") else "gone"
@@ -1907,6 +2032,13 @@ def cli(cfg, args) -> int:
         else:
             out = choose(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""),
                          text=click.get("text"), confirm=click.get("confirm") is True)
+    elif action == "followup":   # "Follow up…" in Tower control: {"text"} on stdin
+        try:
+            ask = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            ask = None
+        out = follow_up(cfg.home, args.name or "", ask.get("text")) if isinstance(ask, dict) else \
+            {"ok": False, "text": "not a follow-up"}
     elif action in ("deliver", "decision"):
         try:
             n = int(args.extra or "")

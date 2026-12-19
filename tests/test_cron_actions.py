@@ -5,7 +5,7 @@ import os
 import pytest
 
 from agent_tower import cron, cron_tidy, push
-from test_cron import SID, FakeTmux, IDLE, job, prompt_of
+from test_cron import SID, BUSY, FakeTmux, IDLE, job, prompt_of
 from test_push import Service, browser, decrypt
 
 ACTIONS = [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In chat 7 reply to Cristina: 'Yes, Sunday 17:00 works.'"},
@@ -279,3 +279,120 @@ def test_a_stale_push_button_sends_the_user_to_the_card(cfg, jobs, conn):
     tap = push.press(conn, push_id, "cron:a4", now=2100.0, spawn=lambda *a: None, home=cfg.home)
     assert not tap["ok"] and "Open its card" in tap["text"]
     assert cron.read_state(cfg.home)["hi"].get("decisions") is None
+
+
+# ---- follow-up (#45) -----------------------------------------------------------------------------------------------
+
+def test_a_follow_up_is_a_decision_with_or_without_a_report_and_closes_nothing(cfg, jobs):
+    calls, spawn = spawned()
+    assert not cron.follow_up(cfg.home, "hi", "   ", spawn=spawn)["ok"] and not calls
+    assert cron.follow_up(cfg.home, "gone", "what?", spawn=spawn)["gone"]
+    out = cron.follow_up(cfg.home, "hi", "What did Jonas answer?", now=900.0, spawn=spawn)   # no report yet
+    assert out["ok"] and out["decision"]["n"] == 1 and calls == [("deliver", "hi", "1")]
+    reported(cfg)
+    out = cron.follow_up(cfg.home, "hi", "Lower the price to 850", now=1200.0, spawn=spawn)
+    d = out["decision"]
+    assert d["n"] == 2 and d["action"] == cron.FOLLOWUP and d["status"] == "pending"
+    assert d["text"] == "Lower the price to 850" and d["summary"].startswith("Cristina offers 900.")
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["decision_seq"] == 2 and [x["n"] for x in st["decisions"]] == [1, 2]
+    assert all(a["state"] == "open" for a in st["report"]["actions"])   # the report's actions still wait
+    assert cron.choose(cfg.home, "hi", 1100.0, "a1", now=1300.0, spawn=spawn)["ok"]
+
+
+def test_the_cli_takes_a_follow_up_on_stdin(cfg, jobs, monkeypatch, capsys):
+    import io
+    import argparse
+    monkeypatch.setattr(cron, "_spawn", lambda *a: None)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"text": "status?"})))
+    args = argparse.Namespace(action="followup", name="hi", extra=None)
+    assert cron.cli(cfg, args) == 0
+    assert json.loads(capsys.readouterr().out)["decision"]["text"] == "status?"
+
+
+def test_a_follow_up_is_typed_into_the_last_runs_open_tab(cfg, jobs, monkeypatch):
+    reported(cfg)
+    cron.follow_up(cfg.home, "hi", "What did Jonas answer?", now=1200.0, spawn=lambda *a: None)
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    monkeypatch.setattr(cron, "find_session", lambda db, sid: {"tmux_pane": "%7", "pid": os.getpid(), "ended_at": None}
+                        if sid == SID else None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    typed = []
+    assert cron.deliver(cfg.home, cfg.db, "hi", 1, tmux,
+                        type_text=lambda pane, text, timeout: typed.append((pane, text)) or True) == "sent"
+    [(pane, text)] = typed
+    assert pane == "%7" and text.startswith("[follow-up #1 · hi] The user asks, with this job as context: What did")
+    assert "\n" not in text and 'cron_jobs(action="report", name="hi"' in text
+    assert text.startswith(cron_tidy.FOLLOWUP_PROMPT)
+    assert cron.find_decision(cfg.home, "hi", 1)["status"] == "sent"
+    assert "x" * 900 in cron.decision_message("hi", {**cron.find_decision(cfg.home, "hi", 1), "text": "x" * 900},
+                                              full=True)
+    assert "agent-tower cron decision hi 1" in cron.decision_message("hi", {"n": 1, "action": cron.FOLLOWUP,
+                                                                              "text": "x" * 900})
+
+
+def test_with_the_tab_closed_a_follow_up_starts_a_fresh_session_with_the_job_as_context(cfg, jobs, tmp_path,
+                                                                                       monkeypatch):
+    reported(cfg)
+    assert cron.choose(cfg.home, "hi", 1100.0, "later", now=1150.0, spawn=lambda *a: None)["ok"]
+    cron.set_notes(cfg.home, "hi", "Cristina: 900, Sunday 17:00 open.", now=1160.0)
+    cron.follow_up(cfg.home, "hi", "Lower the price to 850 and tell everyone", now=1200.0, spawn=lambda *a: None)
+    monkeypatch.setattr(cron, "find_session", lambda db, sid: None)
+    assert cron.deliver(cfg.home, cfg.db, "hi", 2, FakeTmux(), type_text=lambda *a, **k: pytest.fail("typed")) \
+        == "queued"
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["run_requested"] and st["run_why"] == cron.FOLLOWUP_WHY
+    tmux = FakeTmux()
+    fired = cron.Scheduler(cron.Runner(cfg.home, cfg.db, tmux), jobs).tick(now=3000.0)
+    assert fired and "started (follow-up)" in fired[0][1]
+    prompt = prompt_of(tmux)
+    assert prompt.startswith(cron_tidy.cron.FOLLOWUP_HEAD) and "NOT its scheduled run" in prompt
+    assert "Task:\nsay hi and stop" not in prompt                                   # the task, but only as context
+    assert "for context only (do not run it again unless the user asks for that):\nsay hi and stop" in prompt
+    assert "Cristina: 900, Sunday 17:00 open." in prompt                           # notes
+    assert "3 offers for the piano" in prompt and "Cristina offers 900." in prompt  # the last report
+    assert "chose 'Not now' (dismiss)" in prompt                                  # earlier decisions
+    assert prompt.count("Lower the price to 850") == 1                            # the text once, as the task
+    assert prompt.index("Lower the price") > prompt.index("for context only")
+    assert "your task" in prompt and 'cron_jobs(action="report", name="hi"' in prompt
+    assert cron.find_decision(cfg.home, "hi", 2)["status"] == "handed"
+    assert not cron.read_state(cfg.home)["hi"].get("run_requested")
+    assert cron.listing(cfg.home, FakeTmux(), now=3000.0)["jobs"][0]["decisions"][0]["action"] == cron.FOLLOWUP
+
+
+def test_a_follow_up_waits_while_a_run_works_and_is_dropped_once_a_run_took_it(cfg, jobs, tmp_path, monkeypatch):
+    cron.follow_up(cfg.home, "hi", "status?", now=1200.0, spawn=lambda *a: None)
+    monkeypatch.setattr(cron, "find_session", lambda db, sid: None)
+    cron.deliver(cfg.home, cfg.db, "hi", 1, FakeTmux())
+    cron.update_state(cfg.home, "hi", pane="%9", started=0.0)
+    tmux = FakeTmux()
+    tmux.panes["%9"] = ("claude", BUSY)
+    sched = cron.Scheduler(cron.Runner(cfg.home, cfg.db, tmux), jobs)
+    assert sched.tick(now=3000.0) == []                       # queued, not skipped
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["run_requested"] and "skipped" not in st
+    cron.hand_over(cfg.home, "hi", 3010.0)                    # the working run's successor got it in its prompt
+    tmux.panes["%9"] = ("claude", IDLE)
+    assert sched.tick(now=3020.0) == [] and not cron.read_state(cfg.home)["hi"].get("run_requested")
+
+
+def test_a_scheduled_run_after_a_follow_up_is_told_about_it(cfg, jobs, tmp_path):
+    cron.follow_up(cfg.home, "hi", "Also ask about the bench", now=1200.0, spawn=lambda *a: None)
+    tmux = FakeTmux()
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=3000.0)
+    prompt = prompt_of(tmux)
+    assert "asked as a follow-up: Also ask about the bench" in prompt and "Do it first" in prompt
+    assert "Task:\nsay hi and stop" in prompt
+
+
+def test_a_resume_job_gets_the_follow_up_not_its_prompt(cfg):
+    st = {"decisions": [{"n": 3, "action": cron.FOLLOWUP, "text": "status?", "at": 5.0, "status": "queued"}]}
+    text = cron.Runner._resume_prompt(job(session=SID, mode="resume"), st, cron.FOLLOWUP_WHY)
+    assert text.startswith(cron.FOLLOWUP_HEAD) and "status?" in text and "say hi and stop" not in text
+    assert text.count("status?") == 1
+
+
+def test_tidy_does_not_count_a_follow_up_as_taking_over(cfg):
+    for prefix in (cron_tidy.FOLLOWUP_PROMPT, cron.FOLLOWUP_HEAD):
+        assert prefix.startswith(("[", "("))

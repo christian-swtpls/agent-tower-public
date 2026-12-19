@@ -37,6 +37,7 @@ UNREAD_S = 24 * 3600
 KEEP_PER_JOB = 3
 RUN_PROMPT = "(Scheduled run of cron job "   # cron.with_report_hint's last line: this prompt came from cron
 ACTION_PROMPT = "[action #"                  # cron.decision_message: the user's click, typed in by cron
+FOLLOWUP_PROMPT = "[follow-up #"             # cron.decision_message: the user's follow-up, typed in by cron
 
 
 def cron_panes(tmux: cron.Tmux) -> list[dict]:
@@ -60,7 +61,8 @@ def taken_over(conn: sqlite3.Connection, key: str) -> bool:
         except (TypeError, ValueError, AttributeError):
             return True
         if prompt and not prompt.startswith(SYNTHETIC_PROMPT_PREFIXES):
-            return RUN_PROMPT not in prompt and not prompt.startswith(ACTION_PROMPT)
+            return RUN_PROMPT not in prompt and not prompt.startswith((ACTION_PROMPT, FOLLOWUP_PROMPT,
+                                                                       cron.FOLLOWUP_HEAD))
     return True   # no prompt seen: not known to be a cron run
 
 

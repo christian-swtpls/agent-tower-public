@@ -7,7 +7,9 @@
 //             `agent-tower cron peek`), the add/edit form with the next runs as you type, problems in jobs.toml, and
 //             the run log folded into one line. Under a job's line, its latest report's summary (folded) and
 //             suggested actions as buttons, with "Something else…" (cron.choose through /cron action "choose"; the
-//             ⏰ tab and the Cron sub-tab count the open ones), and a visible delete with a two-step confirm.
+//             ⏰ tab and the Cron sub-tab count the open ones), "Follow up…" on every job (a question or command with
+//             the job as context, typed or dictated: cron.follow_up through /cron action "followup"), and a visible
+//             delete with a two-step confirm.
 //             A push of a run's actions opens the job here (#cron=<job>, or the service worker's tower-open-cron).
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
 //   System    the rows of `agent-tower system`
@@ -42,6 +44,9 @@
   let deleting = null       // the job whose row asks "Delete it?"
   const summariesOpen = new Set()   // jobs whose report summary is unfolded (kept across redraws)
   let choosing = {}         // job name -> { other: bool, text, stale: {action, text}, busy, note } of its actions
+  let asking = {}           // job name -> { open: bool, text, busy, note, listening } of its "Follow up…"
+  let recognition = null    // the running dictation (one at a time)
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition   // missing: no 🎤, the keyboard's own dictation still works
 
   // ---- small helpers -----------------------------------------------------------------------------
   function h(tag, props = {}, ...children) {
@@ -859,7 +864,7 @@
   }
   function reportCard(job) {
     const rep = job.report
-    if (!rep || !(rep.summary || rep.actions?.length)) return null
+    if (!rep || !(rep.summary || rep.actions?.length)) return followUp(job)
     const c = choosing[job.name] ?? {}
     const actions = rep.actions ?? []
     const open = actions.filter(a => a.state === 'open')
@@ -899,9 +904,91 @@
         + (DECISION_WORDS[decision.status] || decision.status)) : null) : null
     const gone = !open.length && !chosen && actions.length && !decision
       ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null
-    return h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
+    return [h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
       summary, buttons, other, stale, done, gone,
-      c.note ? h('p', { class: 'tc-muted tc-act-note' }, c.note) : null)
+      c.note ? h('p', { class: 'tc-muted tc-act-note' }, c.note) : null), followUp(job)]
+  }
+
+  // ---- "Follow up…" on every job: a question or command with the job as context, typed or dictated (#45) -------
+  function followUp(job) {
+    const f = asking[job.name] ?? {}
+    const field = 'fu-' + job.name
+    const asked = (job.decisions ?? []).find(d => d.action === 'followup')   // newest first
+    const waiting = asked && !(job.report && job.report.at > asked.at)         // its answer is the next report
+    const status = waiting ? h('div', { class: 'tc-act-done tc-fu-asked' },
+      h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓'), 'Asked: ', h('i', {}, asked.text),
+      h('span', { class: 'tc-muted' }, ` · ${ago(asked.at)} · ` + (DECISION_WORDS[asked.status] || asked.status))) : null
+    const form = f.open ? h('form', { class: 'tc-fu-form', onsubmit: event => { event.preventDefault(); sendFollowUp(job) } },
+      h('input', { 'data-field': field, value: f.text || '', autocomplete: 'off', enterKeyHint: 'send',
+        placeholder: 'Ask or tell the agent, with this job as context', 'aria-label': 'Follow-up for ' + job.name,
+        oninput: event => { (asking[job.name] ??= {}).text = event.target.value } }),
+      SpeechRec ? h('button', { type: 'button', class: 'tc-btn tc-small tc-fu-mic' + (f.listening ? ' tc-listening' : ''),
+        'aria-pressed': String(Boolean(f.listening)), title: f.listening ? 'Stop dictation' : 'Dictate',
+        'aria-label': f.listening ? 'Stop dictation' : 'Dictate', onclick: stop(() => listen(job)) }, f.listening ? '⏹' : '🎤') : null,
+      h('button', { type: 'submit', class: 'tc-btn tc-primary tc-small', disabled: Boolean(f.busy) }, f.busy ? 'Sending…' : 'Send'),
+      h('button', { type: 'button', class: 'tc-btn tc-small', title: 'Close', 'aria-label': 'Close the follow-up',
+        onclick: stop(() => { stopListening(); (asking[job.name] ??= {}).open = false; draw() }) }, '✕'))
+      : h('button', { type: 'button', class: 'tc-btn tc-small tc-fu-btn', 'aria-expanded': 'false',
+        title: 'Ask a question or give a command, with this job as context: its open tab gets it, else a fresh session',
+        onclick: stop(() => { Object.assign(asking[job.name] ??= {}, { open: true, note: '' }); draw()
+          view.querySelector(`[data-field="${CSS.escape(field)}"]`)?.focus() }) }, 'Follow up…')
+    return h('div', { class: 'tc-fu' }, status, form, f.note ? h('p', { class: 'tc-muted tc-act-note' }, f.note) : null)
+  }
+  async function sendFollowUp(job) {
+    const f = asking[job.name] ??= {}
+    const text = (f.text || '').trim()
+    if (!text || f.busy) return
+    stopListening()
+    f.busy = true
+    f.note = ''
+    draw()
+    try {
+      const result = await call({ action: 'followup', name: job.name, job: { text } })
+      data = result
+      loadError = ''
+      const out = result.choice || {}
+      if (out.ok) Object.assign(f, { open: false, text: '' })
+      else f.note = out.text || 'Not sent.'
+    } catch (failure) {
+      f.note = String(failure.message || failure)
+    }
+    f.busy = false
+    draw()
+  }
+  function stopListening() {
+    if (recognition) try { recognition.stop() } catch {}
+  }
+  function listen(job) {
+    if (recognition) return stopListening()
+    const f = asking[job.name] ??= {}
+    const r = new SpeechRec()
+    r.lang = navigator.language || 'en-US'
+    r.interimResults = true
+    r.continuous = true
+    const before = (f.text || '').trim()
+    r.onresult = event => {
+      const said = [...event.results].map(result => result[0].transcript).join('').trim()
+      f.text = before && said ? before + ' ' + said : before || said
+      const input = view.querySelector(`[data-field="${CSS.escape('fu-' + job.name)}"]`)
+      if (input) input.value = f.text   // no redraw: the field keeps its focus and caret
+    }
+    r.onerror = event => {
+      f.note = event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'The microphone is blocked for this page. Type, or use the keyboard\'s dictation.'
+        : event.error === 'no-speech' ? 'Heard nothing.' : 'Dictation stopped: ' + event.error
+    }
+    r.onend = () => { recognition = null; f.listening = false; draw() }
+    try {
+      r.start()
+    } catch (failure) {
+      f.note = 'Dictation did not start: ' + (failure.message || failure)
+      draw()
+      return
+    }
+    recognition = r
+    f.listening = true
+    f.note = ''
+    draw()
   }
 
   function jobMenu(job) {
