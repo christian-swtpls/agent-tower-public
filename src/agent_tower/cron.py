@@ -192,23 +192,73 @@ class Schedule:
 DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
 
+MONTH_NAMES = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _span(field: str, fmt: Callable[[int], str]) -> str | None:
+    """A cron field of numbers and ranges ("7-20", "1,15") in words ("07–20"), or None for anything else."""
+    parts = []
+    for part in field.split(","):
+        a, _, b = part.partition("-")
+        if not a.isdigit() or (b and not b.isdigit()):
+            return None
+        parts.append(f"{fmt(int(a))}–{fmt(int(b))}" if b else fmt(int(a)))
+    return ", ".join(parts)
+
+
+def _words(s: Schedule) -> str:
+    """Any schedule made of plain fields, piece by piece: "every 10 min, 07–20 h, 17–20 Dec"; the expression when a
+    field is more than numbers, ranges and */N."""
+    m, h, dom, mon, dow = s.expr.split(" ")
+    out = []
+    if m == "*":
+        out.append("every minute")
+    elif m.startswith("*/") and m[2:].isdigit():
+        out.append(f"every {m[2:]} min")
+    elif m.isdigit() and h == "*":
+        out.append(f"hourly at :{int(m):02d}")
+    elif m.isdigit() and h.isdigit():
+        out.append(f"at {int(h):02d}:{int(m):02d}")
+    else:
+        return s.expr
+    if h != "*" and not (m.isdigit() and h.isdigit()):
+        if h.startswith("*/") and h[2:].isdigit():
+            out.append(f"every {h[2:]} h")
+        else:
+            hours = _span(h, lambda x: f"{x:02d}")
+            if hours is None:
+                return s.expr
+            out.append(hours + " h")
+    days = [] if dom == "*" else [_span(dom, str)]
+    if dow != "*":
+        days.append(", ".join(DAY_NAMES[d] for d in sorted(s.dows, key=lambda d: (d + 6) % 7)))
+    if mon != "*":
+        months = _span(mon, lambda x: MONTH_NAMES[x])
+        days = [f"{' '.join(days)} {months}".strip()] if months else [None]
+    if None in days:
+        return s.expr
+    if days:
+        out.append(" ".join(days) if dom == "*" or mon != "*" else "day " + " ".join(days))
+    return ", ".join(out)
+
+
 def when_text(s: Schedule) -> str:
-    """A short reading of common schedules ("weekdays at 08:00", "every 15 min"); the expression otherwise."""
+    """A short reading of common schedules ("weekdays at 08:00", "every 15 min"), else of each field (_words)."""
     m, h, dom, mon, dow = s.expr.split(" ")
     if dom != "*" or mon != "*":
         if dom.isdigit() and mon == "*" and dow == "*" and m.isdigit() and h.isdigit():
             return f"monthly on day {dom} at {int(h):02d}:{int(m):02d}"
-        return s.expr
+        return _words(s)
     if h == "*" and dow == "*":
         if m.startswith("*/") and m[2:].isdigit():
             return f"every {m[2:]} min"
         if m.isdigit():
             return f"hourly at :{int(m):02d}"
-        return s.expr
+        return _words(s)
     if h.startswith("*/") and h[2:].isdigit() and m.isdigit() and dow == "*":
         return f"every {h[2:]} h at :{int(m):02d}"
     if not (m.isdigit() and all(x.isdigit() for x in h.split(","))):
-        return s.expr
+        return _words(s)
     times = ", ".join(f"{int(x):02d}:{int(m):02d}" for x in h.split(","))
     days = sorted(s.dows)
     if dow == "*":
@@ -563,6 +613,23 @@ def rename_state(home: Path, old: str, new: str) -> None:
             _write_state(home, state)
 
 
+def removed_runs(home: Path) -> dict[str, list[dict]]:
+    """The runs of removed jobs (REMOVED_FILE), by job name: their tabs may still be open."""
+    out: dict[str, list[dict]] = {}
+    try:
+        lines = (Path(home) / REMOVED_FILE).read_text().splitlines()[-200:]
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("job"), str):
+            out.setdefault(entry["job"], []).extend(clean_runs(entry.get("runs")))
+    return out
+
+
 def drop_history(home: Path, name: str) -> None:
     home = Path(home)
     if not (home / STATE_FILE).exists():
@@ -587,7 +654,7 @@ def update_state(home: Path, name: str, **fields) -> dict:
     return entry
 
 
-RUNS_KEPT = 10   # per job, newest last
+RUNS_KEPT = 50   # per job, newest last: the Cron tab groups them, and tidy finds a run's report by its session
 
 
 def record_run(home: Path, name: str, at: float | None = None, **fields) -> None:
@@ -945,7 +1012,7 @@ class Runner:
 
     def _done(self, job: Job, what: str, now: float, session: str | None = None, **fields) -> str:
         update_state(self.home, job.name, last_run=now, result=what, **fields)
-        record_run(self.home, job.name, now, session=session, result=what)
+        record_run(self.home, job.name, now, session=session, result=what, mode=job.mode)
         write_log(self.home, job.name, what, now)
         return what
 
@@ -982,7 +1049,8 @@ class Runner:
             text = " ".join(with_report_hint(job.name, job.prompt).split())   # typed into a live prompt: one line
             update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
                          pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
-            record_run(self.home, job.name, now, session=job.session, result=f"waiting ({why}) for {pane} to be idle")
+            record_run(self.home, job.name, now, session=job.session, result=f"waiting ({why}) for {pane} to be idle",
+                       mode=job.mode)
             write_log(self.home, job.name, f"waiting ({why}) for its open tab {pane} to be idle", now)
 
             t0 = time.time()
@@ -1219,6 +1287,34 @@ def log_entries(home: Path, n: int = 40) -> list[dict]:
     return out
 
 
+def run_status(run: dict) -> str:
+    """A run's outcome in one word: its report's status, "failed" when it did not start, else "none" (no report)."""
+    rep = clean_report(run.get("report"))
+    if rep:
+        return rep["status"]
+    return "failed" if str(run.get("result") or "").startswith("failed") else "none"
+
+
+def group_runs(runs: list[dict]) -> list[dict]:
+    """Runs (newest first) with consecutive runs of the same status in one group: `status`, `count`, `first` and
+    `last` (start times), `message` (the newest report's), `runs` (the group's runs, newest first). Ten "ok · nothing
+    new" runs in a row are one line; a run that differs gets a line of its own."""
+    groups: list[dict] = []
+    for run in runs:
+        status = run_status(run)
+        if groups and groups[-1]["status"] == status:
+            group = groups[-1]
+        else:
+            rep = clean_report(run.get("report"))
+            group = {"status": status, "count": 0, "first": run["at"], "last": run["at"],
+                     "message": rep["message"] if rep else str(run.get("result") or ""), "runs": []}
+            groups.append(group)
+        group["count"] += 1
+        group["first"] = min(group["first"], run["at"])
+        group["runs"].append(run)
+    return groups
+
+
 def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: Path | None = None,
             db_path: Path | None = None) -> dict:
     """Jobs with their state, for `agent-tower cron list` and the browser bar's cron list. `window` is the tmux
@@ -1239,6 +1335,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
                 pass
         item["queued"] = bool(st.get("run_requested"))
         item["runs"] = [{**run, "report": clean_report(run.get("report"))} for run in reversed(clean_runs(st.get("runs")))]
+        item["run_groups"] = group_runs(item["runs"])
         item["when_text"] = when_text(job.schedule)
         if job.session:
             record = find_session(db_path, job.session) if db_path else None
@@ -1248,7 +1345,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
     failed = sum(1 for item in out if (str(item.get("result", "")).startswith("failed")
                                        and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
-            "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home)}
+            "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home, 300)}
 
 
 PEEK_LINES = 80      # screen lines (with scrollback) a peek shows
