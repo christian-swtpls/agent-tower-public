@@ -97,3 +97,12 @@
 .questions-answer.questions-open b { color: #f5d547; }
 .questions-answer ~ .questions-accept { margin-top: 16px; }
 .questions-chip.questions-corner { min-height: 34px; padding: 0 12px; transform: translateX(-100%); }
+/* Every chip beside the terminal has its own ✕ (side-panel.js), inside its right end. */
+.questions-chip.side-chip { padding-right: 36px; }
+.side-chip-close {
+  position: fixed; z-index: 6; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  color: #20291a; background: #0000001f; font: 600 12px/24px system-ui, sans-serif; text-align: center; cursor: pointer;
+}
+.side-chip-close:hover { background: #00000040; }
+.side-chip-close:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
+.side-chip-close[hidden] { display: none; }

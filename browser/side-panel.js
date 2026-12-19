@@ -5,7 +5,13 @@
 (() => {
   const terminal = document.getElementById('terminal-container')
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
-  const clients = []   // { panel, chip, ready(), chipText(), covers(bool) }
+  const clients = []   // { name, panel, chip, ready(), chipText(), chipKey()?, covers(bool) }
+  // A chip put away with its ✕ stays away while it is about the same thing (chipKey: new questions, a new run or a run
+  // that now waits for the user bring it back); kept over a reload. The panel itself is still opened from the tab.
+  const HIDDEN = 'side-chips-hidden'
+  let hidden
+  try { hidden = JSON.parse(sessionStorage.getItem(HIDDEN) || '[]') } catch { hidden = [] }
+  const keyOf = client => `${client.name}:${client.chipKey?.() ?? client.chipText()}`
   let front = null     // the one on screen, while it is ready
   let taken = 0        // the width it takes from the terminal
 
@@ -44,16 +50,21 @@
     }
     let down = 10
     for (const client of clients) {
-      const text = here && client.panel.hidden ? client.chipText() : ''
-      client.chip.hidden = !text
+      let text = here && client.panel.hidden ? client.chipText() : ''
+      if (text && hidden.includes(keyOf(client))) text = ''
+      client.chip.hidden = client.shut.hidden = !text
       if (!text) continue
       client.chip.textContent = text
       const right = box.left + full - width   // of what is left of the terminal
       Object.assign(client.chip.style, { top: `${box.top + down}px`, left: `${full < NARROW ? right - 8 : (box.left + right) / 2}px` })
       client.chip.classList.toggle('questions-corner', full < NARROW)
       // Over a covering panel there is no room for another's chip: it comes back when that one is closed.
-      if (front && !width) client.chip.hidden = true
-      else down += 42
+      if (front && !width) client.chip.hidden = client.shut.hidden = true
+      else {
+        down += 42
+        const at = client.chip.getBoundingClientRect()   // its ✕ sits inside its right end
+        Object.assign(client.shut.style, { top: `${at.top + (at.height - 24) / 2}px`, left: `${at.right - 30}px` })
+      }
     }
     if (here && width !== taken) {
       taken = width
@@ -72,6 +83,19 @@
     narrow: () => (terminal?.getBoundingClientRect().width ?? 0) + taken < NARROW,
     add(client) {
       client.covered = false
+      client.name ??= String(clients.length)
+      client.chip.classList.add('side-chip')
+      const shut = client.shut = Object.assign(document.createElement('button'),
+        { type: 'button', className: 'side-chip-close', textContent: '✕', title: 'Hide this', hidden: true })
+      shut.setAttribute('aria-label', shut.title)
+      shut.addEventListener('click', event => {
+        event.stopPropagation()
+        hidden = [...hidden.filter(key => key !== keyOf(client)), keyOf(client)].slice(-200)
+        try { sessionStorage.setItem(HIDDEN, JSON.stringify(hidden)) } catch {}
+        place()
+        window.term?.focus()
+      })
+      client.chip.after(shut)
       clients.push(client)
       return { raise() { front = client } }
     },
