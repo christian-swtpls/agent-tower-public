@@ -436,3 +436,10 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-now-item-muted { opacity: .55; }
 .tc-now-item-muted:hover { opacity: .9; }
 .tc-now-muted { margin-left: 8px; white-space: nowrap; font-size: 12px; color: #9aa3b0; }
+
+/* An action on its waiting item's row (Waiting on you, the card's Now) */
+.tc-row-acts { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tc-now-item .tc-row-acts { display: flex; margin-top: 6px; }
+.tower-control button.tc-row-act { min-height: 26px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+.tc-row-done { color: #8fd18a; font-size: 12px; white-space: nowrap; }
+.tc-need-muted .tc-row-acts { display: none; }

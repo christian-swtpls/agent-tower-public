@@ -746,6 +746,38 @@
           onclick: stop(() => { muteMenu = null; setMute(job.name, key, how) }) }, label))) : null)
   }
   const setMute = (name, key, how) => act('mute', name, { job: { key: key || null, ...how } })
+  // The buttons of the actions that answer a waiting item (item.actions, matched by the Tower): up to two on the row,
+  // the rest in a ⋯ menu; a chosen one shows as ✓. The label drops the item's name, which the row already shows.
+  const attachedIds = job => new Set((job.waiting ?? []).flatMap(i => i.actions ?? []))
+  const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  function shortLabel(label, key) {
+    if (!key) return label
+    const name = escapeRe(key)
+    const out = label.replace(new RegExp(`\\s*\\(${name}\\)`, 'i'), '').replace(new RegExp(`\\s+(to|with|for|on)\\s+${name}(?!\\w)`, 'i'), '')
+      .replace(new RegExp(`(^|\\s)${name}(?!\\w)`, 'i'), '$1').replace(/\s{2,}/g, ' ').trim()
+    return out || label
+  }
+  function rowActions(job, item) {
+    const all = (job.report?.actions ?? []).filter(a => (item.actions ?? []).includes(a.id))
+    if (!all.length) return null
+    const c = choosing[job.name] ?? {}
+    const open = all.filter(a => a.state === 'open')
+    const done = all.filter(a => a.state === 'chosen')
+    const id = job.name + '\t' + item.key
+    const btn = a => h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
+      disabled: Boolean(c.busy), title: a.label + (a.instruction ? '\nAn agent does: ' + a.instruction : a.url ? '\n' + a.url : '\nMarks it handled'),
+      onclick: stop(async () => { await choose(job, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
+      shortLabel(a.label, item.key) + (a.kind === 'link' ? ' ↗' : ''))
+    const more = open.slice(2)
+    return h('span', { class: 'tc-row-acts' },
+      done.map(a => h('span', { class: 'tc-row-done', title: 'You chose ' + a.label }, '✓ ' + shortLabel(a.label, item.key))),
+      open.slice(0, 2).map(btn),
+      more.length ? h('span', { class: 'tc-menu' },
+        h('button', { type: 'button', class: 'tc-menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': String(menuOpen === id),
+          'aria-label': 'More actions', onclick: stop(() => { menuOpen = menuOpen === id ? null : id; muteMenu = null; draw() }) }, '⋯'),
+        menuOpen === id ? h('span', { class: 'tc-menu-list', role: 'menu' }, more.map(a => h('button', { type: 'button', role: 'menuitem',
+          onclick: stop(() => { menuOpen = null; choose(job, a) }) }, shortLabel(a.label, item.key)))) : null) : null)
+  }
   function needsYouSection() {
     const jobs = data?.jobs ?? []
     const rows = []
@@ -762,8 +794,10 @@
     for (const job of jobs) {
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
-      if (job.open_actions && !job.working) {
-        row(job, null, jobMute, now.status || 'warn', { text: `${job.open_actions} action${job.open_actions === 1 ? '' : 's'}` },
+      const attached = attachedIds(job)
+      const loose = (job.report?.actions ?? []).filter(a => a.state === 'open' && !attached.has(a.id)).length
+      if (loose && !job.working) {
+        row(job, null, jobMute, now.status || 'warn', { text: `${loose} action${loose === 1 ? '' : 's'}` },
           now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
       } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working) {
         const target = openTabOf(job)
@@ -773,7 +807,7 @@
       }
       for (const item of job.waiting ?? []) {
         row(job, item.key, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.text,
-          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show'))
+          [rowActions(job, item), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')])
       }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
@@ -882,9 +916,11 @@
         const fresh = /^NEW\b/.test(text)
         const plain = fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text
         const muted = (job.waiting ?? []).find(w => w.text === plain.trim() && w.muted)?.muted
-        const key = (job.waiting ?? []).find(w => w.text === plain.trim())?.key
+        const waiting = (job.waiting ?? []).find(w => w.text === plain.trim())
+        const key = waiting?.key
         return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
           fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
+          waiting ? rowActions(job, waiting) : null,
           muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
             h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, key, { minutes: 0 })) }, 'Unmute')) : null)
       }
@@ -947,8 +983,10 @@
     const rep = job.report
     if (!rep || !(rep.summary || rep.actions?.length)) return followUp(job)
     const c = choosing[job.name] ?? {}
-    const actions = rep.actions ?? []
+    const attached = attachedIds(job)   // shown on their waiting items (Now, Waiting on you), not here
+    const actions = (rep.actions ?? []).filter(a => !attached.has(a.id))
     const open = actions.filter(a => a.state === 'open')
+    const anyOpen = (rep.actions ?? []).some(a => a.state === 'open')   // "Something else…" while any is open
     const chosen = actions.filter(a => a.state === 'chosen')
     // Each choice made on these actions (carried ones may have been chosen on the run's earlier report), newest first.
     const decisionOf = a => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
@@ -960,7 +998,7 @@
       h('summary', {}, h('b', {}, 'Summary'), h('span', { class: 'tc-muted' }, ' ' + firstLine)),
       h('pre', {}, rep.summary)) : null
     const label = a => a.kind === 'link' ? a.label + ' ↗' : a.label
-    const buttons = open.length ? h('div', { class: 'tc-act-buttons' },
+    const buttons = anyOpen ? h('div', { class: 'tc-act-buttons' },
       actions.filter(a => a.state === 'open' || a.state === 'expired').map(a => h('button', {
         type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
         disabled: a.state === 'expired' || Boolean(c.busy),
@@ -972,7 +1010,7 @@
       h('button', { type: 'button', class: 'tc-btn tc-act-other', 'aria-expanded': String(Boolean(c.other)),
         onclick: stop(() => { (choosing[job.name] ??= {}).other = !c.other; draw();
           view.querySelector(`[data-field="other-${CSS.escape(job.name)}"]`)?.focus() }) }, 'Something else…')) : null
-    const other = c.other && open.length ? h('form', { class: 'tc-act-other-form',
+    const other = c.other && anyOpen ? h('form', { class: 'tc-act-other-form',
       onsubmit: event => { event.preventDefault(); const text = (c.text || '').trim(); if (text) choose(job, { id: 'other', kind: 'do', label: 'Something else' }, { text }) } },
       h('input', { 'data-field': 'other-' + job.name, value: c.text || '', placeholder: 'What should the agent do instead?',
         autocomplete: 'off', oninput: event => { (choosing[job.name] ??= {}).text = event.target.value } }),

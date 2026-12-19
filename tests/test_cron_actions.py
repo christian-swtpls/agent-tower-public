@@ -469,3 +469,14 @@ def test_a_muted_job_leaves_the_counts_and_holds_its_pushes(cfg, jobs, conn):
     out = push.notify(conn, cfg.home, "hi", title="⏰ hi", post=svc, now=1300.0)
     assert not out["ok"] and "muted" in out["reason"] and not svc.calls
     assert "muted 60 min: the job" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_actions_go_on_the_waiting_rows_they_answer(cfg, jobs):
+    actions = [{"label": "Plan the stack (Roneet)", "kind": "do", "instruction": "x"},
+               {"label": "Draft a reply", "kind": "do", "instruction": "y", "for": "Jason"},
+               {"label": "Not now", "kind": "dismiss"}]
+    reported(cfg, actions=actions)
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1200.0)
+    rows = {w["key"]: w["actions"] for w in cron.listing(cfg.home, FakeTmux(), now=1300.0)["jobs"][0]["waiting"]}
+    assert rows == {"roneet": ["a1"], "jason": ["a2"]}   # "Not now" names no one: it stays on the card
+    assert cron.read_state(cfg.home)["hi"]["report"]["actions"][1]["for"] == "Jason"

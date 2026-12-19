@@ -286,7 +286,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     the other two", "primary": true}, {"label": "Open the listing", "kind": "link", "url": "https://…"},
     {"label": "Not now", "kind": "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the
     exact message; it must work without asking), link: opens url, dismiss: marks it handled; optional "until" (ISO
-    time: too late after it). A click on do is the user's go for exactly that instruction; it is typed into your
+    time: too late after it) and "for" (the waiting item it answers: the digest item's name before ':', e.g.
+    "Cristina"; its button then shows on that item's row). A click on do is the user's go for exactly that instruction; it is typed into your
     session if it is still open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told
     the user's decisions; never ask again or contradict them. Offer no actions when nothing needs the user.
     e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",

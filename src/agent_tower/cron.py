@@ -604,7 +604,7 @@ def _until(value) -> float | None:
 
 def clean_actions(actions) -> list[dict]:
     """A report's suggested actions as stored (state "open"); ValueError says what is wrong, in words the agent can
-    act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?}."""
+    act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?, for?}."""
     if actions in (None, ""):
         return []
     if isinstance(actions, str):
@@ -647,6 +647,9 @@ def clean_actions(actions) -> list[dict]:
             entry["until"] = until
         if a.get("primary") is True:
             entry["primary"] = True
+        target = _line(a.get("for"), 80)
+        if target:   # the waiting item it answers (its name before ':'): the button shows on that row
+            entry["for"] = target
         out.append(entry)
     out.sort(key=lambda e: not e.get("primary"))   # primary first, the order given otherwise
     return out
@@ -724,6 +727,28 @@ def active_mutes(st: dict, now: float) -> dict:
         if _mute_holds(m, now, text):
             out[key] = {"until": m.get("until"), "text": m.get("text"), "at": m.get("at")}
     return out
+
+
+def attach_actions(items: list[dict], actions: list[dict]) -> None:
+    """Give each waiting item the ids of the actions that answer it (item["actions"]): an action's `for` names the
+    item's key; without one, an action whose label names the item (its key as a word) goes with it. An action goes
+    with one item at most; the others stay on the card's own row of buttons."""
+    for i in items:
+        i["actions"] = []
+    taken = set()
+    for a in actions:
+        if a.get("for"):
+            hit = next((i for i in items if i["key"] == mute_key(a["for"])), None)
+            if hit:
+                hit["actions"].append(a["id"])
+                taken.add(a["id"])
+    for a in actions:
+        if a["id"] in taken or a.get("for"):
+            continue
+        hit = next((i for i in items if i["key"] and re.search(r"(?<!\w)" + re.escape(i["key"]) + r"(?!\w)",
+                                                                 a["label"].lower())), None)
+        if hit:
+            hit["actions"].append(a["id"])
 
 
 def job_muted(home: Path, name: str, now: float | None = None) -> bool:
@@ -1045,7 +1070,8 @@ DIGEST_HOW = ('digest="<the current state for the user, the whole picture, not o
 REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
               '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
               'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
-              '"until": an ISO time after which a choice is too late). A click on a do action is the user\'s go for '
+              '"until": an ISO time after which a choice is too late; "for": the name before \':\' of the digest item it '
+              'answers, so its button shows on that row). A click on a do action is the user\'s go for '
               "exactly that instruction, nothing more; it comes back to you or to the next run")
 
 
@@ -1977,6 +2003,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
         digest_at = _num((item.get("digest") or {}).get("at"))
         item["waiting"] = [{**i, "muted": m if m and (not i["new"] or _num(m.get("at")) >= digest_at) else None}
                            for i in waiting_items(item.get("digest")) for m in [mutes.get(i["key"])]]
+        attach_actions(item["waiting"], (item.get("report") or {}).get("actions") or [])
         item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
                         for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])
