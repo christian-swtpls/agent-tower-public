@@ -469,7 +469,13 @@ short and specific.
   on its session's last answer. Seed or correct the notes by hand in the job's form, with
   `cron_jobs(action="notes", name=…, notes=…)` or `agent-tower cron notes NAME < file` (without stdin it prints
   them). They live in `cron-state.json` (`notes`), follow a rename and go with a removed job. The Cron tab shows
-  their age and who wrote them under "Runs".
+  their age and who wrote them in the job's folded details.
+- **Digest, for you:** the notes are for the next agent; the **digest** is for you: the job's current state in plain
+  words, the whole picture rather than one run. Each run rewrites it in its report (`digest="…"`, up to 2000
+  characters): the first line is a headline, a line ending in `:` heads a group, `- ` starts an item and `- NEW `
+  marks one that is new since the last run. A fresh run gets the current digest to carry open items over; a report
+  without one keeps the old one, a follow-up passes one only if the state changed. Kept in `cron-state.json`
+  (`digest`), it goes with a removed job like the notes.
 - **Tabs:** a job's tab is named "⏰ <job name>" (cut to 48 characters, the ⏰ kept), so scheduled tabs stand out.
 - **Finished tabs close by themselves** (`cron_tidy.py`, checked once a minute): a run that reported ok and ends
   without a question closes 10 minutes after it finished. A run that reported warn or fail, sent no report or ends with
@@ -491,16 +497,26 @@ short and specific.
   tower then runs master and follows it), shows its last line, and the page reloads itself when the update restarts
   the window bar.
 
-  The **Cron** sub-tab has a table of the jobs (schedule in words and as cron, what each runs, next run, last
-  run and result, the run's latest report, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
-  **Edit** and **+ New job**. The form shows the next three runs as you type the schedule. Below the table are the
+  The **Cron** sub-tab starts with what needs you (warn and fail reports, open actions, tabs waiting for input), then
+  one line per job: its latest status and time, the digest's headline (the run's message when the latest run failed
+  or still works) with the count of open actions first, the schedule and next run, 🗑 and a ⋯ menu (**Run now**,
+  queued, starts within 15 s; **Pause**/**Resume**; **Edit**; **Peek** at its session). Under the line, the latest
+  report's actions and **Follow up…**. Click the line to open the job: **Now** (the digest, with its age) beside the
+  actions and Follow up (stacked on a phone), then its runs grouped by status, and folded: the task (prompt), how it
+  runs, the model, the schedule and the handover notes. **+ New job** opens the form. The form shows the next three runs as you type the schedule. Below the table are the
   problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
   when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
   scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
 
-  **Run reports:** at the end of a scheduled run the agent posts one line,
-  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", notes="…")` (one line, cut at 200
-  characters; `notes` are the handover above). Every run's prompt names its job and asks for this report. Under the job's
+  **Run reports:** at the end of a scheduled run the agent posts
+  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", summary="…", digest="…", notes="…")`:
+  `message` is one line (cut at 200 characters), `summary` a few lines on what this run did and found, `digest` and
+  `notes` are described above. When you are needed it adds `actions`, at most 4 suggested buttons: `do` (an agent
+  carries out its `instruction`; the click is your go for exactly that), `link` (opens `url`) and `dismiss`, with an
+  optional `until`. A report with actions is pushed with them as notification buttons; a click is typed into the run's
+  tab while it is open, else a fresh run gets it, and every later run is told your decisions. **Follow up…** on a job
+  sends a question or command (typed or dictated) with the job as context, the same way. Every run's prompt names its
+  job and asks for this report. Under the job's
   "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
   the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
   the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
