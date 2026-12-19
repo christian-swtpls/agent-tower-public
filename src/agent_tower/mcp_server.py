@@ -269,14 +269,24 @@ def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None 
 def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when: str | None = None,
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
               session: str | None = None, status: str | None = None, message: str | None = None,
-              notes: str | None = None, model: str | None = None, agent_key: str | None = None) -> dict:
+              notes: str | None = None, model: str | None = None, summary: str | None = None,
+              actions: list[dict] | None = None, agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
     action: list | add | remove | pause | unpause | report | notes.
-    report: at the END of every scheduled run: name (the job), status ok | warn | fail, message (one line, cut at 200
-    characters) and notes: the handover for the next run, which starts as a fresh session and gets only these notes
-    (state of things, what was already handled, open items; they replace the old notes, up to 4000 characters).
-    e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", notes="…").
-    A run's prompt names its job. The report shows under the job's "Last run" in Tower control; warn and fail flag
+    report: at the END of every scheduled run, always with all three parts: name (the job), status ok | warn | fail,
+    message (the short: one line, cut at 200 characters), summary (a few lines on what this run did and found) and
+    notes: the handover for the next run, which starts as a fresh session and gets only these notes (state of things,
+    what was already handled, open items; they replace the old notes, up to 4000 characters).
+    When the user is needed, add actions: suggested next steps shown as buttons (and on the push), at most 4, e.g.
+    [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In chat X reply to Cristina: '…'; then decline
+    the other two", "primary": true}, {"label": "Open the listing", "kind": "link", "url": "https://…"},
+    {"label": "Not now", "kind": "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the
+    exact message; it must work without asking), link: opens url, dismiss: marks it handled; optional "until" (ISO
+    time: too late after it). A click on do is the user's go for exactly that instruction; it is typed into your
+    session if it is still open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told
+    the user's decisions; never ask again or contradict them. Offer no actions when nothing needs the user.
+    e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",
+    notes="…"). A run's prompt names its job. The report shows on the job's card in Tower control; warn and fail flag
     the Cron tab until an ok report.
     notes: set a job's handover notes by hand (notes="" clears them), e.g. to seed a new job with what it must know.
     add: name, when (cron in the tower's local time: "minute hour day-of-month month day-of-week", e.g.
@@ -304,7 +314,11 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     if action in ("pause", "unpause"):
         return cron.pause_job(name, action == "pause")
     if action == "report":
-        return cron.report(cfg.home, name, status or "", message or "", notes=notes)
+        out = cron.report(cfg.home, name, status or "", message or "", notes=notes, summary=summary,
+                          actions=actions)
+        if out.get("ok") and out["report"].get("actions"):
+            push.spawn("cron", name, repr(out["report"]["at"]))   # the top actions as notification buttons
+        return out
     if action == "notes":
         if not any(j.name == name for j in cron.load_jobs()[0]):
             return {"ok": False, "error": f"no valid job named {name!r}"}

@@ -19,6 +19,8 @@ without them). The service worker posts a tap to the browser terminal, which run
   mute          no pushes from that session for MUTE_S
   say:N         the agent's own button (notify_user buttons=[...]): its label is typed into the session as the
                 user's next message once the session is idle
+  cron:ID       a suggested action of a cron run's report (`cron_push`): cron.choose, as a click in Tower control
+                would. push_buttons.asked holds {"job", "run"} for these. A tap on the body opens the job's card.
 """
 from __future__ import annotations
 
@@ -351,7 +353,8 @@ def _buttons(conn, session_key: str | None, kind: str, body: str, whole: bool, l
 
 def notify(conn, home: Path, body: str, *, title: str | None = None, session_key: str | None = None,
            kind: str = "manual", force: bool = False, post=_post, now: float | None = None,
-           buttons: list[str] | None = None, url: str | None = None) -> dict:
+           buttons: list[str] | None = None, url: str | None = None, actions: list | None = None,
+           about: str | None = None, cron: str | None = None) -> dict:
     """Push one notification to every subscribed device, unless rate limits say no (force skips them).
     `buttons`: up to two labels the agent offers (see the module doc); other pushes get theirs by kind.
     `url`: a page of the tower a tap opens instead of the terminal (confirm.py)."""
@@ -369,14 +372,15 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
     conn.execute("BEGIN IMMEDIATE")
     try:
         reason = None if force else _skip_reason(conn, session_key, kind, body, now)
-        actions = [] if reason else _buttons(conn, session_key, kind, body, whole, buttons)
+        actions = [] if reason else (actions[:MAX_BUTTONS] if actions is not None
+                                     else _buttons(conn, session_key, kind, body, whole, buttons))
         row = None if reason else conn.execute(
             "INSERT INTO push_log(ts, session_key, kind, title, body, sent, failed) VALUES (?,?,?,?,?,-1,0)",
             (now, session_key, kind, title, body)).lastrowid
         if actions:
             asked = _asked(conn, session_key) if any(a == "allow" for a, _ in actions) else None
             conn.execute("INSERT INTO push_buttons(push_id, buttons, asked) VALUES (?,?,?)",
-                         (row, json.dumps(actions), asked[1] if asked else None))
+                         (row, json.dumps(actions), about if about is not None else asked[1] if asked else None))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -392,6 +396,8 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
     message = {"title": title, "body": body, "url": page or url, "tag": f"{session_key or 'tower'}:{kind}" + (f":{page}" if page else ""),
                "window": where.get("window"), "session": where.get("session"), "id": row,
                "actions": [{"action": action, "title": label} for action, label in actions]}
+    if cron:
+        message["cron"] = cron
     try:
         result = send_all(conn, home, message, post=post)
     except BaseException:
@@ -599,7 +605,7 @@ def fire(conn, home: Path, key: str, kind: str, detail: str | None = None, *, po
 # ---------------------------------------------------------------- buttons
 
 
-def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=None) -> dict:
+def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=None, home: Path | None = None) -> dict:
     """A notification button was tapped. Acts only if the push offered that button and, for a prompt's buttons,
     only while that prompt is still open on the session's pane. The result's `text` is shown on failure."""
     now = now or time.time()
@@ -612,6 +618,8 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
             return {"ok": False, "text": f"{row['title']}: already answered from this notification. Nothing more was sent."}
         return {"ok": False, "text": "That button is no longer active."}
     key = row["session_key"]
+    if action.startswith("cron:"):
+        return _press_cron(conn, push_id, row, offered, action, now, home, spawn)
     if action == "mute":
         conn.execute("INSERT INTO push_mutes(session_key, until) VALUES (?,?)"
                      " ON CONFLICT(session_key) DO UPDATE SET until=excluded.until", (key, now + MUTE_S))
@@ -643,6 +651,40 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
         return {"ok": False, "text": "That button was already used."}
     _tmux("send-keys", "-t", pane, "Enter" if action == "allow" else "Escape")
     return {"ok": True, "text": f"{row['title']}: {'allowed' if action == 'allow' else 'denied'}."}
+
+
+def _press_cron(conn, push_id: int, row, offered: dict, action: str, now: float, home: Path | None, spawn) -> dict:
+    from . import cron
+    try:
+        about = json.loads(row["asked"] or "{}")
+    except ValueError:
+        about = {}
+    if home is None or not isinstance(about, dict) or not about.get("job"):
+        return {"ok": False, "text": "That button is no longer active."}
+    if not _use(conn, push_id, row["buttons"], offered):
+        return {"ok": False, "text": "That button was already used."}
+    out = cron.choose(home, about["job"], about.get("run"), action.split(":", 1)[1], now=now, by="push",
+                      spawn=spawn)
+    if out.get("stale"):
+        conn.execute("UPDATE push_buttons SET buttons=? WHERE push_id=?", (row["buttons"], push_id))   # still usable
+        return {"ok": False, "text": f"{about['job']}: {out['text']} Open its card in Tower control to decide."}
+    return {"ok": bool(out.get("ok")), "text": f"{about['job']}: {out.get('text', '')}"}
+
+
+def cron_push(conn, home: Path, job: str, run_at: float, post=_post) -> dict:
+    """A cron run reported suggested actions: push its message with the top actions as buttons (do and dismiss;
+    a link needs a page, so it is on the card only). A tap on the body opens the job's card in Tower control."""
+    from . import cron
+    rep, _ = cron._find_report(cron.read_state(home).get(job) or {}, float(run_at))
+    view = cron.clean_report(rep)
+    actions = cron.open_actions(view)
+    if not actions:
+        return {"ok": False, "sent": 0, "reason": "no open actions"}
+    buttons = [[f"cron:{a['id']}", a["label"][:BUTTON_LIMIT]] for a in actions if a["kind"] != "link"][:MAX_BUTTONS]
+    body = view["message"] or view.get("summary") or f"{len(actions)} suggested action(s)"
+    return notify(conn, home, body, title=f"⏰ {job}", kind="cron", post=post, actions=buttons,
+                  about=json.dumps({"job": job, "run": view["at"]}), cron=job,
+                  url="/#cron=" + urllib.parse.quote(job))
 
 
 def _press_opencode(conn, push_id: int, row, offered: dict, pane: str, action: str, asked) -> dict:

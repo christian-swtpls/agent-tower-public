@@ -8,7 +8,8 @@ the session can be read (Peek) and resumed.
   clean run       reported ok and its last message asks nothing: a fresh-session (`open`) run's tab closes at the
                   next tidy (the session can be reopened from the job's runs), a `resume` job's tab CLEAN_S after it
                   finished
-  any other run   warn, fail, no report, or a question at the end: closed READ_S after the user looked at it,
+  any other run   warn, fail, no report, a question at the end, or suggested actions nobody chose yet (a choice is
+                  typed into this tab while it is open): closed READ_S after the user looked at it,
                   else UNREAD_S after it finished, and at once when KEEP_PER_JOB newer ones of that job are open
 
 Never closed: a tab somebody looks at, one with more than one pane, one whose agent works, has background work, waits
@@ -35,6 +36,7 @@ READ_S = 3600
 UNREAD_S = 24 * 3600
 KEEP_PER_JOB = 3
 RUN_PROMPT = "(Scheduled run of cron job "   # cron.with_report_hint's last line: this prompt came from cron
+ACTION_PROMPT = "[action #"                  # cron.decision_message: the user's click, typed in by cron
 
 
 def cron_panes(tmux: cron.Tmux) -> list[dict]:
@@ -58,7 +60,7 @@ def taken_over(conn: sqlite3.Connection, key: str) -> bool:
         except (TypeError, ValueError, AttributeError):
             return True
         if prompt and not prompt.startswith(SYNTHETIC_PROMPT_PREFIXES):
-            return RUN_PROMPT not in prompt
+            return RUN_PROMPT not in prompt and not prompt.startswith(ACTION_PROMPT)
     return True   # no prompt seen: not known to be a cron run
 
 
@@ -86,13 +88,14 @@ def finished_run(conn: sqlite3.Connection, pane: str, state: dict, removed: dict
     job, run = run_of(state, row["session_id"], removed)
     report = cron.clean_report(run.get("report"))
     turn = inbox.latest(conn, key, ("turn_done",))
+    waits = bool(cron.open_actions(report))   # its suggested actions wait for the user: a click is typed in here
     if turn and turn["created_at"] < cron._num(run.get("at")):
         turn = None   # of an earlier run in the same session; this one was cut off (a restart)
     return {"pid": row["pid"], "job": job, "status": report["status"] if report else None,
             "mode": run.get("mode") or (modes or {}).get(job),
             "finished": turn["created_at"] if turn else row["last_activity_at"],
             "read": turn["read_at"] if turn else None,
-            "asks": not turn or _asks(str(turn["body"] or ""), row["last_message"])}
+            "asks": waits or not turn or _asks(str(turn["body"] or ""), row["last_message"])}
 
 
 def _asks(gist: str, message: str | None) -> bool:

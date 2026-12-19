@@ -37,6 +37,15 @@ Reports: at the end of a run the agent posts one line with `cron_jobs(action="re
 message=…)` (`report()`). The latest report is kept in the job's state (`report`: status, message, at) and shows under
 "Last run" in Tower control. A warn or fail report raises the Cron alert like a failed run until an ok report clears it.
 
+A report can also carry a `summary` (a few lines) and suggested `actions` (at most ACTIONS_MAX) the user takes with one
+click in Tower control or from the push: `do` (an agent carries out the action's `instruction`), `link` (opens `url`)
+and `dismiss` (marks it handled). `choose()` takes a click: it refuses expired actions (`until`), asks first when the
+job moved on since the run (a newer run, or notes edited by hand), closes the run's other actions and keeps the
+decision in the job's `decisions` (numbered, "#7"). A `do` (or the free text of "Something else…") is typed into the
+run's session once idle while its tab is open (`deliver()`), else a fresh run is queued; either way the decision is
+handed to the next runs (`fresh_prompt`), so no run asks again or contradicts it. A new report closes the open actions
+of the reports before it (the new run was told about them and offers again what still applies).
+
 Cron expressions are parsed here (no dependency): `*`, lists, ranges, steps, names (jan-dec, sun-sat), day of week
 0-7 with 7 = Sunday, and @hourly/@daily/@weekly/@monthly/@yearly. As in Vixie cron, a job whose day of month and
 day of week are both restricted runs when either matches.
@@ -85,6 +94,17 @@ REPORT_MAX = 200          # characters of a report's message
 NOTES_MAX = 4000          # characters of a job's handover notes
 NOTES_KEPT = 30          # earlier notes kept per job (notes_history), so one bad run never loses what was known
 LAST_ANSWER_MAX = 1500    # characters of the last run's last answer, handed on when that run left no notes
+SUMMARY_MAX = 1500        # characters of a report's summary
+ACTIONS_MAX = 4           # suggested actions per report
+ACTION_KINDS = ("do", "link", "dismiss")
+LABEL_MAX = 60
+INSTRUCTION_MAX = 2000
+CHOICE_TEXT_MAX = 1000    # "Something else…": the user's own words
+DECISIONS_KEPT = 30
+DECISIONS_HANDED = 10     # the newest decisions every fresh run is told about
+TYPED_MAX = 700           # a longer decision is typed as a pointer to `agent-tower cron decision`
+ACTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+OTHER = "other"           # the action id of "Something else…"
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$")   # an alias (opus, sonnet, haiku, fable) or a model id
 
 Tmux = Callable[..., str]
@@ -505,7 +525,7 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         out["session"] = job.session
     if state:
         out.update({k: state[k] for k in ("last_run", "result", "skipped_at", "skipped") if k in state})
-        rep = clean_report(state.get("report"))
+        rep = clean_report(state.get("report"), (now or datetime.now()).timestamp())
         if rep:
             out["report"] = rep
         notes = clean_notes(state.get("notes"))
@@ -514,6 +534,9 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         history = [clean_notes(h) for h in state.get("notes_history") or []]
         if any(history):
             out["notes_history"] = [h for h in history if h][::-1]   # newest first
+        decisions = clean_decisions(state.get("decisions"))
+        if decisions:
+            out["decisions"] = decisions[::-1]   # newest first
     return out
 
 
@@ -521,11 +544,105 @@ def _num(x) -> float:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else 0.0
 
 
-def clean_report(rep) -> dict | None:
-    """A stored report as the views use it, or None if there is none or it is unreadable (state edited by hand)."""
+def clean_report(rep, now: float | None = None) -> dict | None:
+    """A stored report as the views use it, or None if there is none or it is unreadable (state edited by hand).
+    Reports from before summaries and actions have neither key. An open action whose `until` passed shows expired."""
     if not isinstance(rep, dict) or rep.get("status") not in REPORT_STATUSES:
         return None
-    return {"status": rep["status"], "message": str(rep.get("message") or ""), "at": _num(rep.get("at"))}
+    out = {"status": rep["status"], "message": str(rep.get("message") or ""), "at": _num(rep.get("at"))}
+    if isinstance(rep.get("summary"), str) and rep["summary"].strip():
+        out["summary"] = rep["summary"]
+    actions = [a for a in rep.get("actions") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+               and a.get("kind") in ACTION_KINDS and isinstance(a.get("label"), str)] \
+        if isinstance(rep.get("actions"), list) else []
+    if actions:
+        now = now or time.time()
+        out["actions"] = [{**a, "state": "expired" if a.get("state", "open") == "open" and _num(a.get("until"))
+                           and _num(a.get("until")) < now else a.get("state", "open")} for a in actions]
+    return out
+
+
+def open_actions(rep: dict | None, now: float | None = None) -> list[dict]:
+    """The actions of a (clean) report the user can still click."""
+    return [a for a in (rep or {}).get("actions") or [] if a["state"] == "open"]
+
+
+def _clip(text, limit: int) -> str:
+    text = str(text or "").strip()
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _line(text, limit: int) -> str:
+    return _clip(" ".join(str(text or "").split()), limit)
+
+
+def _until(value) -> float | None:
+    """An action's expiry: epoch seconds, or an ISO time (local when it has no zone). ValueError if unreadable."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    raise ValueError(f"until must be an ISO time such as 2026-12-20T18:00, not {value!r}")
+
+
+def clean_actions(actions) -> list[dict]:
+    """A report's suggested actions as stored (state "open"); ValueError says what is wrong, in words the agent can
+    act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?}."""
+    if actions in (None, ""):
+        return []
+    if isinstance(actions, str):
+        try:
+            actions = json.loads(actions)
+        except ValueError:
+            raise ValueError("actions must be a list of objects") from None
+    if not isinstance(actions, list):
+        raise ValueError("actions must be a list of objects")
+    if len(actions) > ACTIONS_MAX:
+        raise ValueError(f"at most {ACTIONS_MAX} actions: offer only what the user may want now")
+    out, seen = [], set()
+    for n, a in enumerate(actions, 1):
+        if not isinstance(a, dict):
+            raise ValueError(f"action {n} must be an object with label and kind")
+        label = _line(a.get("label"), LABEL_MAX)
+        if not label:
+            raise ValueError(f"action {n} needs a label (the button's text)")
+        kind = a.get("kind") or ("link" if a.get("url") else "do" if a.get("instruction") else "dismiss")
+        if kind not in ACTION_KINDS:
+            raise ValueError(f"action {n}: kind must be do, link or dismiss, not {kind!r}")
+        aid = str(a.get("id") or f"a{n}")
+        if not ACTION_ID.match(aid) or aid == OTHER or aid in seen:
+            raise ValueError(f"action {n}: id must be unique, 1-24 letters, digits, _ or - (and not {OTHER!r})")
+        seen.add(aid)
+        entry = {"id": aid, "label": label, "kind": kind, "state": "open"}
+        if kind == "do":
+            instruction = _clip(a.get("instruction"), INSTRUCTION_MAX)
+            if not instruction:
+                raise ValueError(f"action {n} ({label}): a do action needs an instruction, concrete enough to carry "
+                                 "out without asking (who, what, the exact message)")
+            entry["instruction"] = instruction
+        if kind == "link":
+            url = str(a.get("url") or "").strip()
+            if not re.match(r"^https?://\S+$", url):
+                raise ValueError(f"action {n} ({label}): a link action needs an http(s) url")
+            entry["url"] = url
+        until = _until(a.get("until"))
+        if until:
+            entry["until"] = until
+        if a.get("primary") is True:
+            entry["primary"] = True
+        out.append(entry)
+    out.sort(key=lambda e: not e.get("primary"))   # primary first, the order given otherwise
+    return out
+
+
+def clean_decisions(decisions) -> list[dict]:
+    return [d for d in decisions if isinstance(d, dict) and isinstance(d.get("n"), int)] \
+        if isinstance(decisions, list) else []
 
 
 def clean_notes(notes) -> dict | None:
@@ -636,8 +753,9 @@ def drop_history(home: Path, name: str) -> None:
         return
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
-        if isinstance(state.get(name), dict) and {"report", "runs", "notes", "notes_history"} & state[name].keys():
-            gone = {k: state[name].pop(k) for k in ("report", "runs", "notes", "notes_history") if k in state[name]}
+        kept = ("report", "runs", "notes", "notes_history", "decisions", "decision_seq")
+        if isinstance(state.get(name), dict) and set(kept) & state[name].keys():
+            gone = {k: state[name].pop(k) for k in kept if k in state[name]}
             with open(home / REMOVED_FILE, "a") as fh:   # a removed job's history is archived, never just dropped
                 fh.write(json.dumps({"job": name, "removed_at": time.time(), **gone}, ensure_ascii=False) + "\n")
             _write_state(home, state)
@@ -811,10 +929,59 @@ def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str
     return window, pane
 
 
-def with_report_hint(name: str, prompt: str) -> str:
-    """The job's prompt as a run gets it: with a last line that names the job and asks for a report at the end."""
-    return (f"{prompt.rstrip()}\n\n(Scheduled run of cron job {name!r}. When you are done, report the outcome in one "
-            f'line: cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="…").)')
+REPORT_HOW = ('summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
+              '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
+              'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
+              '"until": an ISO time after which a choice is too late). A click on a do action is the user\'s go for '
+              "exactly that instruction, nothing more; it comes back to you or to the next run")
+
+
+def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
+    """The job's prompt as a run gets it: with a last line that names the job and asks for a report at the end, after
+    the user's decisions since the last run (`decisions_text`)."""
+    decided = decisions_text(st or {})
+    return (f"{prompt.rstrip()}\n\n" + (decided + "\n\n" if decided else "")
+            + f"(Scheduled run of cron job {name!r}. When you are done, report the outcome: "
+            f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
+            f"{REPORT_HOW}.)")
+
+
+def _decision_line(d: dict) -> str:
+    what = f"wrote: {d['text']}" if d.get("action") == OTHER else f"chose {d.get('label')!r} ({d.get('kind')})"
+    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}"
+    if d.get("instruction"):
+        line += f" — instruction: {d['instruction']}"
+    if d.get("text") and d.get("action") != OTHER:
+        line += f" — their note: {d['text']}"
+    return line
+
+
+def decisions_text(st: dict, now: float | None = None) -> str:
+    """What a new run must know of the user's clicks: the decisions not carried out yet (do them first), the latest
+    ones (never ask again or contradict them), and the last report's actions nobody chose yet."""
+    decisions = clean_decisions(st.get("decisions"))
+    parts = []
+    pending = [d for d in decisions if d.get("status") in ("pending", "queued")]
+    if pending:
+        lines = []
+        for d in pending:
+            lines.append(_decision_line(d))
+            if d.get("summary"):
+                lines.append(f"   (the run it came from had found: {d['summary']})")
+        parts.append("The user chose this on a suggested action and it is not carried out yet. Do it first; the click "
+                     "is their go for exactly this, nothing more:\n" + "\n".join(lines))
+    done = [d for d in decisions if d not in pending][-DECISIONS_HANDED:]
+    if done:
+        parts.append("Earlier decisions of the user on suggested actions (newest last; never ask again or contradict "
+                     "them):\n" + "\n".join(_decision_line(d) for d in done))
+    rep = clean_report(st.get("report"), now)
+    still = open_actions(rep)
+    if still:
+        parts.append("Suggested actions of the last run the user has not answered yet (your report replaces them: "
+                     "offer again what still applies):\n" + "\n".join(
+                         f"- {a['label']} ({a['kind']})" + (f": {a['instruction']}" if a.get("instruction") else "")
+                         for a in still))
+    return "\n\n".join(parts)
 
 
 def _stamp(ts: float) -> str:
@@ -860,10 +1027,13 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
         parts.append(f"The previous run ({_stamp(_num(prev['at']))}) left no notes. Its last answer was:\n{answer}")
     if not notes and not answer:
         parts.append("No handover notes yet: this is the first run that keeps them.")
+    decided = decisions_text(st or {})
+    if decided:
+        parts.append(decided)
     parts.append(f"Task:\n{prompt.strip()}")
     parts.append("When you are done, report the outcome: "
                  f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
-                 'notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
+                 f'{REPORT_HOW}, notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
                  "everything it needs: the state of things, what you already handled (so it is not done twice), open "
                  "items and what to watch for. Rewrite the whole notes each time (they replace the old ones): carry over "
                  "every agreement, appointment, address, amount, id and promise that is not finished yet, word for "
@@ -1039,14 +1209,16 @@ class Runner:
         command = (f"claude --session-id {session}{model_flag(job.model)} -n {shlex.quote(tab_name(job.name))} "
                    f"{prompt_arg(self.home, job.name, prompt)}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
+        hand_over(self.home, job.name, now)
         return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
 
     def _resume(self, job: Job, now: float, why: str) -> str:
         record = find_session(self.db_path, job.session)
         pane = open_pane_of(record, self.tmux)
+        st = read_state(self.home).get(job.name, {})
         if pane:
-            text = " ".join(with_report_hint(job.name, job.prompt).split())   # typed into a live prompt: one line
+            text = " ".join(with_report_hint(job.name, job.prompt, st).split())   # typed into a live prompt: one line
             update_state(self.home, job.name, last_run=now, pane=pane, window=None, pending=True,
                          pending_pid=os.getpid(), result=f"waiting ({why}) for {pane} to be idle")
             record_run(self.home, job.name, now, session=job.session, result=f"waiting ({why}) for {pane} to be idle",
@@ -1070,6 +1242,8 @@ class Runner:
                         f"failed ({why}): {pane} closed or stayed busy for {DELIVER_TIMEOUT_S // 60} min"
                     fields = {"started": now + time.time() - t0, "grace": TYPED_GRACE_S} if ok else {}
                     update_state(self.home, job.name, pending=False, result=what, **fields)
+                    if ok:
+                        hand_over(self.home, job.name, now)
                     record_run(self.home, job.name, now, result=what)
                     write_log(self.home, job.name, what)
             if self.background:
@@ -1084,8 +1258,9 @@ class Runner:
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
         command = (f"claude --resume {job.session}{model_flag(job.model)} "
-                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt))}")
+                   f"{prompt_arg(self.home, job.name, with_report_hint(job.name, job.prompt, st))}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
+        hand_over(self.home, job.name, now)
         return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, job.session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
 
@@ -1246,20 +1421,38 @@ def request_run(home: Path, name: str, now: float | None = None) -> dict:
 
 
 def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
-           path: Path | None = None, notes: str | None = None) -> dict:
-    """A run's one-line outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report").
-    Kept as the job's latest report; warn and fail raise the Cron alert until an ok report clears it."""
+           path: Path | None = None, notes: str | None = None, summary: str | None = None,
+           actions=None) -> dict:
+    """A run's outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report"): one line
+    (`message`), optionally a `summary` of a few lines and suggested `actions` (clean_actions). Kept as the job's latest
+    report and on its run; warn and fail raise the Cron alert until an ok report clears it. It closes the actions the
+    reports before it left open. Nothing is stored when the actions are invalid."""
     status = str(status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return {"ok": False, "error": f"status must be one of {', '.join(REPORT_STATUSES)}, not {status!r}"}
     names = [j.name for j in load_jobs(path)[0]]
     if name not in names:
         return {"ok": False, "error": f"no job named {name!r}; jobs: {', '.join(names) or 'none'}"}
-    text = " ".join(str(message or "").split())
-    if len(text) > REPORT_MAX:
-        text = text[:REPORT_MAX - 1] + "…"
+    try:
+        cleaned = clean_actions(actions)
+    except ValueError as e:
+        return {"ok": False, "error": f"nothing was stored: {e}"}
+    text = _line(message, REPORT_MAX)
     entry = {"status": status, "message": text, "at": now or time.time()}
-    update_state(home, name, report=entry)
+    if summary is not None and str(summary).strip():
+        entry["summary"] = _clip(summary, SUMMARY_MAX)
+    if cleaned:
+        entry["actions"] = cleaned
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):   # the actions left open by earlier reports are replaced by these
+        state = _state_for_update(home)
+        st = state.setdefault(name, {})
+        for rep in [st.get("report")] + [r.get("report") for r in clean_runs(st.get("runs"))]:
+            for a in (rep or {}).get("actions") or [] if isinstance(rep, dict) else []:
+                if isinstance(a, dict) and a.get("state", "open") == "open":
+                    a["state"] = "replaced"
+        st["report"] = entry
+        _write_state(home, state)
     record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
     out = {"ok": True, "name": name, "report": entry}
@@ -1267,6 +1460,174 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         runs = clean_runs(read_state(home).get(name, {}).get("runs"))
         out["notes"] = set_notes(home, name, notes, entry["at"], runs[-1].get("session") if runs else None, by="run")
     return out
+
+
+def hand_over(home: Path, name: str, now: float | None = None) -> None:
+    """A new run got the pending decisions in its prompt (decisions_text): they are its job now."""
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        decisions = clean_decisions((state.get(name) or {}).get("decisions"))
+        hit = [d for d in decisions if d.get("status") in ("pending", "queued")]
+        for d in hit:
+            d.update(status="handed", handed_at=now or time.time())
+        if hit:
+            state[name]["decisions"] = decisions
+            _write_state(home, state)
+
+
+def _find_report(st: dict, run_at: float) -> tuple[dict | None, list[dict]]:
+    """The stored report posted at `run_at` (its `at`: the id a view or push names it by), and every stored copy of it
+    (the job's latest report and the run's), so a choice changes both."""
+    copies = [r for r in [st.get("report")] + [run.get("report") for run in clean_runs(st.get("runs"))]
+              if isinstance(r, dict) and _num(r.get("at")) == run_at]
+    return (copies[0] if copies else None), copies
+
+
+def choose(home: Path, name: str, run_at, action_id: str, text: str | None = None, confirm: bool = False,
+           now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None) -> dict:
+    """The user clicked a suggested action of the report posted at `run_at` (or wrote "Something else…": action_id
+    OTHER with `text`). Taken once: the other actions of that report close. Refused when it expired; when the job
+    moved on since that report (a newer run started, or notes were edited by hand) it asks first (`stale`) unless
+    `confirm`. A do action or free text is delivered by a detached `agent-tower cron deliver NAME N`."""
+    now = now or time.time()
+    try:
+        run_at = float(run_at)
+    except (TypeError, ValueError):
+        return {"ok": False, "gone": True, "text": "Not a report of this job."}
+    text = _clip("".join(c for c in str(text or "") if c.isprintable() or c == "\n"), CHOICE_TEXT_MAX)
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.get(name)
+        rep, copies = _find_report(st, run_at) if isinstance(st, dict) else (None, [])
+        if rep is None:
+            return {"ok": False, "gone": True, "text": "That report is gone (the job was removed or renamed)."}
+        view = clean_report(rep, now)
+        if action_id == OTHER:
+            if not text:
+                return {"ok": False, "text": "Write what you want done."}
+            if not view.get("actions"):
+                return {"ok": False, "gone": True, "text": "That report offered no actions."}
+            action = {"id": OTHER, "label": "Something else", "kind": "do",
+                      "state": "open" if open_actions(view) else "closed"}
+        else:
+            action = next((a for a in view.get("actions") or [] if a["id"] == action_id), None)
+            if action is None:
+                return {"ok": False, "gone": True, "text": "That action does not exist."}
+        if action["state"] == "expired":
+            return {"ok": False, "gone": True, "text": f"Too late: {action['label']!r} expired "
+                                                       f"{_stamp(_num(action.get('until')))}. Nothing was done."}
+        if action["state"] != "open":
+            taken = next((a for a in view.get("actions") or [] if a["state"] == "chosen"), None)
+            return {"ok": False, "gone": True, "text": f"Already decided: {taken['label']!r}. Nothing more was done."
+                    if taken else f"That action is {action['state']}. Nothing was done."}
+        newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > run_at]
+        notes = clean_notes(st.get("notes"))
+        if not confirm and (newer or (notes and notes["by"] == "hand" and notes["at"] > run_at)):
+            why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
+                f"the notes were edited by hand {_stamp(notes['at'])}"
+            return {"ok": False, "stale": True, "text": f"State changed since this report ({why}). Still do it?"}
+        for copy in copies:
+            for a in copy.get("actions") or []:
+                if isinstance(a, dict) and a.get("state", "open") == "open":
+                    a["state"] = "chosen" if a.get("id") == action["id"] else "closed"
+                    if a["state"] == "chosen":
+                        a.update(chosen_at=now, by=by)
+        n = int(_num(st.get("decision_seq"))) + 1
+        deliver_it = action["kind"] == "do"
+        decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],
+                    "at": now, "by": by, "status": "pending" if deliver_it else "done"}
+        for key in ("instruction", "url"):
+            if action.get(key):
+                decision[key] = action[key]
+        if text:
+            decision["text"] = text
+        if deliver_it and view.get("summary"):
+            decision["summary"] = view["summary"]
+        st["decision_seq"] = n
+        st["decisions"] = (clean_decisions(st.get("decisions")) + [decision])[-DECISIONS_KEPT:]
+        _write_state(home, state)
+    what = f"you wrote: {text}" if action["id"] == OTHER else f"chose {action['label']!r} ({action['kind']})"
+    write_log(home, name, f"decided #{n}: {what}"[:300], now)
+    if deliver_it:
+        (spawn or _spawn)("deliver", name, str(n))
+    return {"ok": True, "decision": decision,
+            "text": {"do": "Sent: the agent gets it as soon as it is idle, or a fresh run starts with it.",
+                     "link": "Opened.", "dismiss": "Marked as handled."}[action["kind"]]}
+
+
+def find_decision(home: Path, name: str, n: int) -> dict | None:
+    return next((d for d in clean_decisions(read_state(home).get(name, {}).get("decisions")) if d["n"] == n), None)
+
+
+def decision_message(name: str, d: dict, full: bool = False) -> str:
+    """What is typed into the run's session: one line (a newline in an agent's input box can submit it). Too long, it
+    names the command that shows the whole decision."""
+    head = f"[action #{d['n']} · {name}] "
+    if d.get("action") == OTHER:
+        body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
+    else:
+        body = f"You chose: {d.get('label')}." + (f" Instruction: {d['instruction']}" if d.get("instruction") else "") \
+            + (f" The user's note: {d['text']}" if d.get("text") else "")
+    tail = (" This click is the user's go for exactly that, nothing more. When it is done, report again with "
+            f'cron_jobs(action="report", name={json.dumps(name)}, …).')
+    text = " ".join((head + body + tail).split())
+    if full or len(text) <= TYPED_MAX:
+        return text
+    return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}. Read the whole decision with: "
+                     f"agent-tower cron decision {shlex.quote(name)} {d['n']}" + tail).split())
+
+
+def _set_decision(home: Path, name: str, n: int, **fields) -> None:
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        decisions = clean_decisions((state.get(name) or {}).get("decisions"))
+        for d in decisions:
+            if d["n"] == n:
+                d.update(fields)
+        if decisions:
+            state[name]["decisions"] = decisions
+            _write_state(home, state)
+
+
+def deliver(home: Path, db_path: Path, name: str, n: int, tmux: Tmux = run_tmux,
+            type_text: Callable[..., bool] | None = None, timeout: float = DELIVER_TIMEOUT_S) -> str:
+    """The detached worker of a do choice: type it into the session of the run it came from once idle, while that
+    session's tab is open; else (or if it never got idle) queue a fresh run, which gets it in its prompt. Returns how
+    it went: sent, queued, or gone."""
+    d = find_decision(home, name, n)
+    if d is None or d.get("status") != "pending":
+        return "gone"
+    st = read_state(home).get(name, {})
+    run = next((r for r in clean_runs(st.get("runs"))
+                if isinstance(r.get("report"), dict) and _num(r["report"].get("at")) == d["run_at"]), None)
+    session = (run or {}).get("session")
+    pane = open_pane_of(find_session(db_path, session), tmux) if session else None
+    if pane:
+        if type_text is None:
+            from .tabs import send_when_idle as type_text
+        _set_decision(home, name, n, status="typing", pane=pane)
+        if type_text(pane, decision_message(name, d), timeout=timeout):
+            _set_decision(home, name, n, status="sent", sent_at=time.time())
+            write_log(home, name, f"decision #{n} typed into its run's tab {pane}")
+            return "sent"
+    _set_decision(home, name, n, status="queued")
+    out = request_run(home, name)
+    write_log(home, name, f"decision #{n}: " + ("a fresh run is queued with it" if out.get("ok") else
+                                                 f"left for the next run ({out.get('error')})"))
+    return "queued" if out.get("ok") else "gone"
+
+
+def _spawn(*args: str) -> None:
+    """`agent-tower cron <args>`, detached: the click returns at once, the delivery may wait for the turn to end."""
+    try:
+        subprocess.Popen([sys.executable, "-c", "import sys; from agent_tower.cli import main; sys.exit(main())",
+                          "cron", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        log.exception("could not start cron %s", args[:1])
 
 
 def scheduler_alive(home: Path, now: float | None = None) -> bool:
@@ -1334,7 +1695,9 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             except (subprocess.SubprocessError, OSError):
                 pass
         item["queued"] = bool(st.get("run_requested"))
-        item["runs"] = [{**run, "report": clean_report(run.get("report"))} for run in reversed(clean_runs(st.get("runs")))]
+        item["open_actions"] = len(open_actions(item.get("report")))
+        item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
+                        for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])
         item["when_text"] = when_text(job.schedule)
         if job.session:
@@ -1345,6 +1708,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
     failed = sum(1 for item in out if (str(item.get("result", "")).startswith("failed")
                                        and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
+            "open_actions": sum(item["open_actions"] for item in out),
             "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home, 300)}
 
 
@@ -1530,6 +1894,36 @@ def cli(cfg, args) -> int:
             out = {"ok": True, "notes": set_notes(cfg.home, args.name, sys.stdin.read())}
     elif action == "queue":
         out = request_run(cfg.home, args.name or "")
+    elif action == "report":
+        out = report(cfg.home, args.name or "", args.status or "", args.message or "", notes=args.notes,
+                     summary=args.summary, actions=args.actions)
+    elif action == "choose":   # a click in Tower control: {"run": report at, "action": id, "text", "confirm"} on stdin
+        try:
+            click = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            click = None
+        if not isinstance(click, dict):
+            out = {"ok": False, "text": "not a click"}
+        else:
+            out = choose(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""),
+                         text=click.get("text"), confirm=click.get("confirm") is True)
+    elif action in ("deliver", "decision"):
+        try:
+            n = int(args.extra or "")
+        except ValueError:
+            print(f"agent-tower cron {action} NAME N", file=sys.stderr)
+            return 2
+        if action == "deliver":   # detached, from choose()
+            print(deliver(cfg.home, cfg.db, args.name or "", n))
+            return 0
+        d = find_decision(cfg.home, args.name or "", n)
+        if d is None:
+            out = {"ok": False, "error": f"no decision #{n} of job {args.name!r}"}
+        else:
+            print(decision_message(args.name, d, full=True))
+            if d.get("summary"):
+                print(f"\nThe run it came from had found:\n{d['summary']}")
+            return 0
     elif action == "run":
         job = next((j for j in load_jobs()[0] if j.name == args.name), None)
         if job is None:

@@ -123,6 +123,7 @@
 }
 
 /* Sub-tabs and the sections other than Cron */
+.tc-nav button { flex: none; }   /* a narrow screen scrolls the sub-tabs rather than squeezing one onto the next */
 .tc-nav .tc-count { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: #262b33; color: #b9bec6; font-size: 11px; }
 .tc-nav button.tc-nav-alert::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px;
   border-radius: 50%; background: #ff6b5e; vertical-align: 2px; }
@@ -277,7 +278,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-jobs { border-top: 1px solid #1f242b; }
 .tc-job { border-bottom: 1px solid #1f242b; }
 .tc-job.tc-paused .tc-job-line { opacity: .65; }
-.tc-job-line { display: grid; grid-template-columns: 10px minmax(0, 13em) minmax(0, 14.5em) minmax(0, 1fr) max-content 32px;
+.tc-job-line { display: grid; grid-template-columns: 10px minmax(0, 13em) minmax(0, 14.5em) minmax(0, 1fr) max-content 30px 32px;
   align-items: center; gap: 12px; padding: 9px 4px; font-size: 14px; cursor: pointer; }
 .tc-job-line:hover, .tc-job-open > .tc-job-line { background: #161a20; }
 .tc-job-line:focus-visible { outline: 2px solid #9fd3ff; outline-offset: -2px; }
@@ -319,5 +320,47 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   .tc-job-msg { grid-column: 2 / 4; grid-row: 2; }
   .tc-job-when { grid-column: 2 / 4; grid-row: 3; }
   .tc-job-line .tc-menu { grid-column: 4; grid-row: 1; }
-  .tc-job-details { padding-left: 4px; }
+  .tc-job-line .tc-del-btn { grid-column: 4; grid-row: 2 / 4; }
+  .tc-job-details, .tc-act { padding-left: 4px; }
 }
+
+/* A visible delete on each job (two steps, as in the edit form) */
+.tc-del-btn { width: 30px; height: 28px; border-radius: 7px; border: 1px solid transparent; background: none; cursor: pointer;
+  font-size: 14px; line-height: 1; opacity: .55; filter: grayscale(1); }
+.tc-del-btn:hover, .tc-del-btn[aria-expanded="true"] { opacity: 1; filter: none; border-color: #5c2b28; background: #2a1715; }
+.tc-del-btn:focus-visible { outline: 2px solid #9fd3ff; }
+.tc-del-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 4px 10px 26px; padding: 8px 12px;
+  border: 1px solid #5c2b28; background: #1f1312; border-radius: 9px; font-size: 13px; }
+.tc-del-confirm span { flex: 1; min-width: 12em; color: #e6c3bf; }
+
+/* A run's report as a card under its job: summary (folded), suggested actions, Something else…, the choice made */
+.tc-act { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 12px 26px; font-size: 13px; }
+.tc-act-summary summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: #c9d1d9; }
+.tc-act-summary summary::-webkit-details-marker { display: none; }
+.tc-act-summary summary::before { content: '▸ '; color: #9aa3b0; }
+.tc-act-summary[open] summary::before { content: '▾ '; }
+.tc-act-summary[open] summary .tc-muted { display: none; }
+.tc-act-summary pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 system-ui, sans-serif;
+  color: #d6dbe1; background: #0f1216; border: 1px solid #262b33; border-radius: 8px; padding: 8px 12px; }
+.tc-act-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.tower-control button.tc-act-btn { min-height: 32px; padding: 5px 12px; }
+.tower-control button.tc-act-btn:disabled { opacity: .45; cursor: not-allowed; text-decoration: line-through; }
+.tower-control button.tc-act-dismiss { color: #9aa3b0; }
+.tower-control button.tc-act-other { border-style: dashed; color: #b9bec6; }
+.tc-act-until { font-weight: 400; opacity: .75; font-size: 12px; }
+.tc-act-other-form { display: flex; gap: 8px; }
+.tc-act-other-form input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c;
+  background: #0b0d10; color: #e6e9ee; font: 14px system-ui, sans-serif; }
+.tc-act-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 9px;
+  border: 1px solid #5a4b22; background: #1d1a12; color: #f5d37a; }
+.tc-act-stale span { flex: 1; min-width: 12em; }
+.tc-act-done { color: #c9d1d9; }
+.tc-act-check { color: #8fd18a; font-weight: 700; margin-right: 6px; }
+.tc-act-note { margin: 0; }
+
+/* Open suggested actions: a count on the Cron sub-tab and on the ⏰ tab */
+.tc-nav .tc-badge, .phone-cron-badge { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: #f5d37a; color: #231c05;
+  font-size: 11px; font-weight: 700; }
+.phone-cron-badge { margin: 0 6px 0 4px; font-size: 10px; line-height: 15px; }
+.phone-cron-badge[hidden] { display: none; }
