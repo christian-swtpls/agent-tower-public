@@ -108,12 +108,12 @@ def test_a_choice_leaves_the_other_actions_open_and_is_taken_once(cfg, jobs):
     assert "decided #1" in (cfg.home / cron.LOG_FILE).read_text()
 
 
-def test_a_dismiss_closes_the_actions_still_open(cfg, jobs):
+def test_a_dismiss_is_one_button_too(cfg, jobs):
     reported(cfg)
     cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
     assert cron.choose(cfg.home, "hi", 1100.0, "later", now=1201.0, spawn=lambda *a: None)["ok"]
     states = {a["id"]: a["state"] for a in cron.read_state(cfg.home)["hi"]["report"]["actions"]}
-    assert states == {"a1": "chosen", "a2": "closed", "later": "chosen", "a4": "closed"}
+    assert states == {"a1": "chosen", "a2": "open", "later": "chosen", "a4": "open"}
 
 
 def test_the_same_run_answering_a_choice_keeps_the_open_actions(cfg, jobs):

@@ -1755,15 +1755,12 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
             why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
                 f"the notes were edited by hand {_stamp(notes['at'])}"
             return {"ok": False, "stale": True, "text": f"State changed since this report ({why}). Still do it?"}
-        # Each action is its own button: choosing one leaves the others open (a run often offers one reply per
-        # thread). Only a dismiss ("nothing more here") closes the ones still open.
+        # Each action is its own button: choosing one, a dismiss too, leaves the others open (a run often offers
+        # one per thread, "Drop X" among them). The next run's report, or a mute, puts the rest away.
         for copy in copies:
             for a in copy.get("actions") or []:
-                if isinstance(a, dict) and a.get("state", "open") == "open":
-                    if a.get("id") == action["id"]:
-                        a.update(state="chosen", chosen_at=now, by=by)
-                    elif action["kind"] == "dismiss":
-                        a["state"] = "closed"
+                if isinstance(a, dict) and a.get("state", "open") == "open" and a.get("id") == action["id"]:
+                    a.update(state="chosen", chosen_at=now, by=by)
         n = int(_num(st.get("decision_seq"))) + 1
         deliver_it = action["kind"] == "do"
         decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],

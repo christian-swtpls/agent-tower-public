@@ -345,8 +345,8 @@
     try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...collapsedGroups])) } catch {}
   }
   // Not in the bar, unless it is the tab you are on: a tab folded into a collapsed group, and every cron tab outside a
-  // group (the ⏰ tab stands for them, tower-control.js).
-  const foldedAway = tab => !tab.active && (tab.group ? tab.group !== tab.id && collapsedGroups.has(tab.group) : Boolean(tab.cron))
+  // group (the ⏰ tab stands for them, tower-control.js), except the ones you reopened by hand.
+  const foldedAway = tab => !tab.active && (tab.group ? tab.group !== tab.id && collapsedGroups.has(tab.group) : Boolean(tab.cron) && !tab.cron_by_hand)
   function toggleFold(tab) {
     const key = tab.group
     if (!key) return
@@ -1277,7 +1277,7 @@
       button.classList.toggle('phone-tab-colored', !tab.group && !tab.home && tab.group_color != null)
       button.classList.toggle('phone-tab-group-root', root)
       button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
-      // The cron tab you are on is the one cron tab the bar shows: it hangs under the ⏰ tab, as a group member.
+      // The cron tabs the bar shows (the one you are on, the ones you reopened) hang under the ⏰ tab, as a group.
       button.classList.toggle('phone-tab-cron-open', Boolean(tab.cron) && !tab.group && !foldedAway(tab))
       button.hidden = foldedAway(tab)
       if (tab.group_parent && names.has(tab.group_parent) && !button.title.includes('Delegated by'))

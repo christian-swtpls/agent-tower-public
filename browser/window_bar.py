@@ -483,13 +483,18 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
-        values = row.split("\t", 10)
-        if len(values) != 11 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 11)
+        if len(values) == 12 and not re.fullmatch(r"1?", values[10]):   # an older row: a name with a tab in it
+            values = row.split("\t", 10)
+        if len(values) == 11:   # a row without @cron_by_hand (older tmux formats, test fakes)
+            values = values[:10] + [""] + values[10:]
+        if len(values) != 12 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, ungrouped, color, closing, name = values
+        item, index, active, panes, box, command, web, ungrouped, color, closing, by_hand, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -504,6 +509,8 @@ def windows(session, viewing=False):
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCK),
+                           # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
+                           cron_by_hand=by_hand == "1",
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
                            ungrouped=ungrouped == "1",
                            # Close with learnings: offered when the skill is installed; `closing` while it waits.
@@ -1545,6 +1552,7 @@ def resume_session(session, address, payload):
                        "-c", folder, "-t", address).strip()
     if job:
         run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron", job.strip())
+        run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron_by_hand", "1")
     # Typed into the new tab's shell, so the shell stays open when the agent exits.
     start_in(f"={session}:{created}", resume.resume_command(item))
     return HTTPStatus.OK, windows(session)

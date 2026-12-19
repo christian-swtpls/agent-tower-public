@@ -12,7 +12,7 @@ the session can be read (Peek) and resumed.
                   typed into this tab while it is open): closed READ_S after the user looked at it,
                   else UNREAD_S after it finished, and at once when KEEP_PER_JOB newer ones of that job are open
 
-Never closed: a tab somebody looks at, one with more than one pane, one whose agent works, has background work, waits
+Never closed: a tab you reopened from Tower control (@cron_by_hand), a tab somebody looks at, one with more than one pane, one whose agent works, has background work, waits
 for the user (permission, question, waiting_for, @needs_you) or has text in its input box, and one where the user typed
 a prompt after the run's own: that is the user's conversation now.
 """
@@ -43,11 +43,13 @@ FOLLOWUP_PROMPT = "[follow-up #"             # cron.decision_message: the user's
 def cron_panes(tmux: cron.Tmux) -> list[dict]:
     """The panes of cron tabs that nobody looks at, only of tabs with a single pane."""
     rows = tmux("list-panes", "-a", "-F", "#{window_id}\t#{window_panes}\t#{window_active_clients}\t#{pane_id}\t"
-                                          "#{@needs_you}\t#{window_name}").splitlines()
+                                          "#{@needs_you}\t#{@cron_by_hand}\t#{window_name}").splitlines()
     out = {}
     for row in rows:   # a window shows once per tmux session of the group (one per open browser page)
-        window, panes, viewers, pane, needs_you, name = (row.split("\t", 5) + [""] * 6)[:6]
-        if name.lstrip().startswith(cron.CLOCK) and panes == "1" and viewers == "0" and not needs_you.strip():
+        window, panes, viewers, pane, needs_you, by_hand, name = (row.split("\t", 6) + [""] * 7)[:7]
+        # A tab you reopened from Tower control (@cron_by_hand) is yours: it stays until you close it.
+        if name.lstrip().startswith(cron.CLOCK) and panes == "1" and viewers == "0" and not needs_you.strip() \
+                and by_hand.strip() != "1":
             out[pane] = {"window": window, "pane": pane, "name": name}
     return list(out.values())
 
