@@ -1567,9 +1567,29 @@ def paste_image(session, data, kind):
     return str(path)
 
 
-# ttyd client options the page turns on (ttyd only sets them with its -t flags, which live in the image). enableSixel
+# Changes to ttyd's own page (ttyd only sets options with its -t flags, which live in the image). enableSixel
 # loads xterm.js's ImageAddon: sixel and iTerm inline images, for `agent-tower image`.
-TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
+# The other two keep the terminal connected on a phone. A phone closes a page's connection as soon as it leaves the
+# screen (another tab or app, a locked screen), usually with an error first, and ttyd stops reconnecting after any
+# error and waits for Enter on "Press ⏎ to Reconnect". The error no longer turns reconnecting off, and each retry goes
+# through RECONNECT_SCRIPT, which waits until the page is on screen and online.
+TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),
+                    ('"error",(()=>this.doReconnect=!1)', '"error",(()=>{})'),
+                    ('1e3!==e.code&&s)r.showOverlay("Reconnecting..."),t().then(i)',
+                     '1e3!==e.code&&s)r.showOverlay("Reconnecting..."),window.ttydRetry(()=>t().then(i))'))
+
+# Retries a dropped terminal connection: at once, then with growing pauses (up to 8 s) while it keeps failing, and
+# only while the page is on screen and online; coming back on screen or online retries at once. A phone can also
+# hand back a connection that looks open but died while the page was away, so after more than 15 s off screen the
+# page drops it and reconnects (tmux keeps the session; only the view reattaches).
+RECONNECT_SCRIPT = """<script>(()=>{const W=window.WebSocket;window.WebSocket=class extends W{constructor(u,p){super(u,p);
+if([].concat(p||[]).includes('tty'))window.ttydSocket=this}};let pend=null,timer=0,fails=0,last=0,hidden=0;
+const run=()=>{clearTimeout(timer);timer=0;if(!pend||document.hidden||!navigator.onLine)return;const f=pend;pend=null;
+last=Date.now();f()};window.ttydRetry=f=>{pend=f;fails=Date.now()-last>10000?0:Math.min(fails+1,4);clearTimeout(timer);
+timer=setTimeout(run,fails?500*2**fails:200)};document.addEventListener('visibilitychange',()=>{if(document.hidden){
+hidden=Date.now();return}const s=window.ttydSocket;if(hidden&&Date.now()-hidden>15000&&s&&s.readyState===1)
+s.close(4000,'back on screen');hidden=0;fails=0;run()});addEventListener('online',()=>{fails=0;run()});
+addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
@@ -1584,12 +1604,15 @@ def page_version():
         if path.exists():
             digest.update(path.read_bytes())
     digest.update(repr(TERMINAL_OPTIONS).encode())
+    digest.update(RECONNECT_SCRIPT.encode())
     return digest.hexdigest()[:8]
 
 
 def page():
     html = (ROOT / "terminal.html").read_text()
     for default, wanted in TERMINAL_OPTIONS:
+        if default not in html:
+            print(f"window-bar: ttyd page has no {default!r}; a newer ttyd? (TERMINAL_OPTIONS)", file=sys.stderr)
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
@@ -1602,7 +1625,7 @@ def page():
             "sessionStorage.setItem('tmuxView',v)}"
             "if(a[1]!==v){q.delete('arg');q.append('arg',a[0]||'');q.append('arg',v);"
             "history.replaceState(null,'',location.pathname+'?'+q+location.hash)}})()</script>")
-    view += f"<script>window.pageVersion='{page_version()}'</script>"
+    view += f"<script>window.pageVersion='{page_version()}'</script>" + RECONNECT_SCRIPT
     html = html.replace("<head>", "<head>" + view, 1)
     keyboard = '<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">'
     html = re.sub(r'<link rel="icon"[^>]*>', '', html)
