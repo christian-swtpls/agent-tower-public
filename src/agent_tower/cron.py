@@ -37,6 +37,12 @@ Reports: at the end of a run the agent posts one line with `cron_jobs(action="re
 message=…)` (`report()`). The latest report is kept in the job's state (`report`: status, message, at) and shows under
 "Last run" in Tower control. A warn or fail report raises the Cron alert like a failed run until an ok report clears it.
 
+Digest: the job's current state for the user, as Tower control shows it first on the job's card ("Now") and its first
+line on the job's line. Unlike the summary (what one run did) and the notes (what the next run needs), it is the whole
+picture, written for a person: what stands, what waits on them, what is fine. Each run rewrites it
+(`cron_jobs(action="report", …, digest=…)`); a report without one keeps the old one. Kept in the job's state
+(`digest`: text, at, session), handed to the next run so it can carry the open items over.
+
 A report can also carry a `summary` (a few lines) and suggested `actions` (at most ACTIONS_MAX) the user takes with one
 click in Tower control or from the push: `do` (an agent carries out the action's `instruction`), `link` (opens `url`)
 and `dismiss` (marks it handled). `choose()` takes a click: it refuses expired actions (`until`), asks first when the
@@ -95,6 +101,7 @@ NOTES_MAX = 4000          # characters of a job's handover notes
 NOTES_KEPT = 30          # earlier notes kept per job (notes_history), so one bad run never loses what was known
 LAST_ANSWER_MAX = 1500    # characters of the last run's last answer, handed on when that run left no notes
 SUMMARY_MAX = 1500        # characters of a report's summary
+DIGEST_MAX = 2000         # characters of a job's digest
 ACTIONS_MAX = 4           # suggested actions per report
 ACTION_KINDS = ("do", "link", "dismiss")
 LABEL_MAX = 60
@@ -533,6 +540,9 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
         notes = clean_notes(state.get("notes"))
         if notes:
             out["notes"] = notes
+        digest = clean_digest(state.get("digest"))
+        if digest:
+            out["digest"] = digest
         history = [clean_notes(h) for h in state.get("notes_history") or []]
         if any(history):
             out["notes_history"] = [h for h in history if h][::-1]   # newest first
@@ -655,6 +665,13 @@ def clean_notes(notes) -> dict | None:
             "by": notes.get("by") if notes.get("by") in ("run", "hand") else "run"}
 
 
+def clean_digest(digest) -> dict | None:
+    """A job's stored digest (text, at, session), or None if there is none."""
+    if not isinstance(digest, dict) or not isinstance(digest.get("text"), str) or not digest["text"].strip():
+        return None
+    return {"text": digest["text"], "at": _num(digest.get("at")), "session": digest.get("session")}
+
+
 def _clip_notes(text: str) -> str:
     text = str(text or "").strip()
     return text if len(text) <= NOTES_MAX else text[:NOTES_MAX - 1] + "…"
@@ -755,7 +772,7 @@ def drop_history(home: Path, name: str) -> None:
         return
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
-        kept = ("report", "runs", "notes", "notes_history", "decisions", "decision_seq")
+        kept = ("report", "runs", "notes", "notes_history", "digest", "decisions", "decision_seq")
         if isinstance(state.get(name), dict) and set(kept) & state[name].keys():
             gone = {k: state[name].pop(k) for k in kept if k in state[name]}
             with open(home / REMOVED_FILE, "a") as fh:   # a removed job's history is archived, never just dropped
@@ -931,7 +948,11 @@ def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str
     return window, pane
 
 
-REPORT_HOW = ('summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
+DIGEST_HOW = ('digest="<the current state for the user, the whole picture, not only this run: first line a headline of '
+              'at most ~80 characters (what stands, e.g. \'2 threads wait on you, 1 new\' or \'All healthy\'), then a few '
+              'short lines; a line ending in \':\' heads a group, a line starting with \'- \' is an item (\'- NEW \' marks '
+              'one that is new since the last run); plain words, no jargon; it replaces the old digest>"')
+REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
               '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
               'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
               '"until": an ISO time after which a choice is too late). A click on a do action is the user\'s go for '
@@ -1032,6 +1053,10 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
         parts.append(f"The previous run ({_stamp(_num(prev['at']))}) left no notes. Its last answer was:\n{answer}")
     if not notes and not answer:
         parts.append("No handover notes yet: this is the first run that keeps them.")
+    digest = clean_digest((st or {}).get("digest"))
+    if digest:
+        parts.append(f"The digest the user sees now ({_stamp(digest['at'])}); rewrite it in your report, keeping what "
+                     f"still stands:\n{digest['text']}")
     decided = decisions_text(st or {})
     if decided:
         parts.append(decided)
@@ -1066,7 +1091,8 @@ def followup_report(name: str) -> str:
     return ("When you are done, answer with a report: "
             f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
             f'answer or what you did>", {REPORT_HOW}). Pass notes="<the whole handover, rewritten>" only if this '
-            "changed something the job's next run must know; leave notes out otherwise, so the old ones stay.")
+            "changed something the job's next run must know, and the digest only if the current state changed; leave "
+            "them out otherwise, so the old ones stay.")
 
 
 def followup_prompt(name: str, prompt: str, st: dict | None = None) -> str:
@@ -1501,7 +1527,7 @@ def request_run(home: Path, name: str, now: float | None = None, why: str | None
 
 def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
            path: Path | None = None, notes: str | None = None, summary: str | None = None,
-           actions=None) -> dict:
+           actions=None, digest: str | None = None) -> dict:
     """A run's outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report"): one line
     (`message`), optionally a `summary` of a few lines and suggested `actions` (clean_actions). Kept as the job's latest
     report and on its run; warn and fail raise the Cron alert until an ok report clears it. It closes the actions the
@@ -1535,10 +1561,25 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
     record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
     out = {"ok": True, "name": name, "report": entry}
+    runs = clean_runs(read_state(home).get(name, {}).get("runs"))
+    session = runs[-1].get("session") if runs else None
     if notes is not None and str(notes).strip():   # no notes: the old ones stay, the next run also gets this answer
-        runs = clean_runs(read_state(home).get(name, {}).get("runs"))
-        out["notes"] = set_notes(home, name, notes, entry["at"], runs[-1].get("session") if runs else None, by="run")
+        out["notes"] = set_notes(home, name, notes, entry["at"], session, by="run")
+    if digest is not None and str(digest).strip():   # no digest: the old one stays
+        out["digest"] = set_digest(home, name, digest, entry["at"], session)
     return out
+
+
+def set_digest(home: Path, name: str, text: str, now: float | None = None, session: str | None = None) -> dict | None:
+    """Replace the job's digest (empty text clears it). Returns what is stored."""
+    text = _clip(text, DIGEST_MAX).strip()
+    entry = {"text": text, "at": now or time.time(), "session": session} if text else None
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        state.setdefault(name, {})["digest"] = entry
+        _write_state(home, state)
+    return entry
 
 
 def hand_over(home: Path, name: str, now: float | None = None) -> None:
@@ -2021,7 +2062,7 @@ def cli(cfg, args) -> int:
         out = request_run(cfg.home, args.name or "")
     elif action == "report":
         out = report(cfg.home, args.name or "", args.status or "", args.message or "", notes=args.notes,
-                     summary=args.summary, actions=args.actions)
+                     summary=args.summary, actions=args.actions, digest=args.digest)
     elif action == "choose":   # a click in Tower control: {"run": report at, "action": id, "text", "confirm"} on stdin
         try:
             click = json.loads(sys.stdin.read() or "{}")

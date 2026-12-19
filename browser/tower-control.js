@@ -2,8 +2,9 @@
 //   Overview  what needs you, filled up with recent sessions and their token use, tokens (live sessions, per day, closed
 //             sessions), the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
 //   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): what needs you (warn/fail reports, cron tabs
-//             waiting for input), one line per job with its latest status first (click it: prompt, notes, model and
-//             its runs grouped, cron.group_runs), a ⋯ menu (Run now, Pause, Edit, a read-only Peek at its session:
+//             waiting for input), one line per job with its latest status and its digest's headline (click it:
+//             "Now", the job's digest, beside its actions and "Follow up…", then its runs grouped, cron.group_runs,
+//             and the prompt, notes, model and schedule folded), a ⋯ menu (Run now, Pause, Edit, a read-only Peek at its session:
 //             `agent-tower cron peek`), the add/edit form with the next runs as you type, problems in jobs.toml, and
 //             the run log folded into one line. Under a job's line, its latest report's summary (folded) and
 //             suggested actions as buttons, with "Something else…" (cron.choose through /cron action "choose"; the
@@ -801,7 +802,9 @@
       h('span', { class: 'tc-dot tc-dot-' + now.dot, 'aria-hidden': 'true' }),
       h('span', { class: 'tc-job-name' }, job.name),
       h('span', { class: 'tc-job-status tc-report-' + (now.dot === 'failed' ? 'fail' : now.dot) }, now.word),
-      h('span', { class: 'tc-job-msg', title: now.message || '' }, now.message || '',
+      h('span', { class: 'tc-job-msg', title: rowText(job, now) },
+        job.open_actions ? h('span', { class: 'tc-job-acts' }, `${job.open_actions} action${job.open_actions === 1 ? '' : 's'} · `) : null,
+        rowText(job, now),
         target ? h('span', { class: 'tc-job-tab' }, ' · ', goLink(target, 'tab open → go')) : null),
       h('span', { class: 'tc-job-when', title: job.when }, job.when_text,
         job.paused || !job.next_run ? '' : ' · next ' + short(job.next_run)),
@@ -809,11 +812,45 @@
       jobMenu(job))
     return h('li', { id: 'tc-job-' + encodeURIComponent(job.name), class: 'tc-job' + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
       deleting === job.name ? deleteConfirm(job) : null,
-      reportCard(job),
+      open ? h('div', { class: 'tc-now-grid' }, digestBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job)))
+        : reportCard(job),
       open ? jobDetails(job) : null,
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
+  // The job line's text: the digest's headline, unless the latest run failed, works or is newer and has no digest.
+  function rowText(job, now) {
+    const head = digestLines(job.digest)[0]
+    if (!head || job.working || now.dot === 'failed') return now.message || ''
+    return head
+  }
+  function digestLines(digest) {
+    return (digest?.text || '').split('\n').map(line => line.trim()).filter(Boolean)
+  }
+  // "Now": the job's digest (cron_jobs report digest=…): a headline, then groups ("…:") and items ("- …", "- NEW …").
+  function digestBlock(job) {
+    const lines = digestLines(job.digest)
+    const head = h('div', { class: 'tc-now-head' }, h('h3', {}, 'Now'),
+      job.digest ? h('span', { class: 'tc-muted' }, 'as of ' + ago(job.digest.at)) : null)
+    if (!lines.length) {
+      return h('div', { class: 'tc-now' }, head,
+        h('p', { class: 'tc-now-title' }, job.report?.message || (job.last_run ? job.result || '' : 'Not run yet.')),
+        h('p', { class: 'tc-muted' }, 'No digest yet: the next run writes one.'))
+    }
+    const body = lines.slice(1).map(line => {
+      if (line.startsWith('- ')) {
+        const text = line.slice(2)
+        const fresh = /^NEW\b/.test(text)
+        return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') },
+          fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text)
+      }
+      if (line.endsWith(':')) return h('li', { class: 'tc-now-group' }, line.slice(0, -1))
+      return h('li', { class: 'tc-now-text' }, line)
+    })
+    return h('div', { class: 'tc-now' }, head, h('p', { class: 'tc-now-title' }, lines[0]),
+      body.length ? h('ul', { class: 'tc-now-list' }, body) : null)
+  }
+
   // ---- a visible delete on each job: 🗑, then "Delete it? Yes" (as in the edit form) --------------------------
   function deleteButton(job) {
     return h('button', { type: 'button', class: 'tc-del-btn', title: 'Delete this job', 'aria-label': 'Delete ' + job.name,
@@ -1010,7 +1047,11 @@
   function jobDetails(job) {
     const groups = job.run_groups ?? []
     return h('div', { class: 'tc-job-details' },
-      h('div', { class: 'tc-job-prompt' }, h('pre', {}, job.prompt), button('Edit', () => openForm(job), 'tc-small')),
+      h('h3', { class: 'tc-sub-head' }, 'Runs'),
+      groups.length ? h('ul', { class: 'tc-groups' }, groups.map(g => groupRow(job, g)))
+        : h('p', { class: 'tc-muted' }, 'No runs yet.'),
+      h('details', { class: 'tc-job-fold' }, h('summary', {}, 'Task (prompt)'),
+        h('div', { class: 'tc-job-prompt' }, h('pre', {}, job.prompt), button('Edit', () => openForm(job), 'tc-small'))),
       h('dl', { class: 'tc-job-facts' },
         h('dt', {}, 'Runs'), h('dd', {}, job.mode === 'open'
           ? h('span', {}, 'a fresh session in ', h('code', {}, job.folder))
@@ -1022,9 +1063,7 @@
           ? h('details', {}, h('summary', {}, `handover notes ${job.notes.by === 'hand' ? 'by hand' : 'from a run'}, ${ago(job.notes.at)}`),
             h('pre', { class: 'tc-notes' }, job.notes.text))
           : h('span', { class: 'tc-muted' }, 'no handover notes yet'))] : null,
-        job.skipped_at && job.skipped_at > (job.last_run || 0) ? [h('dt', {}, 'Skipped'), h('dd', { title: job.skipped }, ago(job.skipped_at))] : null),
-      groups.length ? h('ul', { class: 'tc-groups' }, groups.map(g => groupRow(job, g)))
-        : h('p', { class: 'tc-muted' }, 'No runs yet.'))
+        job.skipped_at && job.skipped_at > (job.last_run || 0) ? [h('dt', {}, 'Skipped'), h('dd', { title: job.skipped }, ago(job.skipped_at))] : null))
   }
   // Consecutive runs with the same status: one line with the newest message; [show each] lists them.
   function groupRow(job, g) {

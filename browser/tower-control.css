@@ -374,3 +374,25 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
   font-size: 11px; font-weight: 700; }
 .phone-cron-badge { margin: 0 6px 0 4px; font-size: 10px; line-height: 15px; }
 .phone-cron-badge[hidden] { display: none; }
+
+/* "Now": the job's digest beside its actions and "Follow up…" */
+.tc-job-acts { color: #f5d37a; }
+.tc-now-grid { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 6px 4px 12px 26px; }
+.tc-now { flex: 3 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.tc-now-side { flex: 2 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.tc-now-side .tc-act, .tc-now-side .tc-fu { padding-left: 0; }
+.tc-now-head { display: flex; align-items: baseline; gap: 10px; }
+.tc-now-head h3, .tc-sub-head { margin: 0; font-size: 12px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .06em; }
+.tc-sub-head { margin: 4px 0 6px; }
+.tc-now-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; color: #e6e9ee; overflow-wrap: anywhere; }
+.tc-now-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tc-now-group { margin-top: 6px; font-size: 11px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .05em; }
+.tc-now-item { padding: 6px 10px; background: #1a1e24; border-radius: 6px; color: #c9d1d9; overflow-wrap: anywhere; }
+.tc-now-new { background: #262b33; color: #e6e9ee; }
+.tc-now-badge { display: inline-block; margin-right: 8px; padding: 0 6px; border-radius: 4px; background: #f5d37a; color: #0f1115;
+  font-size: 11px; font-weight: 700; }
+.tc-now-text { color: #c9d1d9; }
+.tc-job-fold { margin: 10px 0 8px; }
+.tc-job-fold > summary { cursor: pointer; color: #9aa3b0; }
+.tc-job-fold > .tc-job-prompt { margin-top: 8px; }
+@media (max-width: 760px) { .tc-now-grid { padding-left: 4px; } }
