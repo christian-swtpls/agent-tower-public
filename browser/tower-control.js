@@ -748,7 +748,9 @@
   const setMute = (name, key, how) => act('mute', name, { job: { key: key || null, ...how } })
   // A choice's state: a spinner while its run carries it out, then ✓ with the run's answer and its link (report url).
   const RUNNING = ['pending', 'typing', 'sent', 'queued', 'handed']
+  // Running until a result, a later report of the job (a choice from before results), or an hour.
   const choiceRunning = d => d && !d.result && RUNNING.includes(d.status) && Date.now() / 1000 - d.at < 3600
+    && !((data?.jobs ?? []).find(j => (j.decisions ?? []).includes(d))?.report?.at > d.at)
   const choiceMark = (job, d) => choiceRunning(d) ? h('span', { class: 'tc-spin', 'aria-label': 'running' })
     : h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓')
   function choiceOutcome(job, d) {
