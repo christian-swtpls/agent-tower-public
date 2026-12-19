@@ -150,3 +150,20 @@ def test_pixel_size_fills_in_a_pty_without_one():
     finally:
         os.close(master)
         os.close(slave)
+
+
+def test_page_keeps_reconnecting_after_a_socket_error(monkeypatch, tmp_path):
+    """A phone closes the socket with an error first; ttyd would then wait for Enter instead of reconnecting."""
+    sys.path.insert(0, str(ROOT / "browser"))
+    import window_bar
+    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "side-panel.js", "dagu-panel.js", "dagu-panel.css", "web-tabs.js", "questions-panel.js", "questions-panel.css",
+                 "chrome-window.js", "device-tabs.js", "tower-control.js"):
+        (tmp_path / name).write_text("")
+    ttyd = ('t(g(e,"error",(()=>this.doReconnect=!1)));'
+            'if(1e3!==e.code&&s)r.showOverlay("Reconnecting..."),t().then(i);else{r.showOverlay("Reconnecting..."),t().then(i)}')
+    (tmp_path / "terminal.html").write_text(f"<html><head></head><body><script>{ttyd}</script></body></html>")
+    monkeypatch.setattr(window_bar, "ROOT", tmp_path)
+    page = window_bar.page().decode()
+    assert "this.doReconnect=!1" not in page
+    assert page.count("window.ttydRetry(()=>t().then(i))") == 1          # the automatic branch only, not Enter's
+    assert page.index("window.ttydRetry=") < page.index("ttydRetry(()=>")  # defined before ttyd's script runs
