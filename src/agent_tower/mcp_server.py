@@ -270,7 +270,7 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
               session: str | None = None, status: str | None = None, message: str | None = None,
               notes: str | None = None, model: str | None = None, summary: str | None = None,
-              actions: list[dict] | None = None, digest: str | None = None,
+              actions: list[dict] | None = None, digest: str | None = None, url: str | None = None,
               agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
     action: list | add | remove | pause | unpause | report | notes.
@@ -287,9 +287,13 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     {"label": "Not now", "kind": "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the
     exact message; it must work without asking), link: opens url, dismiss: marks it handled; optional "until" (ISO
     time: too late after it) and "for" (the waiting item it answers: the digest item's name before ':', e.g.
-    "Cristina"; its button then shows on that item's row). A click on do is the user's go for exactly that instruction; it is typed into your
+    "Cristina"; its button then shows on that item's row) and "yields" (what it produces for the user to inspect,
+    e.g. "draft", "PR": whoever carries it out reports url= a link to it; a Slack draft's link is its thread's
+    permalink). A click on do is the user's go for exactly that instruction; it is typed into your
     session if it is still open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told
     the user's decisions; never ask again or contradict them. Offer no actions when nothing needs the user.
+    url: a link to what this run made or changed (the Slack thread holding a draft, a PR), shown with the report and
+    on the choice it carried out.
     e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",
     notes="…", digest="2 cards are stale\nStale:\n- NEW Q1 plan, no update for 9 days\n- Hiring, 4 days"). A run's prompt names its job. The report shows on the job's card in Tower control; warn and fail flag
     the Cron tab until an ok report.
@@ -320,7 +324,7 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         return cron.pause_job(name, action == "pause")
     if action == "report":
         out = cron.report(cfg.home, name, status or "", message or "", notes=notes, summary=summary,
-                          actions=actions, digest=digest)
+                          actions=actions, digest=digest, url=url)
         if out.get("ok") and out["report"].get("actions"):
             push.spawn("cron", name, repr(out["report"]["at"]))   # the top actions as notification buttons
         return out

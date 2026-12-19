@@ -443,3 +443,12 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tower-control button.tc-row-act { min-height: 26px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .tc-row-done { color: #8fd18a; font-size: 12px; white-space: nowrap; }
 .tc-need-muted .tc-row-acts { display: none; }
+/* A chosen action: spinner while its run works, then the run's answer and a link to what it made */
+.tc-spin { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border: 2px solid #9fc3ff;
+  border-right-color: transparent; border-radius: 50%; animation: tc-spin .8s linear infinite; }
+@keyframes tc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tc-spin { animation: none; } }
+.tc-choice-result { color: #c9d1d9; }
+.tc-row-done { display: inline-flex; align-items: center; gap: 2px; }
+.tc-row-gist { flex-basis: 100%; font-size: 12px; color: #9aa3b0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-need .tc-row-gist { display: none; }   /* the Waiting on you line stays one line; the card shows the gist */

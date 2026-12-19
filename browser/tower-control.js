@@ -746,8 +746,29 @@
           onclick: stop(() => { muteMenu = null; setMute(job.name, key, how) }) }, label))) : null)
   }
   const setMute = (name, key, how) => act('mute', name, { job: { key: key || null, ...how } })
+  // A choice's state: a spinner while its run carries it out, then ✓ with the run's answer and its link (report url).
+  const RUNNING = ['pending', 'typing', 'sent', 'queued', 'handed']
+  const choiceRunning = d => d && !d.result && RUNNING.includes(d.status) && Date.now() / 1000 - d.at < 3600
+  const choiceMark = (job, d) => choiceRunning(d) ? h('span', { class: 'tc-spin', 'aria-label': 'running' })
+    : h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓')
+  function choiceOutcome(job, d) {
+    if (!d) return null
+    if (choiceRunning(d)) {
+      const target = openTabOf(job)
+      return h('span', { class: 'tc-muted' }, ' · ' + (DECISION_WORDS[d.status] || 'running…'),
+        target ? [' · ', goLink(target, 'watch in its tab')] : null)
+    }
+    const r = d.result
+    if (!r) return h('span', { class: 'tc-muted' }, ' · ' + (DECISION_WORDS[d.status] || d.status))
+    return h('span', { class: 'tc-choice-result' }, ' · done ' + clock(r.at * 1000) + (r.message ? ': ' : ''),
+      r.message ? h('span', { title: r.message }, r.message) : null,
+      r.url ? [' · ', h('a', { href: r.url, target: '_blank', rel: 'noopener', class: 'tc-link', onclick: event => event.stopPropagation() }, openWord(d))]
+        : d.yields ? h('span', { class: 'tc-muted' }, ` · no link to the ${d.yields} reported`) : null)
+  }
+  const openWord = d => 'Open ' + (d?.yields ? d.yields + ' ' : '') + '↗'
   // The buttons of the actions that answer a waiting item (item.actions, matched by the Tower): up to two on the row,
   // the rest in a ⋯ menu; a chosen one shows as ✓. The label drops the item's name, which the row already shows.
+  const decisionOfJob = (job, a) => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
   const attachedIds = job => new Set((job.waiting ?? []).flatMap(i => i.actions ?? []))
   const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   function shortLabel(label, key) {
@@ -769,14 +790,23 @@
       onclick: stop(async () => { await choose(job, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
       shortLabel(a.label, item.key) + (a.kind === 'link' ? ' ↗' : ''))
     const more = open.slice(2)
+    // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
+    const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
     return h('span', { class: 'tc-row-acts' },
-      done.map(a => h('span', { class: 'tc-row-done', title: 'You chose ' + a.label }, '✓ ' + shortLabel(a.label, item.key))),
+      done.map(a => {
+        const d = decisionOfJob(job, a)
+        const r = d?.result
+        return h('span', { class: 'tc-row-done', title: 'You chose ' + a.label + (r?.message ? '\n' + r.message : choiceRunning(d) ? '\nRunning in its tab' : '') },
+          choiceMark(job, d), ' ' + shortLabel(a.label, item.key) + (choiceRunning(d) ? ' …' : ''),
+          r?.url ? [' · ', h('a', { href: r.url, target: '_blank', rel: 'noopener', class: 'tc-link', onclick: event => event.stopPropagation() }, openWord(d))] : null)
+      }),
       open.slice(0, 2).map(btn),
       more.length ? h('span', { class: 'tc-menu' },
         h('button', { type: 'button', class: 'tc-menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': String(menuOpen === id),
           'aria-label': 'More actions', onclick: stop(() => { menuOpen = menuOpen === id ? null : id; muteMenu = null; draw() }) }, '⋯'),
         menuOpen === id ? h('span', { class: 'tc-menu-list', role: 'menu' }, more.map(a => h('button', { type: 'button', role: 'menuitem',
-          onclick: stop(() => { menuOpen = null; choose(job, a) }) }, shortLabel(a.label, item.key)))) : null) : null)
+          onclick: stop(() => { menuOpen = null; choose(job, a) }) }, shortLabel(a.label, item.key)))) : null) : null,
+      gist ? h('span', { class: 'tc-row-gist', title: open[0].instruction }, '→ ' + gist) : null)
   }
   function needsYouSection() {
     const jobs = data?.jobs ?? []
@@ -1018,11 +1048,10 @@
     const stale = c.stale ? h('div', { class: 'tc-act-stale', role: 'alert' }, h('span', {}, c.stale.text),
       button('Yes, do it', stop(() => choose(job, c.stale.action, { ...c.stale.extra, confirm: true })), 'tc-primary tc-small'),
       button('Cancel', stop(() => { c.stale = null; draw() }), 'tc-small')) : null
-    const doneLine = (label, decision, isText) => h('div', { class: 'tc-act-done' },
-      h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓'),
+    const doneLine = (label, decision, isText) => h('div', { class: 'tc-act-done' }, choiceMark(job, decision),
       isText ? ['You wrote: ', h('i', {}, decision.text)] : ['You chose ', h('b', {}, label)],
-      decision ? h('span', { class: 'tc-muted' }, ` · ${ago(decision.at)}` + (decision.by === 'push' ? ' from the notification' : '') + ' · '
-        + (DECISION_WORDS[decision.status] || decision.status)) : null)
+      decision ? h('span', { class: 'tc-muted' }, ` · ${ago(decision.at)}` + (decision.by === 'push' ? ' from the notification' : '')) : null,
+      choiceOutcome(job, decision))
     const done = [...chosen.map(a => doneLine(a.label, decisionOf(a))), ...wrote.map(d => doneLine('', d, true))]
     const gone = !open.length && !chosen.length && actions.length && !wrote.length
       ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null

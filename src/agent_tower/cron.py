@@ -604,7 +604,7 @@ def _until(value) -> float | None:
 
 def clean_actions(actions) -> list[dict]:
     """A report's suggested actions as stored (state "open"); ValueError says what is wrong, in words the agent can
-    act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?, for?}."""
+    act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?, for?, yields?}."""
     if actions in (None, ""):
         return []
     if isinstance(actions, str):
@@ -647,6 +647,9 @@ def clean_actions(actions) -> list[dict]:
             entry["until"] = until
         if a.get("primary") is True:
             entry["primary"] = True
+        yields = _line(a.get("yields"), 24)
+        if yields:   # what it produces for the user to inspect ("draft", "PR"): its run reports a url to it
+            entry["yields"] = yields
         target = _line(a.get("for"), 80)
         if target:   # the waiting item it answers (its name before ':'): the button shows on that row
             entry["for"] = target
@@ -1071,7 +1074,8 @@ REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found
               '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
               'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
               '"until": an ISO time after which a choice is too late; "for": the name before \':\' of the digest item it '
-              'answers, so its button shows on that row). A click on a do action is the user\'s go for '
+              'answers, so its button shows on that row; "yields": what it produces for the user to inspect, e.g. '
+              '"draft" or "PR": the run that carries it out reports url= a link to it). A click on a do action is the user\'s go for '
               "exactly that instruction, nothing more; it comes back to you or to the next run")
 
 
@@ -1094,6 +1098,8 @@ def _decision_line(d: dict) -> str:
         line += f" — instruction: {d['instruction']}"
     if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP):
         line += f" — their note: {d['text']}"
+    if d.get("yields") and not d.get("result"):
+        line += f" — it yields a {d['yields']}: report url= a link where the user can inspect it"
     return line
 
 
@@ -1643,7 +1649,7 @@ def request_run(home: Path, name: str, now: float | None = None, why: str | None
 
 def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
            path: Path | None = None, notes: str | None = None, summary: str | None = None,
-           actions=None, digest: str | None = None) -> dict:
+           actions=None, digest: str | None = None, url: str | None = None) -> dict:
     """A run's outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report"): one line
     (`message`), optionally a `summary` of a few lines and suggested `actions` (clean_actions). Kept as the job's latest
     report and on its run; warn and fail raise the Cron alert until an ok report clears it. It closes the actions the
@@ -1664,10 +1670,23 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         entry["summary"] = _clip(summary, SUMMARY_MAX)
     if cleaned:
         entry["actions"] = cleaned
+    url = str(url or "").strip()
+    if url:
+        if not re.match(r"^https?://\S+$", url) or len(url) > 2000:
+            return {"ok": False, "error": "nothing was stored: url must be one http(s) link"}
+        entry["url"] = url   # what this run made or changed: a Slack thread with the draft, a PR, …
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):   # the actions left open by earlier reports are replaced by these
         state = _state_for_update(home)
         st = state.setdefault(name, {})
+        # The oldest choice still running gets this report as its result: a run carries them out in order.
+        running = [d for d in clean_decisions(st.get("decisions")) if d.get("kind") == "do" and not d.get("result")
+                   and d.get("status") in ("pending", "typing", "sent", "queued", "handed")
+                   and _num(d.get("at")) <= entry["at"]]
+        if running:
+            first = min(running, key=lambda d: _num(d.get("at")))
+            first["result"] = {k: entry[k] for k in ("status", "message", "at", "url") if k in entry}
+            first["status"] = "done"
         carried = _carried_actions(st) if not cleaned else []
         if carried:   # the same run answers a choice without new actions: the ones still open stay
             entry["actions"] = carried
@@ -1791,7 +1810,7 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
         deliver_it = action["kind"] == "do"
         decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],
                     "at": now, "by": by, "status": "pending" if deliver_it else "done"}
-        for key in ("instruction", "url"):
+        for key in ("instruction", "url", "yields"):
             if action.get(key):
                 decision[key] = action[key]
         if text:
@@ -1851,7 +1870,8 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
     if d.get("action") == FOLLOWUP:
         head = f"[follow-up #{d['n']} · {name}] "
         tail = (" This is the user's go for exactly that, nothing more; a question gets an answer, not an action. When "
-                f'it is done, report again with cron_jobs(action="report", name={json.dumps(name)}, …).')
+                f'it is done, report again with cron_jobs(action="report", name={json.dumps(name)}, …, url="<a link to '
+                'what you made or changed, e.g. the Slack thread with the draft, the PR; if there is one>").')
         text = " ".join((head + f"The user asks, with this job as context: {d.get('text', '')}" + tail).split())
         if full or len(text) <= TYPED_MAX:
             return text
@@ -1862,9 +1882,12 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
         body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
     else:
         body = f"You chose: {d.get('label')}." + (f" Instruction: {d['instruction']}" if d.get("instruction") else "") \
-            + (f" The user's note: {d['text']}" if d.get("text") else "")
+            + (f" The user's note: {d['text']}" if d.get("text") else "") \
+            + (f" It yields a {d['yields']}: report url= a link where the user can open and inspect it (for a Slack "
+               "draft: the permalink of the thread or channel it waits in)." if d.get("yields") else "")
     tail = (" This click is the user's go for exactly that, nothing more. When it is done, report again with "
-            f'cron_jobs(action="report", name={json.dumps(name)}, …).')
+            f'cron_jobs(action="report", name={json.dumps(name)}, …, url="<a link to what you made or changed, e.g. '
+            'the Slack thread with the draft, the PR; if there is one>").')
     text = " ".join((head + body + tail).split())
     if full or len(text) <= TYPED_MAX:
         return text
@@ -2206,7 +2229,7 @@ def cli(cfg, args) -> int:
         out = request_run(cfg.home, args.name or "")
     elif action == "report":
         out = report(cfg.home, args.name or "", args.status or "", args.message or "", notes=args.notes,
-                     summary=args.summary, actions=args.actions, digest=args.digest)
+                     summary=args.summary, actions=args.actions, digest=args.digest, url=args.url)
     elif action == "choose":   # a click in Tower control: {"run": report at, "action": id, "text", "confirm"} on stdin
         try:
             click = json.loads(sys.stdin.read() or "{}")

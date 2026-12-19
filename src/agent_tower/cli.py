@@ -181,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--message", help="report: one line")
     p.add_argument("--summary", help="report: a few lines on what the run did and found")
     p.add_argument("--digest", help="report: the current state for the user (first line a headline)")
+    p.add_argument("--url", help="report: a link to what the run made or changed (a Slack thread, a PR)")
     p.add_argument("--actions", help="report: suggested actions as a JSON list (see the cron_jobs tool)")
     p.add_argument("--notes", help="report: the handover notes for the next run")
     p.add_argument("--when", help="cron expression in local time: minute hour day-of-month month day-of-week")

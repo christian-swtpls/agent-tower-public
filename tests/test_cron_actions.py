@@ -480,3 +480,21 @@ def test_actions_go_on_the_waiting_rows_they_answer(cfg, jobs):
     rows = {w["key"]: w["actions"] for w in cron.listing(cfg.home, FakeTmux(), now=1300.0)["jobs"][0]["waiting"]}
     assert rows == {"roneet": ["a1"], "jason": ["a2"]}   # "Not now" names no one: it stays on the card
     assert cron.read_state(cfg.home)["hi"]["report"]["actions"][1]["for"] == "Jason"
+
+
+def test_the_next_report_is_the_result_of_the_running_choice_with_its_link(cfg, jobs):
+    actions = [{"label": "Draft a reply to Jason", "kind": "do", "instruction": "Stage a draft", "yields": "draft"},
+               {"label": "Draft a reply to Alessio", "kind": "do", "instruction": "Stage another"}]
+    reported(cfg, actions=actions)
+    out = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    assert out["decision"]["yields"] == "draft"
+    assert "It yields a draft: report url=" in cron.decision_message("hi", out["decision"])
+    cron.choose(cfg.home, "hi", 1100.0, "a2", now=1201.0, spawn=lambda *a: None)
+    assert not cron.report(cfg.home, "hi", "ok", "x", now=1250.0, url="javascript:alert(1)")["ok"]
+    cron.report(cfg.home, "hi", "ok", "Jason draft staged", now=1300.0, url="https://slack.com/archives/C1/p1")
+    first, second = cron.read_state(cfg.home)["hi"]["decisions"]
+    assert first["status"] == "done" and first["result"] == {"status": "ok", "message": "Jason draft staged", "at": 1300.0,
+                                                             "url": "https://slack.com/archives/C1/p1"}
+    assert "result" not in second   # the oldest running choice gets the report; the next report is the second's
+    cron.report(cfg.home, "hi", "ok", "Alessio draft staged", now=1400.0)
+    assert cron.read_state(cfg.home)["hi"]["decisions"][1]["result"]["message"] == "Alessio draft staged"
