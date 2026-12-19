@@ -515,8 +515,13 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
     if problem:
         return {"ok": False, "error": problem.replace("job 1", "job", 1)}
     with _locked(path.with_suffix(".lock")):
-        raws = [r for r in read_raw(path) if not (isinstance(r, dict) and r.get("name") == name)]
-        raws.append(raw)
+        raws = read_raw(path)
+        at = next((i for i, r in enumerate(raws) if isinstance(r, dict) and r.get("name") == name), None)
+        if at is None:
+            raws.append(raw)
+        else:   # an edit keeps the job where it is (the Cron tab lists jobs in file order)
+            raws[at] = raw
+            raws[at + 1:] = [r for r in raws[at + 1:] if not (isinstance(r, dict) and r.get("name") == name)]
         write_raw(raws, path)
     return {"ok": True, "job": describe(job)}
 

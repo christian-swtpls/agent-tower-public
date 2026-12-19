@@ -542,3 +542,9 @@ def test_any_action_may_link_to_where_its_subject_lives(cfg, jobs):
     assert out["report"]["actions"][0]["url"] == "https://slack.com/t"
     assert not cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "R", "kind": "do", "instruction": "x",
                                                                "url": "ftp://x"}])["ok"]
+
+
+def test_an_edit_keeps_the_job_in_its_place(cfg, jobs, tmp_path):
+    cron.add_job("later", "0 9 * * *", "p", folder=str(tmp_path))
+    cron.add_job("hi", "0 7 * * *", "edited", folder=str(tmp_path))
+    assert [j.name for j in cron.load_jobs()[0]] == ["hi", "later"]
