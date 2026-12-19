@@ -70,7 +70,9 @@
   }
   // ✕ puts the panel away for the runs it had: a new one opens it again.
   const open = () => runs(tab).some(f => !closed.has(f.id))
-  const side = window.sidePanel.add({ panel, chip, ready: open, chipText: () => brief(tab), covers() {} })
+  // A hidden chip comes back for a new run, or when one waits for the user or fails; not for each step done.
+  const chipKey = () => runs(tab).map(f => `${f.id}${f.state === 'waiting' ? 'w' : RED.includes(f.state) ? 'r' : ''}`).join()
+  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), chipKey, covers() {} })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {

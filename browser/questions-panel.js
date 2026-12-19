@@ -255,7 +255,11 @@
   // ---------------------------------------------------------------- showing and placing
 
   const side = window.sidePanel.add({
-    panel, chip,
+    name: 'questions', panel, chip,
+    chipKey() {   // more questions or a failed delivery bring a hidden chip back
+      const set = offered()
+      return set ? `${set.id}:${set.count}:${set.state}` : ''
+    },
     ready: () => Boolean(current),
     chipText() {
       const set = offered()
