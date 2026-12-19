@@ -1671,9 +1671,9 @@ def tower_cron(action="list", name=None, job=None):
         args, stdin = [TOWER, "cron", "list"], None
     elif action == "save" and isinstance(job, dict):
         args, stdin = [TOWER, "cron", "save"], json.dumps(job)
-    elif action == "choose" and isinstance(job, dict) and isinstance(name, str) and name:
-        # a click on a suggested action: {"run": report at, "action": id, "text", "confirm"}
-        args, stdin = [TOWER, "cron", "choose", name], json.dumps(job)
+    elif action in ("choose", "followup") and isinstance(job, dict) and isinstance(name, str) and name:
+        # a click on a suggested action: {"run": report at, "action": id, "text", "confirm"}; a follow-up: {"text"}
+        args, stdin = [TOWER, "cron", action, name], json.dumps(job)
     elif action in CRON_ACTIONS and action != "save" and isinstance(name, str) and name:
         args, stdin = [TOWER, "cron", CRON_ACTIONS[action], name], None
     else:
@@ -1685,7 +1685,7 @@ def tower_cron(action="list", name=None, job=None):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower cron is unavailable (an older Tower?)"}
     if action in ("list", "next", "peek"):
         return HTTPStatus.OK, data
-    if action == "choose":   # refused (stale, expired, taken) is an answer for the card, not an error
+    if action in ("choose", "followup"):   # refused (stale, expired, taken) is an answer for the card, not an error
         return HTTPStatus.OK, {**tower_cron()[1], "choice": data}
     if not data.get("ok"):
         return HTTPStatus.BAD_REQUEST, data
