@@ -726,60 +726,73 @@
     return { ...base, dot: base.status || 'none', word: base.status ? `${STATUS_WORDS[base.status] || base.status} · ${short(base.at * 1000)}` : '' }
   }
 
-  // What needs you: runs that reported warn or fail, cron tabs that wait for input, runs that could not start.
+  // Waiting on you: runs that reported warn or fail, actions to choose, cron tabs that wait for input, and the digest
+  // items a run listed under "Waiting on you:" (job.waiting). Each row has 🔕: a muted row (or job) folds into a line
+  // at the bottom until its time is up, or until it changes; the server keeps the mutes (cron mute).
+  let muteMenu = null    // the row whose 🔕 menu is open: "job\tkey" (key "" = the whole job)
+  let showMuted = false
+  const MUTE_CHOICES = [['10 min', { minutes: 10 }], ['1 h', { minutes: 60 }], ['1 day', { minutes: 1440 }],
+    ['Until it changes', { change: true }]]
+  const muteWords = m => m.until ? 'until ' + short(m.until * 1000) : 'until it changes'
+  function muteControl(job, key) {
+    const id = job.name + '\t' + (key || '')
+    const open = muteMenu === id
+    const what = key ? 'this row' : 'the whole job (its rows, alerts and pushes)'
+    return h('span', { class: 'tc-menu tc-mute' },
+      h('button', { type: 'button', class: 'tc-menu-btn tc-mute-btn', 'aria-haspopup': 'menu', 'aria-expanded': String(open),
+        title: 'Mute ' + what, 'aria-label': 'Mute ' + what, onclick: stop(() => { muteMenu = open ? null : id; menuOpen = null; draw() }) }, '🔕'),
+      open ? h('span', { class: 'tc-menu-list', role: 'menu' }, h('span', { class: 'tc-menu-title' }, key ? 'Mute this row' : 'Mute ' + job.name),
+        MUTE_CHOICES.map(([label, how]) => h('button', { type: 'button', role: 'menuitem',
+          onclick: stop(() => { muteMenu = null; setMute(job.name, key, how) }) }, label))) : null)
+  }
+  const setMute = (name, key, how) => act('mute', name, { job: { key: key || null, ...how } })
   function needsYouSection() {
     const jobs = data?.jobs ?? []
     const rows = []
+    const muted = []
+    const row = (job, key, mutedBy, dot, word, msg, link) => {
+      const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
+        h('b', {}, job?.name ?? word.name), h('span', { class: 'tc-need-word tc-report-' + (dot === 'failed' ? 'fail' : dot) }, word.text ?? word),
+        h('span', { class: 'tc-need-msg', title: msg }, msg), link,
+        !job ? null : mutedBy ? h('span', { class: 'tc-need-until' }, '🔕 ' + muteWords(mutedBy),
+          button('Unmute', stop(() => setMute(job.name, mutedBy.job ? null : key, { minutes: 0 })), 'tc-small'))
+          : muteControl(job, key))
+      ;(mutedBy ? muted : rows).push(li)
+    }
     for (const job of jobs) {
       const now = latest(job)
+      const jobMute = job.muted ? { ...job.muted, job: true } : null
       if (job.open_actions && !job.working) {
-        rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-' + (now.status || 'warn'), 'aria-hidden': 'true' }),
-          h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-warn' },
-            `${job.open_actions} action${job.open_actions === 1 ? '' : 's'}`),
-          h('span', { class: 'tc-need-msg', title: now.message }, now.message),
-          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose')))
-        continue
+        row(job, null, jobMute, now.status || 'warn', { text: `${job.open_actions} action${job.open_actions === 1 ? '' : 's'}` },
+          now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
+      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working) {
+        const target = openTabOf(job)
+        const session = job.run_groups?.[0]?.runs?.[0]?.session
+        row(job, null, jobMute, now.status, STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000), now.message,
+          target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null)
       }
-      if (!['warn', 'fail', 'failed'].includes(now.status) || job.working) continue
-      const target = openTabOf(job)
-      const session = job.run_groups?.[0]?.runs?.[0]?.session
-      rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-' + now.status, 'aria-hidden': 'true' }),
-        h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-' + (now.status === 'failed' ? 'fail' : now.status) },
-          STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000)),
-        h('span', { class: 'tc-need-msg', title: now.message }, now.message),
-        target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null))
-    }
-    // Digest groups the run headed as waiting on the user ("Waiting on you:", "Needs you:", "For you:"): each item a row.
-    for (const job of jobs) {
-      for (const item of waitingItems(job)) {
-        rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-warn', 'aria-hidden': 'true' }),
-          h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-warn' }, 'waiting'),
-          h('span', { class: 'tc-need-msg', title: item }, item),
-          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')))
+      for (const item of job.waiting ?? []) {
+        row(job, item.key, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.text,
+          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show'))
       }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
-      rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-warn', 'aria-hidden': 'true' }),
-        h('b', {}, t.name.replace(/^⏰\s*/, '')), h('span', { class: 'tc-need-word tc-report-warn' }, 'needs input'),
-        h('span', { class: 'tc-need-msg' }, t.line || 'its tab waits for you'), goToTab('go to tab', t.id)))
+      const name = t.name.replace(/^⏰\s*/, '')
+      const job = jobs.find(j => j.name === name)
+      row(job, null, job?.muted ? { ...job.muted, job: true } : null, 'warn', job ? 'needs input' : { name, text: 'needs input' },
+        t.line || 'its tab waits for you', goToTab('go to tab', t.id))
     }
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
+    const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
+      h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
+        onclick: () => { showMuted = !showMuted; draw() } }, `🔕 ${muted.length} muted · ${showMuted ? 'hide' : 'show'}`),
+      showMuted ? h('ul', { class: 'tc-need-list' }, muted) : null) : null
     return h('section', { class: 'tc-needs' + (rows.length ? '' : ' tc-needs-none') },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
         rows.length ? h('span', { class: 'tc-badge' }, String(rows.length)) : null,
-        h('span', { class: 'tc-muted' }, rows.length ? 'warn, fail, actions to choose, or a tab waiting for input' : 'nothing waits on you')),
-      rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null)
-  }
-  const WAITING_GROUP = /\b(wait(s|ing)? (on|for) you|needs? you|for you)\b/i
-  // The items of the job's digest groups that wait on the user (a group header is a line ending in ':').
-  function waitingItems(job) {
-    const out = []
-    let inGroup = false
-    for (const line of digestLines(job.digest).slice(1)) {
-      if (line.endsWith(':')) { inGroup = WAITING_GROUP.test(line); continue }
-      if (inGroup) out.push(line.replace(/^-\s*/, '').replace(/^NEW\b[:\s-]*/, ''))
-    }
-    return out
+        h('span', { class: 'tc-muted' }, rows.length ? 'warn, fail, actions to choose, or a tab waiting for input'
+          : muted.length ? 'nothing else waits on you' : 'nothing waits on you')),
+      rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null, foot)
   }
 
   function cronSection() {
@@ -823,7 +836,7 @@
     const line = h('div', { class: 'tc-job-line', role: 'button', tabIndex: 0, 'aria-expanded': String(open),
       onclick: toggle, onkeydown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle() } } },
       h('span', { class: 'tc-dot tc-dot-' + now.dot, 'aria-hidden': 'true' }),
-      h('span', { class: 'tc-job-name' }, job.name),
+      h('span', { class: 'tc-job-name' }, job.name, job.muted ? h('span', { class: 'tc-job-muted', title: 'Muted ' + muteWords(job.muted) }, ' 🔕') : null),
       h('span', { class: 'tc-job-status tc-report-' + (now.dot === 'failed' ? 'fail' : now.dot) }, now.word),
       h('span', { class: 'tc-job-msg', title: rowText(job, now) },
         job.open_actions ? h('span', { class: 'tc-job-acts' }, `${job.open_actions} action${job.open_actions === 1 ? '' : 's'} · `) : null,
@@ -867,8 +880,11 @@
       if (line.startsWith('- ')) {
         const text = line.slice(2)
         const fresh = /^NEW\b/.test(text)
+        const plain = fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text
+        const muted = (job.waiting ?? []).find(w => w.text === plain.trim() && w.muted)?.muted
         return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') },
-          fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text)
+          fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
+          muted ? h('span', { class: 'tc-now-muted', title: 'Muted ' + muteWords(muted) }, ' 🔕') : null)
       }
       if (line.endsWith(':')) return h('li', { class: 'tc-now-group' }, line.slice(0, -1))
       return h('li', { class: 'tc-now-text' }, line)
@@ -1069,9 +1085,12 @@
         item(job.paused ? 'Resume' : 'Pause', () => act(job.paused ? 'unpause' : 'pause', job.name)),
         item('Edit', () => openForm(job)),
         item(peeking?.name === job.name ? 'Hide peek' : 'Peek', () => togglePeek(job.name),
-          "Its session without switching tabs: its tab's screen, or its last turns once the tab is closed")) : null)
+          "Its session without switching tabs: its tab's screen, or its last turns once the tab is closed"),
+        job.muted ? item('Unmute', () => setMute(job.name, null, { minutes: 0 }), 'Muted ' + muteWords(job.muted))
+          : MUTE_CHOICES.map(([label, how]) => item('Mute ' + label.toLowerCase(), () => setMute(job.name, null, how),
+            'Hide its rows in Waiting on you, its alerts and its pushes'))) : null)
   }
-  document.addEventListener('click', () => { if (menuOpen) { menuOpen = null; if (showing) draw() } })
+  document.addEventListener('click', () => { if (menuOpen || muteMenu) { menuOpen = null; muteMenu = null; if (showing) draw() } })
 
   function jobDetails(job) {
     const groups = job.run_groups ?? []

@@ -672,6 +672,96 @@ def clean_digest(digest) -> dict | None:
     return {"text": digest["text"], "at": _num(digest.get("at")), "session": digest.get("session")}
 
 
+# ---- Mutes (Tower control's 🔕): hide a "Waiting on you" row, or a whole job, for a while -----------------------
+# A row is a digest item under a group like "Waiting on you:"; its key is the text before the first ':' (the person or
+# thread), as a run rewrites the wording each time. A mute holds until a time, or "until it changes": until the item's
+# text (a row) or the job's digest (a job) is different. An item the run marks NEW comes back through any mute.
+# A muted job also leaves the Cron alert, the open-actions count and push notifications out.
+WAITING_GROUP = re.compile(r"\b(wait(s|ing)? (on|for) you|needs? you|for you)\b", re.I)
+MUTE_MINUTES = (10, 60, 24 * 60)
+JOB_MUTE = "*"   # the key of a mute on the whole job
+
+
+def waiting_items(digest) -> list[dict]:
+    """The digest's items that wait on the user: {key, text, new}."""
+    out, in_group = [], False
+    for line in [ln.strip() for ln in str((digest or {}).get("text") or "").split("\n") if ln.strip()][1:]:
+        if line.endswith(":"):
+            in_group = bool(WAITING_GROUP.search(line))
+            continue
+        if not in_group:
+            continue
+        text = re.sub(r"^-\s*", "", line)
+        new = bool(re.match(r"NEW\b", text))
+        text = re.sub(r"^NEW\b[:\s-]*", "", text).strip()
+        if text:
+            out.append({"key": mute_key(text), "text": text, "new": new})
+    return out
+
+
+def mute_key(text: str) -> str:
+    head, sep, _ = str(text).partition(":")
+    return " ".join((head if sep and head.strip() else str(text)).lower().split())[:80]
+
+
+def _mute_holds(m: dict, now: float, text: str | None) -> bool:
+    until = m.get("until")
+    if until is not None:
+        return _num(until) > now
+    return text is not None and text == m.get("text")   # until it changes
+
+
+def active_mutes(st: dict, now: float) -> dict:
+    """The job's mutes that still hold: key -> {until (None: until it changes), text, at}."""
+    mutes = st.get("mutes") if isinstance(st.get("mutes"), dict) else {}
+    digest = clean_digest(st.get("digest"))
+    current = {i["key"]: i["text"] for i in waiting_items(digest)}
+    out = {}
+    for key, m in mutes.items():
+        if not isinstance(m, dict):
+            continue
+        text = (digest or {}).get("text") if key == JOB_MUTE else current.get(key)
+        if _mute_holds(m, now, text):
+            out[key] = {"until": m.get("until"), "text": m.get("text"), "at": m.get("at")}
+    return out
+
+
+def job_muted(home: Path, name: str, now: float | None = None) -> bool:
+    return JOB_MUTE in active_mutes(read_state(home).get(name) or {}, now or time.time())
+
+
+def mute(home: Path, name: str, key: str | None = None, minutes=None, change: bool = False,
+         now: float | None = None, path: Path | None = None) -> dict:
+    """Mute a waiting row (key) or the whole job (no key) for `minutes`, or until it changes. minutes=0: unmute."""
+    if name not in [j.name for j in load_jobs(path)[0]]:
+        return {"ok": False, "error": f"no job named {name!r}"}
+    now = now or time.time()
+    key = mute_key(key) if key else JOB_MUTE
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.setdefault(name, {})
+        mutes = st["mutes"] = active_mutes(st, now)   # expired ones go
+        if not change and not minutes:
+            mutes.pop(key, None)
+            what = "unmuted"
+        else:
+            if not change and int(_num(minutes)) not in MUTE_MINUTES:
+                return {"ok": False, "error": f"minutes must be one of {MUTE_MINUTES}"}
+            digest = clean_digest(st.get("digest"))
+            text = (digest or {}).get("text") if key == JOB_MUTE else \
+                next((i["text"] for i in waiting_items(digest) if i["key"] == key), None)
+            if change and text is None:
+                return {"ok": False, "error": "nothing to mute until it changes"}
+            mutes[key] = {"until": None if change else now + int(_num(minutes)) * 60, "text": text, "at": now}
+            what = "muted until it changes" if change else f"muted {int(_num(minutes))} min"
+        if not mutes:
+            st.pop("mutes", None)
+        _write_state(home, state)
+    write_log(home, name, f"{what}: {'the job' if key == JOB_MUTE else key}", now)
+    return {"ok": True, "key": key, "mutes": state[name].get("mutes", {})}
+
+
 def _clip_notes(text: str) -> str:
     text = str(text or "").strip()
     return text if len(text) <= NOTES_MAX else text[:NOTES_MAX - 1] + "…"
@@ -1882,6 +1972,12 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
                 pass
         item["queued"] = bool(st.get("run_requested"))
         item["open_actions"] = len(open_actions(item.get("report")))
+        mutes = active_mutes(st, now)
+        item["mutes"] = mutes
+        item["muted"] = mutes.get(JOB_MUTE)
+        # The rows "Waiting on you" shows from the digest; a NEW item comes back through a mute.
+        item["waiting"] = [{**i, "muted": None if i["new"] else mutes.get(i["key"])}
+                           for i in waiting_items(item.get("digest"))]
         item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
                         for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])
@@ -1891,10 +1987,12 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             item["session_title"] = (record or {}).get("title")
         out.append(item)
     # Jobs that need a look: a run failed in the last day, or the latest report is warn or fail (until an ok one).
-    failed = sum(1 for item in out if (str(item.get("result", "")).startswith("failed")
-                                       and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item))
+    # A muted job counts in neither.
+    failed = sum(1 for item in out if not item["muted"] and ((str(item.get("result", "")).startswith("failed")
+                 and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item)))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
-            "open_actions": sum(item["open_actions"] for item in out),
+            "open_actions": sum(item["open_actions"] for item in out if not item["muted"]),
+            "waiting": sum(1 for item in out if not item["muted"] for i in item["waiting"] if not i["muted"]),
             "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home, 300)}
 
 
@@ -2093,6 +2191,13 @@ def cli(cfg, args) -> int:
         else:
             out = choose(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""),
                          text=click.get("text"), confirm=click.get("confirm") is True)
+    elif action == "mute":   # 🔕 in Tower control: {"key" (none: the job), "minutes" (0: unmute), "change"} on stdin
+        try:
+            m = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            m = None
+        out = mute(cfg.home, args.name or "", m.get("key"), m.get("minutes"), m.get("change") is True) \
+            if isinstance(m, dict) else {"ok": False, "error": "not a mute"}
     elif action == "followup":   # "Follow up…" in Tower control: {"text"} on stdin
         try:
             ask = json.loads(sys.stdin.read() or "{}")

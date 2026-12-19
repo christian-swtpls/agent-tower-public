@@ -1723,6 +1723,8 @@ def tower_cron(action="list", name=None, job=None):
         args, stdin = [TOWER, "cron", "list"], None
     elif action == "save" and isinstance(job, dict):
         args, stdin = [TOWER, "cron", "save"], json.dumps(job)
+    elif action == "mute" and isinstance(job, dict) and isinstance(name, str) and name:
+        args, stdin = [TOWER, "cron", "mute", name], json.dumps(job)   # {"key", "minutes", "change"}
     elif action in ("choose", "followup") and isinstance(job, dict) and isinstance(name, str) and name:
         # a click on a suggested action: {"run": report at, "action": id, "text", "confirm"}; a follow-up: {"text"}
         args, stdin = [TOWER, "cron", action, name], json.dumps(job)

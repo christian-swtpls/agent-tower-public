@@ -419,3 +419,51 @@ def test_a_resume_job_gets_the_follow_up_not_its_prompt(cfg):
 def test_tidy_does_not_count_a_follow_up_as_taking_over(cfg):
     for prefix in (cron_tidy.FOLLOWUP_PROMPT, cron.FOLLOWUP_HEAD):
         assert prefix.startswith(("[", "("))
+
+
+# ---- mutes (🔕 in Tower control) -----------------------------------------------------------------------------------
+
+DIGEST = "4 threads wait on you\nWaiting on you:\n- NEW Roneet: stack your PR on his\n- Jason: the cube as marts\nComing up:\n- Pashka: next week"
+
+
+def test_waiting_items_come_from_the_waiting_group_only(cfg, jobs):
+    items = cron.waiting_items({"text": DIGEST})
+    assert [(i["key"], i["new"]) for i in items] == [("roneet", True), ("jason", False)]
+    assert items[0]["text"] == "Roneet: stack your PR on his"
+
+
+def test_a_muted_row_hides_for_its_time_and_a_new_item_comes_through(cfg, jobs):
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1000.0)
+    assert cron.mute(cfg.home, "hi", "Jason: anything", minutes=60, now=1000.0)["ok"]   # the key is the name
+    assert cron.mute(cfg.home, "hi", "Roneet: x", minutes=60, now=1000.0)["ok"]
+    listed = cron.listing(cfg.home, FakeTmux(), now=1100.0)
+    rows = {w["key"]: w for w in listed["jobs"][0]["waiting"]}
+    assert rows["jason"]["muted"]["until"] == 1000.0 + 3600 and rows["roneet"]["muted"] is None   # NEW comes through
+    assert listed["waiting"] == 1
+    assert cron.listing(cfg.home, FakeTmux(), now=1000.0 + 3601)["waiting"] == 2   # time is up
+    assert not cron.mute(cfg.home, "hi", "x", minutes=7)["ok"]
+
+
+def test_until_it_changes_holds_while_the_text_stays(cfg, jobs):
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1000.0)
+    assert cron.mute(cfg.home, "hi", "jason", change=True, now=1000.0)["ok"]
+    assert cron.listing(cfg.home, FakeTmux(), now=99999.0)["jobs"][0]["waiting"][1]["muted"]["until"] is None
+    cron.set_digest(cfg.home, "hi", DIGEST.replace("the cube as marts", "gave you dbt access"), now=2000.0)
+    assert cron.listing(cfg.home, FakeTmux(), now=2001.0)["jobs"][0]["waiting"][1]["muted"] is None
+    assert cron.mute(cfg.home, "hi", "jason", minutes=10, now=2001.0)["ok"]
+    assert cron.mute(cfg.home, "hi", "jason", minutes=0, now=2002.0)["ok"]   # unmute
+    assert cron.listing(cfg.home, FakeTmux(), now=2003.0)["jobs"][0]["mutes"] == {}
+
+
+def test_a_muted_job_leaves_the_counts_and_holds_its_pushes(cfg, jobs, conn):
+    reported(cfg)
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1100.0)
+    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["open_actions"] == 4
+    assert cron.mute(cfg.home, "hi", minutes=60, now=1200.0)["ok"]
+    listed = cron.listing(cfg.home, FakeTmux(), now=1300.0)
+    assert listed["jobs"][0]["muted"] and listed["open_actions"] == 0 and listed["waiting"] == 0 and listed["failed"] == 0
+    assert listed["jobs"][0]["open_actions"] == 4   # the card still offers them
+    svc = Service()
+    out = push.notify(conn, cfg.home, "hi", title="⏰ hi", post=svc, now=1300.0)
+    assert not out["ok"] and "muted" in out["reason"] and not svc.calls
+    assert "muted 60 min: the job" in (cfg.home / cron.LOG_FILE).read_text()

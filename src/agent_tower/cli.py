@@ -170,11 +170,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cron", help="scheduled jobs that open or resume agent tabs (no action: run the scheduler "
                                     "alone; the Tower home pane runs it otherwise)")
     p.add_argument("action", nargs="?", choices=("list", "add", "save", "rm", "pause", "unpause", "run", "queue", "next",
-                                                    "peek", "notes", "report", "choose", "followup", "deliver", "decision"),
+                                                    "peek", "notes", "report", "choose", "followup", "mute", "deliver", "decision"),
                    help="save: a job as JSON on stdin (old_name renames); next EXPR: its next runs; "
                         "peek NAME: its session's screen or last turns; notes NAME: print its handover notes, or "
                         "set them from stdin (empty clears); report NAME --status …: a run's outcome; "
-                        "choose NAME: a click on a suggested action, as JSON on stdin; decision NAME N: show one")
+                        "choose NAME: a click on a suggested action, as JSON on stdin; mute NAME: {key, minutes, change} on stdin; decision NAME N: show one")
     p.add_argument("name", nargs="?")
     p.add_argument("extra", nargs="?", help="deliver, decision: the decision's number")
     p.add_argument("--status", help="report: ok, warn or fail")
