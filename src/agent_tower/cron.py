@@ -1552,6 +1552,9 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
     with _locked(home / (STATE_FILE + ".lock")):   # the actions left open by earlier reports are replaced by these
         state = _state_for_update(home)
         st = state.setdefault(name, {})
+        carried = _carried_actions(st) if not cleaned else []
+        if carried:   # the same run answers a choice without new actions: the ones still open stay
+            entry["actions"] = carried
         for rep in [st.get("report")] + [r.get("report") for r in clean_runs(st.get("runs"))]:
             for a in (rep or {}).get("actions") or [] if isinstance(rep, dict) else []:
                 if isinstance(a, dict) and a.get("state", "open") == "open":
@@ -1568,6 +1571,19 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
     if digest is not None and str(digest).strip():   # no digest: the old one stays
         out["digest"] = set_digest(home, name, digest, entry["at"], session)
     return out
+
+
+def _carried_actions(st: dict) -> list[dict]:
+    """The actions a report without its own keeps: those of the job's latest report, when that report came from the
+    same run (a run answering a choice it was handed) and one of them is still open. A new run starts clean."""
+    rep, runs = st.get("report"), clean_runs(st.get("runs"))
+    if not isinstance(rep, dict) or not runs or not isinstance(runs[-1].get("report"), dict) \
+            or _num(runs[-1]["report"].get("at")) != _num(rep.get("at")):
+        return []
+    actions = [a for a in rep.get("actions") or [] if isinstance(a, dict)]
+    if not any(a.get("state", "open") == "open" for a in actions):
+        return []
+    return [dict(a) for a in actions]
 
 
 def set_digest(home: Path, name: str, text: str, now: float | None = None, session: str | None = None) -> dict | None:
@@ -1639,7 +1655,8 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
             return {"ok": False, "gone": True, "text": f"Too late: {action['label']!r} expired "
                                                        f"{_stamp(_num(action.get('until')))}. Nothing was done."}
         if action["state"] != "open":
-            taken = next((a for a in view.get("actions") or [] if a["state"] == "chosen"), None)
+            taken = action if action["state"] == "chosen" else \
+                next((a for a in view.get("actions") or [] if a["state"] == "chosen"), None)
             return {"ok": False, "gone": True, "text": f"Already decided: {taken['label']!r}. Nothing more was done."
                     if taken else f"That action is {action['state']}. Nothing was done."}
         newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > run_at]
@@ -1648,12 +1665,15 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
             why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
                 f"the notes were edited by hand {_stamp(notes['at'])}"
             return {"ok": False, "stale": True, "text": f"State changed since this report ({why}). Still do it?"}
+        # Each action is its own button: choosing one leaves the others open (a run often offers one reply per
+        # thread). Only a dismiss ("nothing more here") closes the ones still open.
         for copy in copies:
             for a in copy.get("actions") or []:
                 if isinstance(a, dict) and a.get("state", "open") == "open":
-                    a["state"] = "chosen" if a.get("id") == action["id"] else "closed"
-                    if a["state"] == "chosen":
-                        a.update(chosen_at=now, by=by)
+                    if a.get("id") == action["id"]:
+                        a.update(state="chosen", chosen_at=now, by=by)
+                    elif action["kind"] == "dismiss":
+                        a["state"] = "closed"
         n = int(_num(st.get("decision_seq"))) + 1
         deliver_it = action["kind"] == "do"
         decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],

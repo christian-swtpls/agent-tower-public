@@ -931,8 +931,10 @@
     const c = choosing[job.name] ?? {}
     const actions = rep.actions ?? []
     const open = actions.filter(a => a.state === 'open')
-    const chosen = actions.find(a => a.state === 'chosen')
-    const decision = (job.decisions ?? []).find(d => d.run_at === rep.at)
+    const chosen = actions.filter(a => a.state === 'chosen')
+    // Each choice made on these actions (carried ones may have been chosen on the run's earlier report), newest first.
+    const decisionOf = a => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
+    const wrote = (job.decisions ?? []).filter(d => d.run_at === rep.at && d.action === 'other')
     const lastRun = job.last_run || 0
     const firstLine = (rep.summary || '').split('\n')[0]
     const summary = rep.summary ? h('details', { class: 'tc-act-summary', open: summariesOpen.has(job.name),
@@ -940,7 +942,7 @@
       h('summary', {}, h('b', {}, 'Summary'), h('span', { class: 'tc-muted' }, ' ' + firstLine)),
       h('pre', {}, rep.summary)) : null
     const label = a => a.kind === 'link' ? a.label + ' ↗' : a.label
-    const buttons = actions.length && !chosen && open.length ? h('div', { class: 'tc-act-buttons' },
+    const buttons = open.length ? h('div', { class: 'tc-act-buttons' },
       actions.filter(a => a.state === 'open' || a.state === 'expired').map(a => h('button', {
         type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
         disabled: a.state === 'expired' || Boolean(c.busy),
@@ -952,7 +954,7 @@
       h('button', { type: 'button', class: 'tc-btn tc-act-other', 'aria-expanded': String(Boolean(c.other)),
         onclick: stop(() => { (choosing[job.name] ??= {}).other = !c.other; draw();
           view.querySelector(`[data-field="other-${CSS.escape(job.name)}"]`)?.focus() }) }, 'Something else…')) : null
-    const other = c.other && open.length && !chosen ? h('form', { class: 'tc-act-other-form',
+    const other = c.other && open.length ? h('form', { class: 'tc-act-other-form',
       onsubmit: event => { event.preventDefault(); const text = (c.text || '').trim(); if (text) choose(job, { id: 'other', kind: 'do', label: 'Something else' }, { text }) } },
       h('input', { 'data-field': 'other-' + job.name, value: c.text || '', placeholder: 'What should the agent do instead?',
         autocomplete: 'off', oninput: event => { (choosing[job.name] ??= {}).text = event.target.value } }),
@@ -960,12 +962,13 @@
     const stale = c.stale ? h('div', { class: 'tc-act-stale', role: 'alert' }, h('span', {}, c.stale.text),
       button('Yes, do it', stop(() => choose(job, c.stale.action, { ...c.stale.extra, confirm: true })), 'tc-primary tc-small'),
       button('Cancel', stop(() => { c.stale = null; draw() }), 'tc-small')) : null
-    const done = chosen || decision ? h('div', { class: 'tc-act-done' },
+    const doneLine = (label, decision, isText) => h('div', { class: 'tc-act-done' },
       h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓'),
-      decision?.action === 'other' ? ['You wrote: ', h('i', {}, decision.text)] : ['You chose ', h('b', {}, (chosen || decision).label)],
+      isText ? ['You wrote: ', h('i', {}, decision.text)] : ['You chose ', h('b', {}, label)],
       decision ? h('span', { class: 'tc-muted' }, ` · ${ago(decision.at)}` + (decision.by === 'push' ? ' from the notification' : '') + ' · '
-        + (DECISION_WORDS[decision.status] || decision.status)) : null) : null
-    const gone = !open.length && !chosen && actions.length && !decision
+        + (DECISION_WORDS[decision.status] || decision.status)) : null)
+    const done = [...chosen.map(a => doneLine(a.label, decisionOf(a))), ...wrote.map(d => doneLine('', d, true))]
+    const gone = !open.length && !chosen.length && actions.length && !wrote.length
       ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null
     return [h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
       summary, buttons, other, stale, done, gone,

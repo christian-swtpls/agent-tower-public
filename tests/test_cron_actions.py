@@ -88,7 +88,7 @@ def test_the_mcp_tool_takes_summary_and_actions_and_pushes(cfg, jobs, monkeypatc
 
 # ---- choosing ------------------------------------------------------------------------------------------------------
 
-def test_a_choice_closes_the_other_actions_and_is_taken_once(cfg, jobs):
+def test_a_choice_leaves_the_other_actions_open_and_is_taken_once(cfg, jobs):
     reported(cfg)
     calls, spawn = spawned()
     out = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=spawn)
@@ -97,14 +97,37 @@ def test_a_choice_closes_the_other_actions_and_is_taken_once(cfg, jobs):
     assert calls == [("deliver", "hi", "1")]
     st = cron.read_state(cfg.home)["hi"]
     for rep in (st["report"], st["runs"][-1]["report"]):   # both stored copies
-        assert {a["id"]: a["state"] for a in rep["actions"]} == {"a1": "chosen", "a2": "closed", "later": "closed",
-                                                                 "a4": "closed"}
-    again = cron.choose(cfg.home, "hi", 1100.0, "a4", now=1201.0, spawn=spawn)
+        assert {a["id"]: a["state"] for a in rep["actions"]} == {"a1": "chosen", "a2": "open", "later": "open",
+                                                                 "a4": "open"}
+    again = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1201.0, spawn=spawn)
     assert not again["ok"] and again["gone"] and "Already decided: 'Reply yes to Cristina'" in again["text"]
-    other = cron.choose(cfg.home, "hi", 1100.0, cron.OTHER, text="wait", now=1202.0, spawn=spawn)
-    assert not other["ok"] and len(calls) == 1
-    assert cron.listing(cfg.home, FakeTmux(), now=1300.0)["open_actions"] == 0
+    assert len(calls) == 1
+    assert cron.listing(cfg.home, FakeTmux(), now=1300.0)["open_actions"] == 3
+    second = cron.choose(cfg.home, "hi", 1100.0, "a4", now=1202.0, spawn=spawn)
+    assert second["ok"] and second["decision"]["n"] == 2 and calls[-1] == ("deliver", "hi", "2")
     assert "decided #1" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_a_dismiss_closes_the_actions_still_open(cfg, jobs):
+    reported(cfg)
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    assert cron.choose(cfg.home, "hi", 1100.0, "later", now=1201.0, spawn=lambda *a: None)["ok"]
+    states = {a["id"]: a["state"] for a in cron.read_state(cfg.home)["hi"]["report"]["actions"]}
+    assert states == {"a1": "chosen", "a2": "closed", "later": "chosen", "a4": "closed"}
+
+
+def test_the_same_run_answering_a_choice_keeps_the_open_actions(cfg, jobs):
+    reported(cfg)
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    # The run did the reply and reports again, without new actions: the other three stay clickable.
+    out = cron.report(cfg.home, "hi", "ok", "Reply to Cristina staged", now=1300.0)
+    assert {a["id"]: a["state"] for a in out["report"]["actions"]} == {"a1": "chosen", "a2": "open", "later": "open",
+                                                                       "a4": "open"}
+    assert cron.listing(cfg.home, FakeTmux(), now=1400.0)["open_actions"] == 3
+    assert cron.choose(cfg.home, "hi", 1300.0, "a4", now=1400.0, spawn=lambda *a: None)["ok"]
+    # A new run starts clean.
+    cron.record_run(cfg.home, "hi", 2000.0, session="s2", result="started", mode="open")
+    assert "actions" not in cron.report(cfg.home, "hi", "ok", "all quiet", now=2100.0)["report"]
 
 
 def test_dismiss_and_link_are_recorded_but_start_nothing(cfg, jobs):

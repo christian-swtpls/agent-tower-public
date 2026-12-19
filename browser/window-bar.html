@@ -1277,6 +1277,8 @@
       button.classList.toggle('phone-tab-colored', !tab.group && !tab.home && tab.group_color != null)
       button.classList.toggle('phone-tab-group-root', root)
       button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
+      // The cron tab you are on is the one cron tab the bar shows: it hangs under the ⏰ tab, as a group member.
+      button.classList.toggle('phone-tab-cron-open', Boolean(tab.cron) && !tab.group && !foldedAway(tab))
       button.hidden = foldedAway(tab)
       if (tab.group_parent && names.has(tab.group_parent) && !button.title.includes('Delegated by'))
         button.title = [button.title, 'Delegated by ' + names.get(tab.group_parent)].filter(Boolean).join('\n')

@@ -349,8 +349,14 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
    comes last in the page but second in the bar (order). --tab-cover paints the bar's colour around a pinned tab, so a
    scrolled tab never shows in the gaps. */
 .phone-tabs { container-type: inline-size; --home-width: 48px; }
-.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; order: -2; }
-.phone-tabs button.phone-cron-tab { order: -1; }
+.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; order: -3; }
+.phone-tabs button.phone-cron-tab { order: -2; }
+/* The cron tab you are on (the others fold into the ⏰ tab): right after the ⏰ tab, hanging on its line. */
+.phone-tabs button.phone-tab-cron-open { order: -1; position: relative; border-color: color-mix(in srgb, #f5d37a 35%, #3c424c); }
+.phone-tabs button.phone-tab-cron-open[aria-current] { border-color: #cfed94; }
+.phone-tabs button.phone-tab-cron-open::before {
+  content: ""; position: absolute; left: 6px; right: 6px; bottom: -4px; height: 3px; border-radius: 2px; background: #f5d37a; pointer-events: none;
+}
 .phone-cron-tab .phone-cron-label { display: none; }
 .phone-tabs button:is(.phone-tab-home, .phone-cron-tab) {
   position: sticky; left: 0; z-index: 2;   /* 0 = after the bar's own padding */
@@ -530,3 +536,7 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tab-plus .phone-tab-plus-label { display: inline; }
 /* tmux keeps the history, so the terminal's own scrollbar never has anything to scroll: a white bar for nothing. */
 .xterm .xterm-viewport { scrollbar-width: none; }
+
+/* At the left: the open cron tab is indented under the ⏰ tab on a line, like a group's other tabs. */
+.tabs-side .phone-tabs button.phone-tab-cron-open { width: calc(100% - 16px); margin-left: 16px; }
+.tabs-side .phone-tabs button.phone-tab-cron-open::before { inset: -7px auto 50% -10px; width: 2px; height: auto; border-radius: 0 0 2px 2px; }
