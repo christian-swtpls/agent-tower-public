@@ -396,3 +396,28 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-job-fold > summary { cursor: pointer; color: #9aa3b0; }
 .tc-job-fold > .tc-job-prompt { margin-top: 8px; }
 @media (max-width: 760px) { .tc-now-grid { padding-left: 4px; } }
+
+/* An open job is one framed card: the job line as its header, then Now, Runs and Job as panels split by rules.
+   A coloured edge on the left carries the job's latest state, so the card reads as one unit when scrolling. */
+.tc-job-open { margin: 10px 0; border: 1px solid #3c424c; border-left: 3px solid var(--tc-state, #5b636f); border-radius: 10px;
+  background: #14181d; overflow: hidden; }
+.tc-job-open + .tc-job { border-top: 1px solid #1f242b; }
+.tc-job-open > .tc-job-line, .tc-job-open > .tc-job-line:hover { background: #1b2027; border-bottom: 1px solid #2d333c; padding-left: 10px; }
+.tc-state-ok { --tc-state: #8fd18a; }
+.tc-state-warn { --tc-state: #f5d37a; }
+.tc-state-fail, .tc-state-failed { --tc-state: #ff8a80; }
+.tc-state-running { --tc-state: #9fc3ff; }
+.tc-job-body > .tc-panel { padding: 12px 16px 12px 33px; }
+.tc-job-body > .tc-panel + .tc-panel { border-top: 1px solid #262b33; }
+.tc-job-body > .tc-panel > .tc-sub-head:first-child { margin-top: 0; }
+.tc-job-body .tc-job-fold { margin-top: 0; }
+.tc-job-body .tc-job-facts { margin-bottom: 0; }
+.tc-job-body .tc-now-side { padding-left: 20px; border-left: 1px solid #262b33; }
+@media (max-width: 760px) {
+  .tc-job-body > .tc-panel { padding-left: 12px; }
+  .tc-job-body .tc-now-side { padding-left: 0; border-left: 0; }
+}
+.tc-needs .tc-head h2 { color: #f5d37a; }
+.tc-needs .tc-badge { padding: 0 7px; border-radius: 99px; background: #f5d37a; color: #231c05; font-size: 12px; font-weight: 700; }
+.tc-needs-none { border-color: #262b33; background: #14181d; }
+.tc-needs-none .tc-head h2 { color: #9aa3b0; }

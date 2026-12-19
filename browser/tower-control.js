@@ -709,8 +709,9 @@
   const clock = at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const stop = fn => event => { event.stopPropagation(); fn(event) }
   // Goes to the session's tab while it is open, else brings it back in a new tab.
-  const sessionLink = (id, text) => h('button', { type: 'button', class: 'tc-link',
-    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: 'claude', id })) }, text)
+  // With a job, a reopened session opens as one of the job's tabs: "⏰ <job>", in the cron group.
+  const sessionLink = (id, text, job) => h('button', { type: 'button', class: 'tc-link',
+    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: 'claude', id, cron: job?.name })) }, text)
   const openTabOf = job => job.window && bar.querySelector(`button[data-window="${job.window}"]`)
   const goLink = (target, text) => h('button', { type: 'button', class: 'tc-link', onclick: stop(() => { leave(); target.click() }) }, text)
   // The job's latest outcome: running, paused, else its newest run (group), else its last report.
@@ -746,17 +747,39 @@
         h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-' + (now.status === 'failed' ? 'fail' : now.status) },
           STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000)),
         h('span', { class: 'tc-need-msg', title: now.message }, now.message),
-        target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session') : null))
+        target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null))
+    }
+    // Digest groups the run headed as waiting on the user ("Waiting on you:", "Needs you:", "For you:"): each item a row.
+    for (const job of jobs) {
+      for (const item of waitingItems(job)) {
+        rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-warn', 'aria-hidden': 'true' }),
+          h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-warn' }, 'waiting'),
+          h('span', { class: 'tc-need-msg', title: item }, item),
+          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')))
+      }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
       rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-warn', 'aria-hidden': 'true' }),
         h('b', {}, t.name.replace(/^⏰\s*/, '')), h('span', { class: 'tc-need-word tc-report-warn' }, 'needs input'),
         h('span', { class: 'tc-need-msg' }, t.line || 'its tab waits for you'), goToTab('go to tab', t.id)))
     }
-    if (!rows.length) return null
-    return h('section', { class: 'tc-needs' },
-      h('div', { class: 'tc-head' }, h('h2', {}, 'Needs you'), h('span', { class: 'tc-muted' }, 'warn, fail, or a tab waiting for input')),
-      h('ul', { class: 'tc-need-list' }, rows))
+    // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
+    return h('section', { class: 'tc-needs' + (rows.length ? '' : ' tc-needs-none') },
+      h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
+        rows.length ? h('span', { class: 'tc-badge' }, String(rows.length)) : null,
+        h('span', { class: 'tc-muted' }, rows.length ? 'warn, fail, actions to choose, or a tab waiting for input' : 'nothing waits on you')),
+      rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null)
+  }
+  const WAITING_GROUP = /\b(wait(s|ing)? (on|for) you|needs? you|for you)\b/i
+  // The items of the job's digest groups that wait on the user (a group header is a line ending in ':').
+  function waitingItems(job) {
+    const out = []
+    let inGroup = false
+    for (const line of digestLines(job.digest).slice(1)) {
+      if (line.endsWith(':')) { inGroup = WAITING_GROUP.test(line); continue }
+      if (inGroup) out.push(line.replace(/^-\s*/, '').replace(/^NEW\b[:\s-]*/, ''))
+    }
+    return out
   }
 
   function cronSection() {
@@ -810,11 +833,14 @@
         job.paused || !job.next_run ? '' : ' · next ' + short(job.next_run)),
       deleteButton(job),
       jobMenu(job))
-    return h('li', { id: 'tc-job-' + encodeURIComponent(job.name), class: 'tc-job' + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
+    // An open job is one framed card: its line on top, then Now, Runs and Details as panels with a rule between them.
+    return h('li', { id: 'tc-job-' + encodeURIComponent(job.name),
+      class: 'tc-job tc-state-' + now.dot + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
       deleting === job.name ? deleteConfirm(job) : null,
-      open ? h('div', { class: 'tc-now-grid' }, digestBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job)))
+      open ? h('div', { class: 'tc-job-body' },
+        h('div', { class: 'tc-now-grid tc-panel' }, digestBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
+        jobDetails(job))
         : reportCard(job),
-      open ? jobDetails(job) : null,
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
@@ -1046,24 +1072,26 @@
 
   function jobDetails(job) {
     const groups = job.run_groups ?? []
-    return h('div', { class: 'tc-job-details' },
+    return [h('div', { class: 'tc-job-details tc-panel' },
       h('h3', { class: 'tc-sub-head' }, 'Runs'),
       groups.length ? h('ul', { class: 'tc-groups' }, groups.map(g => groupRow(job, g)))
-        : h('p', { class: 'tc-muted' }, 'No runs yet.'),
+        : h('p', { class: 'tc-muted' }, 'No runs yet.')),
+      h('div', { class: 'tc-job-details tc-panel' },
+      h('h3', { class: 'tc-sub-head' }, 'Job'),
       h('details', { class: 'tc-job-fold' }, h('summary', {}, 'Task (prompt)'),
         h('div', { class: 'tc-job-prompt' }, h('pre', {}, job.prompt), button('Edit', () => openForm(job), 'tc-small'))),
       h('dl', { class: 'tc-job-facts' },
         h('dt', {}, 'Runs'), h('dd', {}, job.mode === 'open'
           ? h('span', {}, 'a fresh session in ', h('code', {}, job.folder))
           : h('span', {}, 'resumes ', h('code', {}, job.session_title || job.session?.slice(0, 8)), ' ',
-            job.session ? sessionLink(job.session, 'open session') : null)),
+            job.session ? sessionLink(job.session, 'open session', job) : null)),
         h('dt', {}, 'Model'), h('dd', {}, job.model ? h('code', {}, job.model) : 'default'),
         h('dt', {}, 'Schedule'), h('dd', {}, job.when_text, h('span', { class: 'tc-muted' }, ' · cron '), h('code', {}, job.when)),
         job.mode === 'open' ? [h('dt', {}, 'Notes'), h('dd', {}, job.notes
           ? h('details', {}, h('summary', {}, `handover notes ${job.notes.by === 'hand' ? 'by hand' : 'from a run'}, ${ago(job.notes.at)}`),
             h('pre', { class: 'tc-notes' }, job.notes.text))
           : h('span', { class: 'tc-muted' }, 'no handover notes yet'))] : null,
-        job.skipped_at && job.skipped_at > (job.last_run || 0) ? [h('dt', {}, 'Skipped'), h('dd', { title: job.skipped }, ago(job.skipped_at))] : null))
+        job.skipped_at && job.skipped_at > (job.last_run || 0) ? [h('dt', {}, 'Skipped'), h('dd', { title: job.skipped }, ago(job.skipped_at))] : null))]
   }
   // Consecutive runs with the same status: one line with the newest message; [show each] lists them.
   function groupRow(job, g) {
@@ -1082,11 +1110,11 @@
         h('span', { class: 'tc-group-msg', title: g.message }, g.message),
         g.count > 1 ? h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(each),
           onclick: stop(() => { each ? shownGroups.delete(key) : shownGroups.add(key); draw() }) }, each ? 'hide' : 'show each')
-          : session && session !== job.session ? sessionLink(session, 'open session') : null),
+          : session && session !== job.session ? sessionLink(session, 'open session', job) : null),
       each ? h('ul', { class: 'tc-group-runs' }, g.runs.map(run => h('li', {},
         h('span', { class: 'tc-muted tc-group-time' }, short(run.at * 1000)),
         h('span', { class: 'tc-group-msg' }, run.report?.message || run.result || ''),
-        run.session && run.session !== job.session ? sessionLink(run.session, 'open session') : null))) : null)
+        run.session && run.session !== job.session ? sessionLink(run.session, 'open session', job) : null))) : null)
   }
 
   // The run log in one line; open, it shows what went wrong (warn, fail, failed, skipped), or everything.
@@ -1233,7 +1261,7 @@
   }
   function resumeSession(s) {
     // The tab bar does the work (POST /tmux-windows action resume) and switches to the terminal, which leaves this view.
-    document.dispatchEvent(new CustomEvent('phone-tabs:resume', { detail: { tool: s.tool, id: s.id } }))
+    document.dispatchEvent(new CustomEvent('phone-tabs:resume', { detail: { tool: s.tool, id: s.id, cron: s.cron } }))
   }
 
   function leave() {

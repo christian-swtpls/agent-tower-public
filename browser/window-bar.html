@@ -1413,9 +1413,9 @@
 
   // Tower control's "Sessions without a tab" resumes a session the same way the Resume list does.
   document.addEventListener('phone-tabs:resume', event => {
-    const { tool, id } = event.detail ?? {}
+    const { tool, id, cron } = event.detail ?? {}
     const active = windows.find(window => window.active) ?? windows[0]
-    if (active && tool && id) perform(active.id, 'resume', { tool, id })
+    if (active && tool && id) perform(active.id, 'resume', cron ? { tool, id, cron } : { tool, id })
   })
 
   async function perform(id, action, fields = {}) {
