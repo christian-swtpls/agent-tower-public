@@ -438,8 +438,10 @@ def test_a_muted_row_hides_for_its_time_and_a_new_item_comes_through(cfg, jobs):
     assert cron.mute(cfg.home, "hi", "Roneet: x", minutes=60, now=1000.0)["ok"]
     listed = cron.listing(cfg.home, FakeTmux(), now=1100.0)
     rows = {w["key"]: w for w in listed["jobs"][0]["waiting"]}
-    assert rows["jason"]["muted"]["until"] == 1000.0 + 3600 and rows["roneet"]["muted"] is None   # NEW comes through
-    assert listed["waiting"] == 1
+    assert rows["jason"]["muted"]["until"] == 1000.0 + 3600 and rows["roneet"]["muted"]   # muted while NEW: holds
+    assert listed["waiting"] == 0
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1050.0)   # a later run marks Roneet NEW again: it comes through
+    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 1
     assert cron.listing(cfg.home, FakeTmux(), now=1000.0 + 3601)["waiting"] == 2   # time is up
     assert not cron.mute(cfg.home, "hi", "x", minutes=7)["ok"]
 

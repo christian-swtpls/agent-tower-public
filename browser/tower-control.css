@@ -432,4 +432,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-need-muted { opacity: .6; }
 .tc-need-muted .tc-dot { background: #5b636f; }
 .tc-need-until { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: #9aa3b0; font-size: 12px; }
-.tc-job-muted, .tc-now-muted { font-size: 12px; opacity: .8; }
+.tc-job-muted { font-size: 12px; opacity: .8; }
+.tc-now-item-muted { opacity: .55; }
+.tc-now-item-muted:hover { opacity: .9; }
+.tc-now-muted { margin-left: 8px; white-space: nowrap; font-size: 12px; color: #9aa3b0; }

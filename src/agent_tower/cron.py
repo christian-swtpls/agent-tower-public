@@ -675,7 +675,7 @@ def clean_digest(digest) -> dict | None:
 # ---- Mutes (Tower control's 🔕): hide a "Waiting on you" row, or a whole job, for a while -----------------------
 # A row is a digest item under a group like "Waiting on you:"; its key is the text before the first ':' (the person or
 # thread), as a run rewrites the wording each time. A mute holds until a time, or "until it changes": until the item's
-# text (a row) or the job's digest (a job) is different. An item the run marks NEW comes back through any mute.
+# text (a row) or the job's digest (a job) is different. An item a later run marks NEW comes back through a mute.
 # A muted job also leaves the Cron alert, the open-actions count and push notifications out.
 WAITING_GROUP = re.compile(r"\b(wait(s|ing)? (on|for) you|needs? you|for you)\b", re.I)
 MUTE_MINUTES = (10, 60, 24 * 60)
@@ -1975,9 +1975,11 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
         mutes = active_mutes(st, now)
         item["mutes"] = mutes
         item["muted"] = mutes.get(JOB_MUTE)
-        # The rows "Waiting on you" shows from the digest; a NEW item comes back through a mute.
-        item["waiting"] = [{**i, "muted": None if i["new"] else mutes.get(i["key"])}
-                           for i in waiting_items(item.get("digest"))]
+        # The rows "Waiting on you" shows from the digest. A NEW item comes back through a mute set before the
+        # digest that marked it; one muted while it showed NEW stays muted.
+        digest_at = _num((item.get("digest") or {}).get("at"))
+        item["waiting"] = [{**i, "muted": m if m and (not i["new"] or _num(m.get("at")) >= digest_at) else None}
+                           for i in waiting_items(item.get("digest")) for m in [mutes.get(i["key"])]]
         item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
                         for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])

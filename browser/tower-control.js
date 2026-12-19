@@ -882,9 +882,11 @@
         const fresh = /^NEW\b/.test(text)
         const plain = fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text
         const muted = (job.waiting ?? []).find(w => w.text === plain.trim() && w.muted)?.muted
-        return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') },
+        const key = (job.waiting ?? []).find(w => w.text === plain.trim())?.key
+        return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
           fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
-          muted ? h('span', { class: 'tc-now-muted', title: 'Muted ' + muteWords(muted) }, ' 🔕') : null)
+          muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
+            h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, key, { minutes: 0 })) }, 'Unmute')) : null)
       }
       if (line.endsWith(':')) return h('li', { class: 'tc-now-group' }, line.slice(0, -1))
       return h('li', { class: 'tc-now-text' }, line)
