@@ -5,7 +5,10 @@
 //             waiting for input), one line per job with its latest status first (click it: prompt, notes, model and
 //             its runs grouped, cron.group_runs), a ⋯ menu (Run now, Pause, Edit, a read-only Peek at its session:
 //             `agent-tower cron peek`), the add/edit form with the next runs as you type, problems in jobs.toml, and
-//             the run log folded into one line
+//             the run log folded into one line. Under a job's line, its latest report's summary (folded) and
+//             suggested actions as buttons, with "Something else…" (cron.choose through /cron action "choose"; the
+//             ⏰ tab and the Cron sub-tab count the open ones), and a visible delete with a two-step confirm.
+//             A push of a run's actions opens the job here (#cron=<job>, or the service worker's tower-open-cron).
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
 //   System    the rows of `agent-tower system`
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
@@ -36,6 +39,9 @@
   let poll
   let peeking = null        // Peek: { name, result, error, stick } of the job whose session is shown, or null
   let peekTimer
+  let deleting = null       // the job whose row asks "Delete it?"
+  const summariesOpen = new Set()   // jobs whose report summary is unfolded (kept across redraws)
+  let choosing = {}         // job name -> { other: bool, text, stale: {action, text}, busy, note } of its actions
 
   // ---- small helpers -----------------------------------------------------------------------------
   function h(tag, props = {}, ...children) {
@@ -190,6 +196,7 @@
   let cronTabs = []
   const cronTab = h('button', { type: 'button', class: 'phone-cron-tab' },
     h('span', {}, '⏰', h('span', { class: 'phone-cron-label' }), h('span', { class: 'phone-cron-short' })),
+    h('span', { class: 'phone-cron-badge', hidden: true }),
     h('span', { class: 'phone-tab-dot', 'aria-hidden': 'true' }))
   bar.insertBefore(cronTab, bar.querySelector('.phone-tabs-status'))
   function drawCronTab() {
@@ -203,7 +210,12 @@
     cronTab.querySelector('.phone-cron-short').textContent = ` ${active}${data ? '/' + jobs.length : ''}`
     cronTab.classList.toggle('phone-tab-needs-input', waiting > 0)
     cronTab.classList.toggle('phone-long-wait', cronTabs.some(t => t.long_wait))
+    const choices = data?.open_actions || 0
+    const badge = cronTab.querySelector('.phone-cron-badge')
+    badge.hidden = !choices
+    badge.textContent = choices || ''
     cronTab.title = ['Cron', data ? total + (paused ? ` (${paused} paused)` : '') : '', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
+      choices ? `${choices} suggested action${choices === 1 ? '' : 's'} to choose` : '',
       `${cronTabs.length} open tab${cronTabs.length === 1 ? '' : 's'}`].filter(Boolean).join('\n')
     cronTab.setAttribute('aria-label', cronTab.title.replaceAll('\n', ', '))
   }
@@ -316,7 +328,8 @@
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
       class: t.id === 'cron' && data && (data.failed || data.problems?.length) ? 'tc-nav-alert' : '',
-    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null)))
+    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
+      t.id === 'cron' && data?.open_actions ? h('span', { class: 'tc-badge', title: 'Suggested actions to choose' }, data.open_actions) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
       system: systemSection }[tab]()
     const keep = view.scrollTop
@@ -712,6 +725,14 @@
     const rows = []
     for (const job of jobs) {
       const now = latest(job)
+      if (job.open_actions && !job.working) {
+        rows.push(h('li', { class: 'tc-need' }, h('span', { class: 'tc-dot tc-dot-' + (now.status || 'warn'), 'aria-hidden': 'true' }),
+          h('b', {}, job.name), h('span', { class: 'tc-need-word tc-report-warn' },
+            `${job.open_actions} action${job.open_actions === 1 ? '' : 's'}`),
+          h('span', { class: 'tc-need-msg', title: now.message }, now.message),
+          h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose')))
+        continue
+      }
       if (!['warn', 'fail', 'failed'].includes(now.status) || job.working) continue
       const target = openTabOf(job)
       const session = job.run_groups?.[0]?.runs?.[0]?.session
@@ -779,12 +800,110 @@
         target ? h('span', { class: 'tc-job-tab' }, ' · ', goLink(target, 'tab open → go')) : null),
       h('span', { class: 'tc-job-when', title: job.when }, job.when_text,
         job.paused || !job.next_run ? '' : ' · next ' + short(job.next_run)),
+      deleteButton(job),
       jobMenu(job))
-    return h('li', { class: 'tc-job' + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
+    return h('li', { id: 'tc-job-' + encodeURIComponent(job.name), class: 'tc-job' + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
+      deleting === job.name ? deleteConfirm(job) : null,
+      reportCard(job),
       open ? jobDetails(job) : null,
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
+  // ---- a visible delete on each job: 🗑, then "Delete it? Yes" (as in the edit form) --------------------------
+  function deleteButton(job) {
+    return h('button', { type: 'button', class: 'tc-del-btn', title: 'Delete this job', 'aria-label': 'Delete ' + job.name,
+      'aria-expanded': String(deleting === job.name),
+      onclick: stop(() => { deleting = deleting === job.name ? null : job.name; draw() }) }, '🗑')
+  }
+  function deleteConfirm(job) {
+    return h('div', { class: 'tc-del-confirm', role: 'alert' },
+      h('span', {}, `Delete “${job.name}”? Its runs and notes are archived; the schedule stops.`),
+      button('Delete it? Yes', stop(async () => { deleting = null; await act('remove', job.name) }), 'tc-danger tc-small'),
+      button('No', stop(() => { deleting = null; draw() }), 'tc-small'))
+  }
+
+  // ---- the latest report as a card: summary (folded), suggested actions, "Something else…" --------------------
+  const DECISION_WORDS = { pending: 'sending…', typing: 'running… (typed into its tab once idle)',
+    sent: 'running… (typed into its tab)', queued: 'running… (a fresh run starts with it)',
+    handed: 'running… (handed to a fresh run)', done: 'done' }
+  function showJob(name) {
+    expanded.add(name)
+    switchTab('cron')
+    window.requestAnimationFrame(() => document.getElementById('tc-job-' + encodeURIComponent(name))
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+  }
+  async function choose(job, action, extra = {}) {
+    const c = choosing[job.name] ??= {}
+    if (action.kind === 'link' && action.url) window.open(action.url, '_blank', 'noopener')
+    c.busy = action.id
+    c.note = ''
+    draw()
+    try {
+      const result = await call({ action: 'choose', name: job.name,
+        job: { run: job.report.at, action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm) } })
+      data = result
+      loadError = ''
+      const choice = result.choice || {}
+      if (choice.stale) c.stale = { action, text: choice.text, extra }
+      else {
+        c.stale = null
+        c.note = choice.ok ? '' : choice.text || ''   // a choice made shows as "You chose …"; a refusal says why
+        if (choice.ok) { c.other = false; c.text = '' }
+      }
+    } catch (failure) {
+      c.note = String(failure.message || failure)
+    }
+    c.busy = null
+    markLogo()
+    draw()
+  }
+  function reportCard(job) {
+    const rep = job.report
+    if (!rep || !(rep.summary || rep.actions?.length)) return null
+    const c = choosing[job.name] ?? {}
+    const actions = rep.actions ?? []
+    const open = actions.filter(a => a.state === 'open')
+    const chosen = actions.find(a => a.state === 'chosen')
+    const decision = (job.decisions ?? []).find(d => d.run_at === rep.at)
+    const lastRun = job.last_run || 0
+    const firstLine = (rep.summary || '').split('\n')[0]
+    const summary = rep.summary ? h('details', { class: 'tc-act-summary', open: summariesOpen.has(job.name),
+      ontoggle: event => { event.target.open ? summariesOpen.add(job.name) : summariesOpen.delete(job.name) } },
+      h('summary', {}, h('b', {}, 'Summary'), h('span', { class: 'tc-muted' }, ' ' + firstLine)),
+      h('pre', {}, rep.summary)) : null
+    const label = a => a.kind === 'link' ? a.label + ' ↗' : a.label
+    const buttons = actions.length && !chosen && open.length ? h('div', { class: 'tc-act-buttons' },
+      actions.filter(a => a.state === 'open' || a.state === 'expired').map(a => h('button', {
+        type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
+        disabled: a.state === 'expired' || Boolean(c.busy),
+        title: a.state === 'expired' ? 'Too late: expired ' + when(a.until * 1000)
+          : a.instruction ? 'An agent does: ' + a.instruction : a.url || 'Marks it handled',
+        onclick: stop(() => choose(job, a)) }, label(a),
+        a.until && a.state === 'open' ? h('span', { class: 'tc-act-until' }, ' · until ' + short(a.until * 1000)) : null,
+        a.state === 'expired' ? h('span', { class: 'tc-act-until' }, ' · expired') : null)),
+      h('button', { type: 'button', class: 'tc-btn tc-act-other', 'aria-expanded': String(Boolean(c.other)),
+        onclick: stop(() => { (choosing[job.name] ??= {}).other = !c.other; draw();
+          view.querySelector(`[data-field="other-${CSS.escape(job.name)}"]`)?.focus() }) }, 'Something else…')) : null
+    const other = c.other && open.length && !chosen ? h('form', { class: 'tc-act-other-form',
+      onsubmit: event => { event.preventDefault(); const text = (c.text || '').trim(); if (text) choose(job, { id: 'other', kind: 'do', label: 'Something else' }, { text }) } },
+      h('input', { 'data-field': 'other-' + job.name, value: c.text || '', placeholder: 'What should the agent do instead?',
+        autocomplete: 'off', oninput: event => { (choosing[job.name] ??= {}).text = event.target.value } }),
+      h('button', { type: 'submit', class: 'tc-btn tc-primary tc-small', disabled: Boolean(c.busy) }, 'Send')) : null
+    const stale = c.stale ? h('div', { class: 'tc-act-stale', role: 'alert' }, h('span', {}, c.stale.text),
+      button('Yes, do it', stop(() => choose(job, c.stale.action, { ...c.stale.extra, confirm: true })), 'tc-primary tc-small'),
+      button('Cancel', stop(() => { c.stale = null; draw() }), 'tc-small')) : null
+    const done = chosen || decision ? h('div', { class: 'tc-act-done' },
+      h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓'),
+      decision?.action === 'other' ? ['You wrote: ', h('i', {}, decision.text)] : ['You chose ', h('b', {}, (chosen || decision).label)],
+      decision ? h('span', { class: 'tc-muted' }, ` · ${ago(decision.at)}` + (decision.by === 'push' ? ' from the notification' : '') + ' · '
+        + (DECISION_WORDS[decision.status] || decision.status)) : null) : null
+    const gone = !open.length && !chosen && actions.length && !decision
+      ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null
+    return h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
+      summary, buttons, other, stale, done, gone,
+      c.note ? h('p', { class: 'tc-muted tc-act-note' }, c.note) : null)
+  }
+
   function jobMenu(job) {
     const open = menuOpen === job.name
     const item = (text, fn, title) => h('button', { type: 'button', role: 'menuitem', title,
@@ -1025,6 +1144,24 @@
     event.preventDefault()
     enter()
   }, true)
+
+  // A push about a run's actions opens the job's card: from the service worker, or a page opened at #cron=<job>.
+  function openCron(name) {
+    showJob(name)
+    enter()
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', event => {
+      if (event.data?.type !== 'tower-open-cron') return
+      event.ports[0]?.postMessage(true)
+      openCron(String(event.data.job || ''))
+    })
+  }
+  const asked = /^#cron=(.+)$/.exec(window.location.hash)
+  if (asked) {
+    history.replaceState(null, '', window.location.pathname + window.location.search)
+    window.setTimeout(() => openCron(decodeURIComponent(asked[1])), 300)
+  }
 
   refresh()
   window.setInterval(() => { if (!document.hidden && !showing) refresh() }, 60000)   // the logo's red dot
