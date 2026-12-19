@@ -339,6 +339,8 @@ class Job:
     session: str | None = None
     paused: bool = False
     model: str | None = None
+    actions: tuple = ()          # the job's action types (validate_action_types); runs report {type, for, …}
+    free_actions: bool = True    # with types: may a run also offer buttons of its own? (False unless set)
 
 
 def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
@@ -371,8 +373,50 @@ def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
     model = raw.get("model") or None
     if model is not None and (not isinstance(model, str) or not MODEL.match(model)):
         return None, f"{label}: model must be a name such as opus, sonnet, haiku, fable or a model id"
+    types, problem = validate_action_types(raw.get("actions"))
+    if problem:
+        return None, f"{label}: {problem}"
+    free = raw.get("free_actions", not types)
+    if not isinstance(free, bool):
+        return None, f"{label}: free_actions must be true or false"
     return Job(name, raw["when"], schedule, prompt, mode, folder, session if mode == "resume" else None, paused,
-               model), None
+               model, tuple(types), free), None
+
+
+ACTION_TYPE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+
+
+def validate_action_types(raw) -> tuple[list[dict], str | None]:
+    """A job's action types: [{type, label, kind: do|link|dismiss, instruction? (do: the fixed part, the run adds
+    the specifics), yields? ("draft", "PR": a link to it is expected), source? (what its url is: "thread"), hint?
+    (when to offer it)}]."""
+    if raw in (None, []):
+        return [], None
+    if not isinstance(raw, list) or len(raw) > 12:
+        return [], "actions must be a list of at most 12 action types"
+    out, seen = [], set()
+    for n, a in enumerate(raw, 1):
+        if not isinstance(a, dict):
+            return [], f"action type {n} must be a table"
+        t = a.get("type")
+        if not isinstance(t, str) or not ACTION_TYPE.match(t) or t in seen:
+            return [], f"action type {n}: type must be a unique short id (a-z, 0-9, _ -)"
+        seen.add(t)
+        kind = a.get("kind", "do")
+        if kind not in ACTION_KINDS:
+            return [], f"action type {t}: kind must be do, link or dismiss"
+        label = _line(a.get("label"), LABEL_MAX)
+        if not label:
+            return [], f"action type {t}: label is missing"
+        entry = {"type": t, "label": label, "kind": kind}
+        for key, cap in (("instruction", INSTRUCTION_MAX), ("yields", 24), ("source", 24), ("hint", 200)):
+            if a.get(key) is not None:
+                if not isinstance(a[key], str):
+                    return [], f"action type {t}: {key} must be text"
+                if a[key].strip():
+                    entry[key] = _clip(a[key], cap)
+        out.append(entry)
+    return out, None
 
 
 def read_raw(path: Path | None = None) -> list:
@@ -412,6 +456,9 @@ def _toml_value(v) -> str:
         return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
     if isinstance(v, list):
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):   # an inline table (an action type)
+        return "{ " + ", ".join(f"{k} = {_toml_value(x)}" for k, x in v.items()
+                                if re.fullmatch(r"[A-Za-z0-9_-]+", str(k))) + " }"
     return json.dumps(str(v), ensure_ascii=False)
 
 
@@ -447,7 +494,7 @@ def _locked(path: Path):
 
 def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: str | None = None,
             session: str | None = None, paused: bool = False, path: Path | None = None,
-            model: str | None = None) -> dict:
+            model: str | None = None, actions: list | None = None, free_actions: bool | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid."""
     path = path or jobs_path()
     raw = {"name": name, "when": when, "mode": mode or ("resume" if session else "open")}
@@ -460,6 +507,10 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
     raw["prompt"] = prompt
     if paused:
         raw["paused"] = True
+    if actions:
+        raw["actions"] = actions
+    if free_actions is not None and actions:
+        raw["free_actions"] = free_actions
     job, problem = validate(raw, 1)
     if problem:
         return {"ok": False, "error": problem.replace("job 1", "job", 1)}
@@ -480,10 +531,15 @@ def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> d
     raws = read_raw(path)
     if old != name and any(isinstance(r, dict) and r.get("name") == name for r in raws):
         return {"ok": False, "error": f"a job named {name!r} exists already"}
+    before = next((r for r in raws if isinstance(r, dict) and r.get("name") == (old or name)), {})
+    # The form does not edit action types (yet): an edit keeps the job's types unless it sends its own.
+    types = job["actions"] if "actions" in job else before.get("actions")
+    free = job["free_actions"] if "free_actions" in job else before.get("free_actions")
     out = add_job(name, job.get("when") or "", job.get("prompt") or "", mode=job.get("mode"),
                   folder=job.get("folder") or None,
                   session=(job.get("session") or None) if job.get("mode") != "open" else None,
-                  paused=bool(job.get("paused")), path=path, model=job.get("model") or None)
+                  paused=bool(job.get("paused")), path=path, model=job.get("model") or None,
+                  actions=types, free_actions=free)
     if out["ok"] and old and old != name:
         remove_job(old, path)
         if home:
@@ -527,7 +583,8 @@ def pause_job(name: str, paused: bool = True, path: Path | None = None) -> dict:
 def describe(job: Job, now: datetime | None = None, state: dict | None = None) -> dict:
     nxt = None if job.paused else job.schedule.next_after(now or datetime.now())
     out = {"name": job.name, "when": job.when, "mode": job.mode, "prompt": job.prompt, "paused": job.paused,
-           "model": job.model, "next_run": nxt.isoformat(timespec="minutes") if nxt else None}
+           "model": job.model, "next_run": nxt.isoformat(timespec="minutes") if nxt else None,
+           "action_types": list(job.actions), "free_actions": job.free_actions}
     if job.mode == "open":
         out["folder"] = job.folder
     else:
@@ -602,7 +659,27 @@ def _until(value) -> float | None:
     raise ValueError(f"until must be an ISO time such as 2026-12-20T18:00, not {value!r}")
 
 
-def clean_actions(actions) -> list[dict]:
+def _typed_action(a: dict, n: int, types) -> dict:
+    """An action of one of the job's types, filled in from the type: its label, kind, yields, and its fixed
+    instruction before the run's specifics. A type the job does not have is refused, with the ones it has."""
+    names = ", ".join(t["type"] for t in types) or "none"
+    t = next((t for t in types if t["type"] == a.get("type")), None)
+    if t is None:
+        raise ValueError(f"action {n}: type must be one of this job's action types ({names}), not "
+                         f"{a.get('type')!r}" if a.get("type") else
+                         f"action {n}: this job takes only its own action types ({names}): pass type=")
+    out = {k: v for k, v in a.items() if k in ("id", "for", "url", "until", "primary", "source")}
+    out.update(type=t["type"], label=t["label"], kind=t["kind"])
+    for key in ("yields", "source"):
+        if t.get(key):
+            out[key] = t[key]
+    specifics = str(a.get("instruction") or "").strip()
+    if t["kind"] == "do":
+        out["instruction"] = " ".join(x for x in (t.get("instruction", ""), specifics) if x)
+    return out
+
+
+def clean_actions(actions, types: tuple | list = (), free: bool = True) -> list[dict]:
     """A report's suggested actions as stored (state "open"); ValueError says what is wrong, in words the agent can
     act on. Each: {id?, label, kind: do|link|dismiss, instruction? (do), url? (link), until?, primary?, for?, yields?}."""
     if actions in (None, ""):
@@ -620,6 +697,8 @@ def clean_actions(actions) -> list[dict]:
     for n, a in enumerate(actions, 1):
         if not isinstance(a, dict):
             raise ValueError(f"action {n} must be an object with label and kind")
+        if a.get("type") or (types and not free):
+            a = _typed_action(a, n, types)
         label = _line(a.get("label"), LABEL_MAX)
         if not label:
             raise ValueError(f"action {n} needs a label (the button's text)")
@@ -637,11 +716,16 @@ def clean_actions(actions) -> list[dict]:
                 raise ValueError(f"action {n} ({label}): a do action needs an instruction, concrete enough to carry "
                                  "out without asking (who, what, the exact message)")
             entry["instruction"] = instruction
-        if kind == "link":
-            url = str(a.get("url") or "").strip()
+        url = str(a.get("url") or "").strip()
+        if kind == "link" and not re.match(r"^https?://\S+$", url):
+            raise ValueError(f"action {n} ({label}): a link action needs an http(s) url")
+        if url:   # a link: where it goes; any other: where its subject lives (the Slack thread), for the user to open
             if not re.match(r"^https?://\S+$", url):
-                raise ValueError(f"action {n} ({label}): a link action needs an http(s) url")
+                raise ValueError(f"action {n} ({label}): url must be an http(s) link")
             entry["url"] = url
+        source = _line(a.get("source"), 24)
+        if source:   # what url is: "thread", "PR" (the link reads "Open thread ↗")
+            entry["source"] = source
         until = _until(a.get("until"))
         if until:
             entry["until"] = until
@@ -650,6 +734,8 @@ def clean_actions(actions) -> list[dict]:
         yields = _line(a.get("yields"), 24)
         if yields:   # what it produces for the user to inspect ("draft", "PR"): its run reports a url to it
             entry["yields"] = yields
+        if a.get("type"):
+            entry["type"] = a["type"]
         target = _line(a.get("for"), 80)
         if target:   # the waiting item it answers (its name before ':'): the button shows on that row
             entry["for"] = target
@@ -1074,9 +1160,22 @@ REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found
               '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
               'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
               '"until": an ISO time after which a choice is too late; "for": the name before \':\' of the digest item it '
-              'answers, so its button shows on that row; "yields": what it produces for the user to inspect, e.g. '
+              'answers, so its button shows on that row; "url" on every action: where the user can see its subject, '
+              'e.g. the Slack thread\'s permalink; "yields": what it produces for the user to inspect, e.g. '
               '"draft" or "PR": the run that carries it out reports url= a link to it). A click on a do action is the user\'s go for '
               "exactly that instruction, nothing more; it comes back to you or to the next run")
+
+
+def report_how(name: str) -> str:
+    """REPORT_HOW, with the job's action types when it has some."""
+    job = next((j for j in load_jobs()[0] if j.name == name), None)
+    if not job or not job.actions:
+        return REPORT_HOW
+    lines = [f'{t["type"]}: "{t["label"]}" ({t["kind"]}' + (f', yields a {t["yields"]}' if t.get("yields") else "") + ")"
+             + (f" - {t['hint']}" if t.get("hint") else "") for t in job.actions]
+    return (REPORT_HOW + ". This job's action types (pass type=, for=, and in instruction= only the specifics: ids, "
+            "the gist; the type adds its fixed part; url= where the user can see it, e.g. the thread): " + "; ".join(lines)
+            + ("" if job.free_actions else ". Offer no other actions"))
 
 
 def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
@@ -1086,7 +1185,7 @@ def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
     return (f"{prompt.rstrip()}\n\n" + (decided + "\n\n" if decided else "")
             + f"(Scheduled run of cron job {name!r}. When you are done, report the outcome: "
             f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
-            f"{REPORT_HOW}.)")
+            f"{report_how(name)}.)")
 
 
 def _decision_line(d: dict) -> str:
@@ -1185,7 +1284,7 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
     parts.append(f"Task:\n{prompt.strip()}")
     parts.append("When you are done, report the outcome: "
                  f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
-                 f'{REPORT_HOW}, notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
+                 f'{report_how(name)}, notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
                  "everything it needs: the state of things, what you already handled (so it is not done twice), open "
                  "items and what to watch for. Rewrite the whole notes each time (they replace the old ones): carry over "
                  "every agreement, appointment, address, amount, id and promise that is not finished yet, word for "
@@ -1212,7 +1311,7 @@ def _followup_task(name: str, st: dict) -> tuple[str, tuple]:
 def followup_report(name: str) -> str:
     return ("When you are done, answer with a report: "
             f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
-            f'answer or what you did>", {REPORT_HOW}). Pass notes="<the whole handover, rewritten>" only if this '
+            f'answer or what you did>", {report_how(name)}). Pass notes="<the whole handover, rewritten>" only if this '
             "changed something the job's next run must know, and the digest only if the current state changed; leave "
             "them out otherwise, so the old ones stay.")
 
@@ -1657,11 +1756,13 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
     status = str(status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return {"ok": False, "error": f"status must be one of {', '.join(REPORT_STATUSES)}, not {status!r}"}
-    names = [j.name for j in load_jobs(path)[0]]
+    jobs = load_jobs(path)[0]
+    names = [j.name for j in jobs]
     if name not in names:
         return {"ok": False, "error": f"no job named {name!r}; jobs: {', '.join(names) or 'none'}"}
+    job = next(j for j in jobs if j.name == name)
     try:
-        cleaned = clean_actions(actions)
+        cleaned = clean_actions(actions, job.actions, job.free_actions)
     except ValueError as e:
         return {"ok": False, "error": f"nothing was stored: {e}"}
     text = _line(message, REPORT_MAX)
@@ -1810,7 +1911,7 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
         deliver_it = action["kind"] == "do"
         decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],
                     "at": now, "by": by, "status": "pending" if deliver_it else "done"}
-        for key in ("instruction", "url", "yields"):
+        for key in ("instruction", "url", "yields", "source"):
             if action.get(key):
                 decision[key] = action[key]
         if text:

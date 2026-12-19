@@ -498,3 +498,47 @@ def test_the_next_report_is_the_result_of_the_running_choice_with_its_link(cfg, 
     assert "result" not in second   # the oldest running choice gets the report; the next report is the second's
     cron.report(cfg.home, "hi", "ok", "Alessio draft staged", now=1400.0)
     assert cron.read_state(cfg.home)["hi"]["decisions"][1]["result"]["message"] == "Alessio draft staged"
+
+
+TYPES = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "source": "thread",
+          "instruction": "Stage a Slack DRAFT only, never send."},
+         {"type": "drop", "label": "Drop", "kind": "dismiss"}]
+
+
+def typed_job(tmp_path, **kw):
+    out = cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), actions=TYPES, **kw)
+    assert out["ok"], out
+
+
+def test_a_jobs_action_types_fill_in_its_runs_actions(cfg, jobs, tmp_path):
+    typed_job(tmp_path)
+    job = cron.load_jobs()[0][0]
+    assert [t["type"] for t in job.actions] == ["draft", "drop"] and job.free_actions is False
+    out = reported(cfg, actions=[{"type": "draft", "for": "Jason", "instruction": "Thread C1/1.2; gist: yes",
+                                  "url": "https://slack.com/archives/C1/p12"}, {"type": "drop", "for": "Oleksii"}])
+    a, b = out["report"]["actions"]
+    assert a["label"] == "Draft a reply" and a["kind"] == "do" and a["yields"] == "draft" and a["source"] == "thread"
+    assert a["instruction"] == "Stage a Slack DRAFT only, never send. Thread C1/1.2; gist: yes"
+    assert a["url"] == "https://slack.com/archives/C1/p12" and b["kind"] == "dismiss" and b["for"] == "Oleksii"
+    bad = cron.report(cfg.home, "hi", "ok", "x", actions=[{"type": "send", "instruction": "x"}])
+    assert not bad["ok"] and "draft, drop" in bad["error"]
+    free = cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])
+    assert not free["ok"] and "pass type=" in free["error"]
+    assert "This job's action types" in cron.report_how("hi") and "Offer no other actions" in cron.report_how("hi")
+
+
+def test_types_survive_the_file_and_an_edit_from_the_form(cfg, jobs, tmp_path):
+    typed_job(tmp_path, free_actions=True)
+    assert "actions = [{ type = \"draft\"" in cron.jobs_path().read_text()
+    out = cron.save_job({"old_name": "hi", "name": "hi", "when": "0 9 * * *", "prompt": "p", "mode": "open",
+                         "folder": str(tmp_path)})
+    assert out["ok"] and out["job"]["action_types"][0]["type"] == "draft" and out["job"]["free_actions"] is True
+    assert cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])["ok"]
+
+
+def test_any_action_may_link_to_where_its_subject_lives(cfg, jobs):
+    out = reported(cfg, actions=[{"label": "Reply", "kind": "do", "instruction": "x", "url": "https://slack.com/t",
+                                  "source": "thread"}])
+    assert out["report"]["actions"][0]["url"] == "https://slack.com/t"
+    assert not cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "R", "kind": "do", "instruction": "x",
+                                                               "url": "ftp://x"}])["ok"]

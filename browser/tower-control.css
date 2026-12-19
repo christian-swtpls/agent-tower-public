@@ -452,3 +452,6 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-row-done { display: inline-flex; align-items: center; gap: 2px; }
 .tc-row-gist { flex-basis: 100%; font-size: 12px; color: #9aa3b0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tc-need .tc-row-gist { display: none; }   /* the Waiting on you line stays one line; the card shows the gist */
+/* A job's action types, in its details */
+.tc-types { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.tc-type { padding: 1px 8px; border: 1px solid #3c424c; border-radius: 6px; cursor: help; }

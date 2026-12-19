@@ -764,10 +764,14 @@
     if (!r) return h('span', { class: 'tc-muted' }, ' · ' + (DECISION_WORDS[d.status] || d.status))
     return h('span', { class: 'tc-choice-result' }, ' · done ' + clock(r.at * 1000) + (r.message ? ': ' : ''),
       r.message ? h('span', { title: r.message }, r.message) : null,
-      r.url ? [' · ', h('a', { href: r.url, target: '_blank', rel: 'noopener', class: 'tc-link', onclick: event => event.stopPropagation() }, openWord(d))]
-        : d.yields ? h('span', { class: 'tc-muted' }, ` · no link to the ${d.yields} reported`) : null)
+      r.url ? [' · ', extLink(r.url, openWord(d))]
+        : d.yields ? h('span', { class: 'tc-muted' }, ` · no link to the ${d.yields} reported`) : null,
+      !r.url && d.url && d.kind !== 'link' ? [' · ', extLink(d.url, sourceWord(d))] : null)
   }
   const openWord = d => 'Open ' + (d?.yields ? d.yields + ' ' : '') + '↗'
+  const sourceWord = a => 'Open ' + (a?.source ? a.source + ' ' : '') + '↗'
+  const extLink = (url, text) => h('a', { href: url, target: '_blank', rel: 'noopener', class: 'tc-link tc-ext',
+    onclick: event => event.stopPropagation() }, text)
   // The buttons of the actions that answer a waiting item (item.actions, matched by the Tower): up to two on the row,
   // the rest in a ⋯ menu; a chosen one shows as ✓. The label drops the item's name, which the row already shows.
   const decisionOfJob = (job, a) => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
@@ -792,15 +796,18 @@
       onclick: stop(async () => { await choose(job, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
       shortLabel(a.label, item.key) + (a.kind === 'link' ? ' ↗' : ''))
     const more = open.slice(2)
+    // Where the item lives (an action's url that is not itself a link button): the Slack thread, the PR.
+    const source = all.find(a => a.url && a.kind !== 'link')
     // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
     const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
     return h('span', { class: 'tc-row-acts' },
+      source ? extLink(source.url, sourceWord(source)) : null,
       done.map(a => {
         const d = decisionOfJob(job, a)
         const r = d?.result
         return h('span', { class: 'tc-row-done', title: 'You chose ' + a.label + (r?.message ? '\n' + r.message : choiceRunning(d) ? '\nRunning in its tab' : '') },
           choiceMark(job, d), ' ' + shortLabel(a.label, item.key) + (choiceRunning(d) ? ' …' : ''),
-          r?.url ? [' · ', h('a', { href: r.url, target: '_blank', rel: 'noopener', class: 'tc-link', onclick: event => event.stopPropagation() }, openWord(d))] : null)
+          r?.url ? [' · ', extLink(r.url, openWord(d))] : null)
       }),
       open.slice(0, 2).map(btn),
       more.length ? h('span', { class: 'tc-menu' },
@@ -1179,6 +1186,10 @@
           : h('span', {}, 'resumes ', h('code', {}, job.session_title || job.session?.slice(0, 8)), ' ',
             job.session ? sessionLink(job.session, 'open session', job) : null)),
         h('dt', {}, 'Model'), h('dd', {}, job.model ? h('code', {}, job.model) : 'default'),
+        job.action_types?.length ? [h('dt', {}, 'Actions'), h('dd', {}, h('span', { class: 'tc-types' },
+          job.action_types.map(t => h('span', { class: 'tc-type', title: [t.instruction, t.hint].filter(Boolean).join('\n') },
+            t.label, h('span', { class: 'tc-muted' }, ` ${t.kind}${t.yields ? ' → ' + t.yields : ''}`)))),
+          job.free_actions ? null : h('span', { class: 'tc-muted' }, ' · only these'))] : null,
         h('dt', {}, 'Schedule'), h('dd', {}, job.when_text, h('span', { class: 'tc-muted' }, ' · cron '), h('code', {}, job.when)),
         job.mode === 'open' ? [h('dt', {}, 'Notes'), h('dd', {}, job.notes
           ? h('details', {}, h('summary', {}, `handover notes ${job.notes.by === 'hand' ? 'by hand' : 'from a run'}, ${ago(job.notes.at)}`),
