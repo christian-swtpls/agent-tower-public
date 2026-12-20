@@ -131,6 +131,7 @@ def test_recent_sessions(conn, tmp_path, monkeypatch):
     agent("gone", 6000, file="/nowhere/x.jsonl")      # closed, its transcript deleted: nothing to resume
     agent("open", 7000, file="/nowhere/y.jsonl")
     agent("patrol", 8000, prompt="(Scheduled run of cron job 'slack-actions'. This is a fresh session: …")
+    agent("work", 8000, prompt="[work session #11 · patrol slack-actions] The user took this on")
     agent("patrol-tab", 8000)   # a resume-mode patrol: its prompt is the user's, its tab is a ⏰ one
     tabs = {"open": {"name": "my tab", "window": "@4"}, "patrol-tab": {"name": "⏰ reps-health", "window": "@5"}}
     monkeypatch.setattr(home, "open_tab", lambda _, key: tabs.get(key))
