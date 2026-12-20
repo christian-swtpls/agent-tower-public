@@ -130,7 +130,10 @@ def test_recent_sessions(conn, tmp_path, monkeypatch):
     agent("unused", 6000, prompt=None)
     agent("gone", 6000, file="/nowhere/x.jsonl")      # closed, its transcript deleted: nothing to resume
     agent("open", 7000, file="/nowhere/y.jsonl")
-    monkeypatch.setattr(home, "open_tab", lambda _, key: {"name": "my tab", "window": "@4"} if key == "open" else None)
+    agent("patrol", 8000, prompt="(Scheduled run of cron job 'slack-actions'. This is a fresh session: …")
+    agent("patrol-tab", 8000)   # a resume-mode patrol: its prompt is the user's, its tab is a ⏰ one
+    tabs = {"open": {"name": "my tab", "window": "@4"}, "patrol-tab": {"name": "⏰ reps-health", "window": "@5"}}
+    monkeypatch.setattr(home, "open_tab", lambda _, key: tabs.get(key))
     rows = home.recent_sessions(conn, tmp_path)
     assert [(r["id"], r["tool"], r["window"]) for r in rows] == [
         ("open", "claude", "@4"), (SID, "claude", None), ("ses_root", "opencode", None)]

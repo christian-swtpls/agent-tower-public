@@ -98,6 +98,7 @@ def open_tab(conn, key: str) -> dict | None:
 
 
 CLOCK = "⏰"   # cron.CLOCK: the name of every tab a patrol opens starts with it
+PATROL_PROMPT = "(Scheduled run of cron job"   # how a patrol run's prompt starts (cron.fresh_prompt)
 
 
 def needs_you(conn) -> list[dict]:
@@ -128,7 +129,8 @@ def _tool(row) -> str:
 
 def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
     """The sessions you worked in last, newest first, with their tab while it is open and their token totals.
-    Left out: headless runs (no tab), sessions without a prompt, and closed ones whose transcript is gone."""
+    Left out: headless runs (no tab), sessions without a prompt, closed ones whose transcript is gone, and patrol
+    runs."""
     from . import tokens
     found = {}
     for r in conn.execute("SELECT * FROM agents WHERE kind='session' AND tmux_pane IS NOT NULL "
@@ -137,6 +139,8 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
         if not tab and tool == "claude" and not Path(r["transcript_path"] or "/nowhere").exists():
             continue
         prompt = " ".join(r["first_prompt"].split())
+        if prompt.startswith(PATROL_PROMPT) or str((tab or {}).get("name") or r["title"] or "").startswith(CLOCK):
+            continue   # a patrol's run: it reaches the user through its focusons, not as a session to go back to
         found[r["session_id"]] = {
             "id": r["session_id"], "tool": tool, "at": r["last_activity_at"], "tab": tab and tab["name"],
             "window": tab and tab["window"], "name": r["title"] or prompt[:60],
