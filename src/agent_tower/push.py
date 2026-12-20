@@ -681,8 +681,12 @@ def _press_cron(conn, push_id: int, row, offered: dict, action: str, now: float,
         return {"ok": False, "text": "That button is no longer active."}
     if not _use(conn, push_id, row["buttons"], offered):
         return {"ok": False, "text": "That button was already used."}
-    out = cron.choose(home, about["job"], about.get("run"), action.split(":", 1)[1], now=now, by="push",
-                      spawn=spawn)
+    acts = about.get("acts") or []
+    try:
+        item, act = acts[int(action.split(":", 1)[1])]
+    except (ValueError, IndexError, TypeError):
+        return {"ok": False, "text": "That button is no longer active."}
+    out = cron.choose(home, about["job"], item, act, now=now, by="push", spawn=spawn)
     if out.get("stale"):
         conn.execute("UPDATE push_buttons SET buttons=? WHERE push_id=?", (row["buttons"], push_id))   # still usable
         return {"ok": False, "text": f"{about['job']}: {out['text']} Open its card in Tower control to decide."}
@@ -690,19 +694,24 @@ def _press_cron(conn, push_id: int, row, offered: dict, action: str, now: float,
 
 
 def cron_push(conn, home: Path, job: str, run_at: float, post=_post) -> dict:
-    """A cron run reported suggested actions: push its message with the top actions as buttons (do and dismiss;
-    a link needs a page, so it is on the card only). A tap on the body opens the job's card in Tower control."""
+    """A patrol's run opened focusons, or reported warn/fail: push its headline, with the actions of what it opened as
+    buttons (do and drop; a link needs a page, so it is on the card only). A tap on the body opens its card."""
     from . import cron
-    rep, _ = cron._find_report(cron.read_state(home).get(job) or {}, float(run_at))
-    view = cron.clean_report(rep)
-    actions = cron.open_actions(view)
-    if not actions:
-        return {"ok": False, "sent": 0, "reason": "no open actions"}
-    buttons = [[f"cron:{a['id']}", a["label"][:BUTTON_LIMIT]] for a in actions if a["kind"] != "link"][:MAX_BUTTONS]
-    body = view["message"] or view.get("summary") or f"{len(actions)} suggested action(s)"
+    st = cron.read_state(home).get(job) or {}
+    view = cron.clean_report(st.get("report"))
+    if not view:
+        return {"ok": False, "sent": 0, "reason": "no report"}
+    pairs = [(f, a) for f, a in cron.open_choices(st, offered=float(run_at)) if f["id"] != cron.JOB_ITEM]
+    if not pairs and not cron.report_alert(st):
+        return {"ok": False, "sent": 0, "reason": "nothing new"}
+    tapped = [(f, a) for f, a in pairs if a["kind"] != "link"][:MAX_BUTTONS]
+    buttons = [[f"cron:{n}", a["label"][:BUTTON_LIMIT]] for n, (f, a) in enumerate(tapped)]
+    opened = {f["id"]: f["what"] for f, a in pairs}
+    body = (next(iter(opened.values())) if len(opened) == 1 else view.get("headline") or view["message"]
+            or f"{len(opened)} focusons")
     return notify(conn, home, body, title=f"⏰ {job}", kind="cron", post=post, actions=buttons,
-                  about=json.dumps({"job": job, "run": view["at"]}), cron=job,
-                  url="/#cron=" + urllib.parse.quote(job))
+                  about=json.dumps({"job": job, "run": view["at"], "acts": [[f["id"], a["id"]] for f, a in tapped]}),
+                  cron=job, url="/#cron=" + urllib.parse.quote(job))
 
 
 def _press_opencode(conn, push_id: int, row, offered: dict, pane: str, action: str, asked) -> dict:

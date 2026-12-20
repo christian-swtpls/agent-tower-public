@@ -255,6 +255,22 @@ def test_resume_waiting_for_idle_blocks_the_next_run(cfg, monkeypatch):
     assert runner.run(job(session=SID, mode="resume"), now=5000.0).startswith("skipped")
 
 
+def test_a_failed_resume_delivery_does_not_block_the_next_runs(cfg, tmp_path, monkeypatch):
+    # The tab stayed busy (a half-typed prompt in its input box reads as busy forever): the delivery fails, and the
+    # job must not count that tab as its running run, or every later run is skipped as "still working".
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", BUSY)
+    record(monkeypatch, tmux_pane="%7", pid=os.getpid(), project_path="/x", ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: False, background=False)
+    assert runner.run(job(session=SID, mode="resume"), now=2000.0).startswith("failed")
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["pane"] is None and st["pending"] is False
+    assert cron.still_working(st, tmux, 9000.0) is None
+    opened = cron.Runner(cfg.home, cfg.db, tmux, background=False).run(job(folder=str(tmp_path)), now=9000.0)
+    assert not opened.startswith("skipped"), opened
+
+
 def test_resume_with_the_tab_closed_opens_claude_resume_in_its_folder(cfg, tmp_path, monkeypatch):
     tmux = FakeTmux()
     record(monkeypatch, tmux_pane="%7", pid=123, project_path=str(tmp_path), ended_at=None)
@@ -832,24 +848,28 @@ def test_the_listing_groups_a_jobs_runs(cfg, tmp_path, monkeypatch):
         ("ok", 6, "run 11"), ("fail", 1, "run 5"), ("ok", 5, "run 4")]
 
 
-def test_the_digest_is_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, monkeypatch):
+def test_the_focusons_are_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
     cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
     tmux = FakeTmux()
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
     first = prompt_of(tmux)
-    assert 'digest="<the current state for the user' in first and "The digest the user sees now" not in first
+    assert 'focusons=[{"id": "<stable' in first and "The focusons the user has now" not in first
     digest = "1 offer waits on you\nWaiting on you:\n- NEW Cristina offers 900 for the piano"
     out = cron.report(cfg.home, "hi", "warn", "1 offer", now=1100.0, digest=digest)
     session = cron.read_state(cfg.home)["hi"]["runs"][-1]["session"]
-    assert out["digest"] == {"text": digest, "at": 1100.0, "session": session}
+    assert out["digest"] == {"text": digest, "at": 1100.0, "session": session}   # still kept, as old reports did
+    assert out["report"]["headline"] == "1 offer waits on you" and out["opened"] == 1
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=2000.0)
     second = prompt_of(tmux)
-    assert "The digest the user sees now" in second and "- NEW Cristina offers 900 for the piano" in second
-    # a report without a digest keeps the old one; the listing carries it
+    assert "The focusons the user has now" in second
+    assert '- id "cristina offers 900 for the piano" [open] Cristina offers 900 for the piano' in second
+    # a report without focusons (or a digest) keeps them; the listing carries them
     cron.report(cfg.home, "hi", "ok", "nothing new", now=2100.0)
     listed = cron.listing(cfg.home, FakeTmux(), now=2200.0)["jobs"][0]
     assert listed["digest"]["text"] == digest
+    assert [(f["what"], f["state"]) for f in listed["focusons"]] == [("Cristina offers 900 for the piano", "open")]
+    assert listed["waiting"] == 1
     # a long digest is clipped, an empty one clears it
     assert len(cron.set_digest(cfg.home, "hi", "x" * 5000)["text"]) == cron.DIGEST_MAX
     assert cron.set_digest(cfg.home, "hi", "  ") is None
@@ -859,7 +879,7 @@ def test_the_digest_is_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, mon
 def test_a_follow_up_may_update_the_digest_and_a_removed_job_archives_it(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
     cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    assert "the digest only if the current state changed" in cron.followup_report("hi")
+    assert "focusons only if the picture changed" in cron.followup_report("hi")
     cron.set_digest(cfg.home, "hi", "All quiet", now=10.0)
     cron.remove_job("hi", home=cfg.home)
     assert "digest" not in cron.read_state(cfg.home).get("hi", {})

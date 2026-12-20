@@ -270,45 +270,38 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
               session: str | None = None, status: str | None = None, message: str | None = None,
               notes: str | None = None, model: str | None = None, summary: str | None = None,
-              actions: list[dict] | None = None, digest: str | None = None, url: str | None = None,
+              focusons: list[dict] | None = None, actions: list[dict] | None = None, url: str | None = None,
+              preview: str | None = None, decision: int | None = None, items: list[dict] | None = None,
+              digest: str | None = None,
               agent_key: str | None = None) -> dict:
-    """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
-    action: list | add | remove | pause | unpause | report | notes.
-    report: at the END of every scheduled run, always with all three parts: name (the job), status ok | warn | fail,
-    message (the short: one line, cut at 200 characters), summary (a few lines on what this run did and found) and
-    notes: the handover for the next run, which starts as a fresh session and gets only these notes (state of things,
-    what was already handled, open items; they replace the old notes, up to 4000 characters), and digest: the current
-    state for the user, shown first on the job's card (first line a headline of ~80 characters, then a few short lines;
-    a line ending in ':' heads a group, '- ' starts an item, '- NEW ' marks a new one; the whole picture, not only this
-    run; it replaces the old digest, which the run's prompt shows).
-    When the user is needed, add actions: suggested next steps shown as buttons (and on the push), at most 4, e.g.
-    [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In chat X reply to Cristina: '…'; then decline
-    the other two", "primary": true}, {"label": "Open the listing", "kind": "link", "url": "https://…"},
-    {"label": "Not now", "kind": "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the
-    exact message; it must work without asking), link: opens url, dismiss: marks it handled; every action may
-    and should carry url: where the user sees its subject (the Slack thread's permalink, the PR), shown as a link; optional "until" (ISO
-    time: too late after it) and "for" (the waiting item it answers: the digest item's name before ':', e.g.
-    "Cristina"; its button then shows on that item's row) and "yields" (what it produces for the user to inspect,
-    e.g. "draft", "PR": whoever carries it out reports url= a link to it; a Slack draft's link is its thread's
-    permalink). A click on do is the user's go for exactly that instruction; it is typed into your
-    session if it is still open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told
-    the user's decisions; never ask again or contradict them. Offer no actions when nothing needs the user.
-    add with actions=[{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "instruction":
-    "<the fixed part, e.g. stage a Slack draft only, never send>", "hint": "<when to offer it>"}, …]: the job's action
-    types; its runs then report actions as {"type": "draft", "for": "<item>", "instruction": "<only the specifics>"}.
-    url: a link to what this run made or changed (the Slack thread holding a draft, a PR), shown with the report and
-    on the choice it carried out.
-    e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",
-    notes="…", digest="2 cards are stale\nStale:\n- NEW Q1 plan, no update for 9 days\n- Hiring, 4 days"). A run's prompt names its job. The report shows on the job's card in Tower control; warn and fail flag
-    the Cron tab until an ok report.
-    notes: set a job's handover notes by hand (notes="" clears them), e.g. to seed a new job with what it must know.
-    add: name, when (cron in the tower's local time: "minute hour day-of-month month day-of-week", e.g.
-    "0 8 * * 1-5"), prompt, optional model (opus, sonnet, haiku, fable or a model id; default: the user's default),
-    and mode="open" (default: a fresh session in a new tab in `folder`, default ~, every run, started with the
-    handover notes of the run before). mode="resume" with session="this" or a session id keeps one long session
-    instead (typed into its tab once idle, or resumed in a new tab); prefer open. Adding an existing name replaces it.
-    A run is skipped while the previous one still works; missed runs are not caught up. Every run costs tokens
-    like a normal session: only add jobs the user asked for."""
+    """Patrols (scheduled jobs) of this tower, shown in Tower control: a patrol watches something for the user and
+    raises focusons, the units of their attention (docs/cron-focusons.md). Only add patrols the user asked for: every
+    run costs tokens like a normal session.
+    action: list | add | remove | pause | unpause | report | notes | redraft.
+    report, at the END of every run: name (the patrol), status ok | warn | fail (how the run went), message (one line:
+    the headline of where things stand, e.g. "2 threads wait on you" or "All healthy"), summary (a few lines on what
+    this run did and found), notes (the whole handover for the next run, a fresh session that gets only these; they
+    replace the old ones) and focusons: ALL that need the user now, each {"id": stable across runs (as the patrol's
+    config says, e.g. the thread's permalink: raise it again under the same id), "what": one line, what the user needs
+    to do ("Reply to Jason: build the cube metrics as marts?"; keep it word for word unless something changed),
+    "why"?, "by"? (ISO deadline), "url"? (where the user sees it), "actions"?: [...]}. Leave out what no longer needs
+    them; information is not a focuson (it goes in summary or notes). Actions, at most 4 per focuson, of the
+    patrol's action types: {"type": "draft", "instruction": "<only the specifics: ids, the gist>", "draft": "<for a
+    type with draft: the whole message, in the user's style>"}; a patrol with free_actions may also offer
+    {"label", "kind": do | link | drop, "instruction" | "url"}. kind do: an agent carries out the instruction (its
+    go for exactly that); link: opens url; drop: the user says it is not for them. actions= outside focusons: the
+    patrol's own (scope job, e.g. a dashboard). A report without focusons leaves them as they are.
+    Evidence: a run that carried out a choice ("[action #N · patrol] You chose …") reports again with message (one
+    line: what was done), url (where to see it: the thread, the PR), preview (the text itself, e.g. the staged
+    draft) and decision=N (the number in the brackets).
+    redraft: the user asks for a new version of a draft ("[redraft #N · patrol] … shorter"): answer with
+    actions=[{"focuson": "<its id>", "id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
+    notes: set a patrol's handover notes by hand (notes="" clears them).
+    add: name, when (cron in local time: "minute hour day-of-month month day-of-week", e.g. "0 8 * * 1-5"), prompt
+    (the task only), optional model, mode="open" (default: a fresh session per run in `folder`) or "resume" with
+    session="this" or an id; actions=[action types: {"type", "label", "kind", "scope"?: focuson | job, "when"?,
+    "instruction"?, "yields"?, "draft"?: true, "url"?}]. Adding an existing name replaces it. A run is skipped while
+    the previous one still works. items= and digest= are older ways to report and still work."""
     from . import cron
     if action == "list":
         return cron.listing(cfg.home, db_path=cfg.db)
@@ -329,15 +322,19 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         return cron.pause_job(name, action == "pause")
     if action == "report":
         out = cron.report(cfg.home, name, status or "", message or "", notes=notes, summary=summary,
-                          actions=actions, digest=digest, url=url)
-        if out.get("ok") and out["report"].get("actions"):
+                          actions=actions, digest=digest, url=url, items=items, focusons=focusons,
+                          preview=preview, decision=decision)
+        if out.get("ok") and out.get("push"):
             push.spawn("cron", name, repr(out["report"]["at"]))   # the top actions as notification buttons
         return out
+    if action == "redraft":
+        return cron.set_drafts(cfg.home, name, actions)
     if action == "notes":
         if not any(j.name == name for j in cron.load_jobs()[0]):
             return {"ok": False, "error": f"no valid job named {name!r}"}
         return {"ok": True, "name": name, "notes": cron.set_notes(cfg.home, name, notes or "")}
-    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report, notes"}
+    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report, notes, "
+                                 "redraft"}
 
 
 def main(*, codex: bool = False) -> None:
