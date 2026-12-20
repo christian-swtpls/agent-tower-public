@@ -792,7 +792,11 @@
   }
   function rowActions(job, item) {
     const all = item.actions ?? []
-    if (!all.length && !item.url) return null
+    // Every open focuson can be closed by the user: "✓ Done" (they handled it themselves), whatever the patrol offers.
+    const resolve = item.state === 'open' && item.id ? h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act tc-act-resolve',
+      title: 'Done: you handled it yourself. It comes back only if something new happens.',
+      onclick: stop(() => choose(job, item, { id: 'resolve', label: 'Done', kind: 'resolve' }, { confirm: true })) }, '✓ Done') : null
+    if (!all.length && !item.url) return resolve
     const c = choosing[job.name] ?? {}
     const open = all.filter(a => a.state === 'open' && !a.draft)   // a draft is staged from its block (draftBlocks)
     const done = all.filter(a => a.state === 'chosen')
@@ -806,7 +810,7 @@
     const source = item.url ? item : all.find(a => a.url && a.kind !== 'link')
     // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
     const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
-    if (!open.length && !done.length && !source) return null
+    if (!open.length && !done.length && !source) return resolve
     return h('span', { class: 'tc-row-acts' },
       source ? extLink(source.url, sourceWord(source)) : null,
       done.map(a => {
@@ -816,7 +820,7 @@
           choiceMark(job, d), ' ' + shortLabel(a.label, nameOf(item)) + (choiceRunning(d) ? ' …' : ''),
           r?.url ? [' · ', extLink(r.url, openWord(d))] : null)
       }),
-      open.slice(0, 2).map(btn),
+      open.slice(0, 2).map(btn), resolve,
       more.length ? h('span', { class: 'tc-menu' },
         h('button', { type: 'button', class: 'tc-menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': String(menuOpen === id),
           'aria-label': 'More actions', onclick: stop(() => { menuOpen = menuOpen === id ? null : id; muteMenu = null; draw() }) }, '⋯'),

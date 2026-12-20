@@ -724,6 +724,22 @@ def test_a_do_makes_it_working_a_drop_closes_it_and_a_link_changes_nothing(cfg, 
     assert not cron.choose(cfg.home, "hi", "nobody", "a1", now=1300.0, spawn=spawn)["ok"]
 
 
+def test_every_open_focuson_can_be_marked_done_by_the_user_whatever_its_actions(cfg, jobs):
+    raised(cfg, [F("alessio", "Alessio: send the staged draft", [LINK])], 1000.0)
+    calls, spawn = spawned()
+    out = cron.choose(cfg.home, "hi", "alessio", cron.RESOLVE, now=1100.0, spawn=spawn)
+    assert out["ok"] and out["text"] == "Marked done." and not calls
+    v = view(cfg, 1100.0)["alessio"]
+    assert v["state"] == "done" and v["shown"] and v["result"]["summary"] == "You marked it done"
+    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 0
+    assert not cron.choose(cfg.home, "hi", "alessio", cron.RESOLVE, now=1200.0, spawn=spawn)["ok"]   # once
+    assert "marked it done" in cron.decisions_text(cron.read_state(cfg.home)["hi"])
+    raised(cfg, [F("alessio", "Alessio: send the staged draft", [LINK])], 2000.0)   # the same: stays done
+    assert view(cfg, 2000.0)["alessio"]["state"] == "done"
+    raised(cfg, [F("alessio", "Alessio: replied, asks again", [LINK])], 3000.0)     # something new: open again
+    assert view(cfg, 3000.0)["alessio"]["state"] == "open"
+
+
 def test_a_kind_dismiss_is_read_as_drop(cfg, jobs):
     raised(cfg, [F("oleksii", "Oleksii: ping", [{"label": "Not now", "kind": "dismiss"}])], 1000.0)
     assert view(cfg, 1100.0)["oleksii"]["actions"][0]["kind"] == "drop"

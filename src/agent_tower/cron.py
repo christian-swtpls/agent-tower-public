@@ -1514,7 +1514,8 @@ def _decision_line(d: dict) -> str:
         f"asked as a follow-up: {d.get('text', '')}" if d.get("action") == FOLLOWUP else \
         f"asked to rewrite the draft of {d.get('label')!r} ({d.get('text', '')}); offer the action again with the new " \
         "draft=, stage nothing" if d.get("kind") == NUDGE else \
-        f"chose {d.get('label')!r} ({d.get('kind')})"
+        "marked it done (handled it themselves: raise it again only if something new happens)" \
+        if d.get("kind") == "resolve" else f"chose {d.get('label')!r} ({d.get('kind')})"
     line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}" + (
         f" on focuson {json.dumps(d.get('focuson', d.get('item')))} ({d.get('what', d.get('item_title', ''))})"
         if d.get("focuson", d.get("item")) else "")
@@ -2216,6 +2217,9 @@ def _find_report(st: dict, run_at: float) -> tuple[dict | None, list[dict]]:
     return (copies[0] if copies else None), copies
 
 
+RESOLVE = "resolve"   # the built-in "✓ Done" of every open focuson
+
+
 def _item_id(fid) -> str:
     return JOB_ITEM if fid in (None, "", JOB_ITEM) else str(fid)
 
@@ -2239,6 +2243,21 @@ def choose(home: Path, name: str, item, action_id: str, text: str | None = None,
         if not isinstance(st, dict):
             return {"ok": False, "gone": True, "text": "That job is gone (removed or renamed)."}
         it, stored = find_action(st, item_id, action_id)
+        if action_id == RESOLVE:   # built in on every focuson: the user handled it themselves
+            it = next((f for f in live_focusons(st) if f["id"] == item_id), None)
+            if it is None or item_id == JOB_ITEM:
+                return {"ok": False, "gone": True, "text": "That focuson is gone."}
+            if focuson_state(it, now) in ("done", "closed"):
+                return {"ok": False, "gone": True, "text": "Already done. Nothing more was done."}
+            it.update(state="done", done_at=now, result={"status": "ok", "summary": "You marked it done", "at": now})
+            it.pop("error", None)
+            n = int(_num(st.get("decision_seq"))) + 1
+            st["decision_seq"] = n
+            st["decisions"] = (clean_decisions(st.get("decisions")) + [{
+                "n": n, "focuson": it["id"], "what": it.get("what", ""), "action": RESOLVE, "label": "Done",
+                "kind": "resolve", "at": now, "by": by, "status": "done"}])[-DECISIONS_KEPT:]
+            _write_state(home, state)
+            return {"ok": True, "text": "Marked done.", "decision": {"n": n}}
         if action_id == OTHER:
             if not text:
                 return {"ok": False, "text": "Write what you want done."}
