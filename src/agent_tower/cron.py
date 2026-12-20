@@ -786,7 +786,7 @@ def clean_digest(digest) -> dict | None:
 # thread), as a run rewrites the wording each time. A mute holds until a time, or "until it changes": until the item's
 # text (a row) or the job's digest (a job) is different. An item a later run marks NEW comes back through a mute.
 # A muted job also leaves the Cron alert, the open-actions count and push notifications out.
-WAITING_GROUP = re.compile(r"\b(wait(s|ing)? (on|for) you|needs? you|for you)\b", re.I)
+WAITING_GROUP = re.compile(r"\b(wait(s|ing)? (on|for) your?|needs? your?|for you)\b", re.I)   # "your reply" too
 MUTE_MINUTES = (10, 60, 24 * 60)
 JOB_MUTE = "*"   # the key of a mute on the whole job
 
@@ -1172,7 +1172,9 @@ def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str
 DIGEST_HOW = ('digest="<the current state for the user, the whole picture, not only this run: first line a headline of '
               'at most ~80 characters (what stands, e.g. \'2 threads wait on you, 1 new\' or \'All healthy\'), then a few '
               'short lines; a line ending in \':\' heads a group, a line starting with \'- \' is an item (\'- NEW \' marks '
-              'one that is new since the last run); plain words, no jargon; it replaces the old digest>"')
+              'one that is new since the last run); what needs the user goes in a group headed exactly \'Waiting on you:\', '
+              'one item per person or thread, named before \':\' (\'- Jason: …\'); plain words, no jargon; it replaces '
+              'the old digest>"')
 REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
               '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
               'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '

@@ -637,3 +637,8 @@ def test_a_draft_job_asks_its_runs_to_write_drafts(cfg, jobs, tmp_path):
     assert "pass it as draft=" in cron.report_how("hi")
     rep = reported(cfg, actions=[{"type": "draft", "for": "Alessio", "instruction": "thread X", "draft": "yep"}])["report"]
     assert rep["actions"][0]["draft"] == "yep" and rep["actions"][0]["yields"] == "draft"
+
+
+def test_waiting_on_your_reply_is_a_waiting_group_too(cfg, jobs):
+    items = cron.waiting_items({"text": "head\nWaiting on your reply:\n- Jason: cube\nDraft staged, not sent:\n- Roneet: PR"})
+    assert [i["key"] for i in items] == ["jason"]
