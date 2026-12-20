@@ -93,7 +93,7 @@ def finished_run(conn: sqlite3.Connection, pane: str, state: dict, removed: dict
     report = cron.clean_report(run.get("report"))
     turn = inbox.latest(conn, key, ("turn_done",))
     # Its suggested actions wait for the user: a click is typed in here.
-    waits = bool(report) and bool(cron.item_open_actions((state or {}).get(job) or {}, offered=report["at"]))
+    waits = bool(report) and bool(cron.open_choices((state or {}).get(job) or {}, offered=report["at"]))
     if turn and turn["created_at"] < cron._num(run.get("at")):
         turn = None   # of an earlier run in the same session; this one was cut off (a restart)
     return {"pid": row["pid"], "job": job, "status": report["status"] if report else None,

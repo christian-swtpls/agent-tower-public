@@ -3,7 +3,7 @@
 //             sessions), the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
 //   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): Waiting on you (the items that wait on the
 //             user, warn/fail reports, cron tabs waiting for input), one line per job with its latest status and
-//             headline (click it: "Now", the job's items with their actions and drafts, beside its own actions and
+//             headline (click it: "Now", its focusons with their actions, drafts and evidence, beside its own actions and
 //             "Follow up…", then its runs grouped, cron.group_runs,
 //             and the prompt, notes, model and schedule folded), a ⋯ menu (Run now, Pause, Edit, a read-only Peek at its session:
 //             `agent-tower cron peek`), the add/edit form with the next runs as you type, problems in jobs.toml, and
@@ -212,9 +212,9 @@
     const waiting = cronTabs.filter(t => t.needs_input).length
     const jobs = data?.jobs ?? []
     const paused = jobs.filter(job => job.paused).length
-    const total = `${jobs.length} job${jobs.length === 1 ? '' : 's'}`
+    const total = `${jobs.length} patrol${jobs.length === 1 ? '' : 's'}`
     // With the tabs at the left there is room for words; on top it is running/total. Until the jobs are loaded: only running.
-    cronTab.querySelector('.phone-cron-label').textContent = ` Cron · ${data ? total + ' · ' : ''}${active} running`
+    cronTab.querySelector('.phone-cron-label').textContent = ` Patrols · ${data ? total.replace(/ patrols?$/, '') + ' · ' : ''}${active} running`
     cronTab.querySelector('.phone-cron-short').textContent = ` ${active}${data ? '/' + jobs.length : ''}`
     cronTab.classList.toggle('phone-tab-needs-input', waiting > 0)
     cronTab.classList.toggle('phone-long-wait', cronTabs.some(t => t.long_wait))
@@ -222,7 +222,7 @@
     const badge = cronTab.querySelector('.phone-cron-badge')
     badge.hidden = !choices
     badge.textContent = choices || ''
-    cronTab.title = ['Cron', data ? total + (paused ? ` (${paused} paused)` : '') : '', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
+    cronTab.title = ['Patrols', data ? total + (paused ? ` (${paused} paused)` : '') : '', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
       choices ? `${choices} waiting on you` : '',
       `${cronTabs.length} open tab${cronTabs.length === 1 ? '' : 's'}`].filter(Boolean).join('\n')
     cronTab.setAttribute('aria-label', cronTab.title.replaceAll('\n', ', '))
@@ -246,7 +246,7 @@
   // ---- the page: sub-tabs ------------------------------------------------------------------------------
   const TABS = [
     { id: 'overview', label: 'Overview' },
-    { id: 'cron', label: 'Cron' },
+    { id: 'cron', label: 'Patrols' },
     { id: 'changes', label: 'Changes' },
     { id: 'repos', label: 'Repos' },
     { id: 'system', label: 'System' },
@@ -493,13 +493,13 @@
           class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))
           : h('span', { class: 'tc-muted' }, 'not checked yet (the terminal home pane checks them)')))),
       subscriptionsCard(home.subscriptions),
-      card('Cron', jobs.length ? `${jobs.length} job${jobs.length === 1 ? '' : 's'}` : 'no jobs',
+      card('Patrols', jobs.length ? `${jobs.length} patrol${jobs.length === 1 ? '' : 's'}` : 'no patrols',
         upcoming.length ? h('ul', { class: 'tc-list' }, upcoming.slice(0, 4).map(j => h('li', {},
           h('span', { class: 'tc-li-main' }, h('b', {}, j.name), ' ', h('span', { class: 'tc-muted' }, j.when_text)),
           h('span', { class: 'tc-age' }, 'next ' + when(j.next_run))))) : null,
         failedJobs.map(j => h('p', { class: 'tc-result-failed' }, `${j.name}: ${j.result}`)),
         reportedJobs.map(j => h('p', {}, h('b', {}, j.name), ' ', reportLine(j.report, ''))),
-        button('Open Cron', () => switchTab('cron'), 'tc-small')),
+        button('Open Patrols', () => switchTab('cron'), 'tc-small')),
       card('Sessions without a tab', (home.no_tab ?? []).length ? 'Resume opens a dead one in a new tab' : 'none',
         (home.no_tab ?? []).length ? h('ul', { class: 'tc-list' }, home.no_tab.slice(0, 10).map(s => h('li', {},
           h('span', { class: 'tc-kind ' + (s.status === 'dead' ? 'tc-kind-failed' : '') }, s.status),
@@ -729,7 +729,7 @@
   }
 
   // Waiting on you: runs that reported warn or fail, actions to choose, cron tabs that wait for input, and the digest
-  // items that wait on the user (job.items: the run says so, or one of its actions is open). Each row has 🔕: a muted row (or job) folds into a line
+  // focusons that are the user's move (job.focusons: open, working, done for an hour). Each row has 🔕: a muted one (or patrol) folds into a line
   // at the bottom until its time is up, or until it changes; the server keeps the mutes (cron mute).
   let muteMenu = null    // the row whose 🔕 menu is open: "job\tkey" (key "" = the whole job)
   let showMuted = false
@@ -778,10 +778,11 @@
   // the rest in a ⋯ menu; a chosen one shows as ✓. The label drops the item's name, which the row already shows.
   // A choice on an action: the newest decision on that item with its label (a chosen action the run offers again
   // keeps its decision, under a new id).
-  const decisionOf = (job, item, a) => (job.decisions ?? []).find(d => (d.item ?? '') === (item?.id ?? '') && d.label === a.label
+  const focusonOf = d => d.focuson ?? d.item ?? ''
+  const decisionOf = (job, item, a) => (job.decisions ?? []).find(d => focusonOf(d) === (item?.id ?? '') && d.label === a.label
     && d.kind !== 'nudge')
   const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const nameOf = item => item?.title ? item.title.split(':')[0].trim() : ''   // "Jason: asks …" -> "Jason"
+  const nameOf = item => item?.what ? item.what.split(':')[0].replace(/^(Reply to|Send your reply to|Answer)\s+/i, '').trim() : 
   function shortLabel(label, key) {
     if (!key) return label
     const name = escapeRe(key)
@@ -796,7 +797,7 @@
     const open = all.filter(a => a.state === 'open' && !a.draft)   // a draft is staged from its block (draftBlocks)
     const done = all.filter(a => a.state === 'chosen')
     const id = job.name + '\t' + item.id
-    const btn = a => h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
+    const btn = a => h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (a.primary ? ' tc-primary' : '') + (a.kind === 'drop' ? ' tc-act-dismiss' : ''),
       disabled: Boolean(c.busy), title: a.label + (a.instruction ? '\nAn agent does: ' + a.instruction : a.url ? '\n' + a.url : '\nMarks it handled'),
       onclick: stop(async () => { await choose(job, item, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
       shortLabel(a.label, nameOf(item)) + (a.kind === 'link' ? ' ↗' : ''))
@@ -828,7 +829,7 @@
   // for a new version (cron nudge), which replaces the text when it comes (cron redraft). Nothing is sent to anyone.
   const NUDGE_CHIPS = [['shorter', 'Shorter'], ['warmer', 'Warmer'], ['direct', 'More direct'], ['no', 'Say no'],
     ['angle', 'Other angle']]
-  const nudgeOf = (job, item, a) => (job.decisions ?? []).find(d => d.kind === 'nudge' && (d.item ?? '') === item.id && d.action === a.id)
+  const nudgeOf = (job, item, a) => (job.decisions ?? []).find(d => d.kind === 'nudge' && focusonOf(d) === item.id && d.action === a.id)
   function draftBlocks(job, item, place) {
     return (item.actions ?? []).filter(a => a.draft && a.state === 'open').map(a => draftBlock(job, item, a, place))
   }
@@ -881,7 +882,7 @@
     Object.assign(d, { busy: true, note: '' })
     draw()
     try {
-      const result = await call({ action: 'nudge', name: job.name, job: { item: item.id, action: a.id, text: how } })
+      const result = await call({ action: 'nudge', name: job.name, job: { focuson: item.id, action: a.id, text: how } })
       data = result
       loadError = ''
       const choice = result.choice || {}
@@ -899,33 +900,41 @@
     const jobs = data?.jobs ?? []
     const rows = []
     const muted = []
-    const row = (job, key, mutedBy, dot, word, msg, link, below) => {
+    let counted = 0   // the badges count what is the user's move: open focusons, warn/fail, a tab waiting for input
+    const row = (job, key, mutedBy, dot, word, msg, link, below, counts = true) => {
       const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') + (below?.length ? ' tc-need-drafts' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
         h('b', {}, job?.name ?? word.name), h('span', { class: 'tc-need-word tc-report-' + (dot === 'failed' ? 'fail' : dot) }, word.text ?? word),
         h('span', { class: 'tc-need-msg', title: msg }, msg), link,
         !job ? null : mutedBy ? h('span', { class: 'tc-need-until' }, '🔕 ' + muteWords(mutedBy),
           button('Unmute', stop(() => setMute(job.name, mutedBy.job ? null : key, { minutes: 0 })), 'tc-small'))
-          : muteControl(job, key), below?.length ? h('div', { class: 'tc-need-below' }, below) : null)
+          : key && word !== 'open' && word !== 'new' ? null : muteControl(job, key),
+        below?.filter(Boolean).length ? h('div', { class: 'tc-need-below' }, below) : null)
       ;(mutedBy ? muted : rows).push(li)
+      if (!mutedBy && counts) counted++
     }
     for (const job of jobs) {
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
       const own = (job.job_actions ?? []).filter(a => a.state === 'open' && a.kind !== 'link').length   // a link waits on nobody
-      const items = (job.items ?? []).filter(i => i.waits)
+      const shown = (job.focusons ?? []).filter(f => f.shown)
       if (own && !job.working) {
         row(job, null, jobMute, now.status || 'warn', { text: `${own} action${own === 1 ? '' : 's'}` },
           now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
-      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working && !items.length) {
+      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working && !shown.length) {
         const target = openTabOf(job)
         const session = job.run_groups?.[0]?.runs?.[0]?.session
         row(job, null, jobMute, now.status, STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000), now.message,
           target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null)
       }
-      for (const item of items) {
-        row(job, item.id, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.title,
-          [rowActions(job, item), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')],
-          jobMute || item.muted ? null : draftBlocks(job, item, 'need'))
+      // A focuson: open (yours), working (the agent's: a spinner), done (its evidence, for an hour), muted (folded).
+      for (const f of shown) {
+        const muted = jobMute || (f.state === 'muted' ? { ...f.muted } : null)
+        const word = f.state === 'working' ? 'working' : f.state === 'done' ? 'done' : f.new ? 'new' : 'open'
+        row(job, f.id, muted, f.state === 'done' ? 'ok' : f.state === 'working' ? 'running' : 'warn', word, f.what,
+          [f.state === 'done' ? evidence(job, f) : rowActions(job, f),
+            h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')],
+          muted || f.state !== 'open' ? null : [f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
+            ...draftBlocks(job, f, 'need')], f.state === 'open')
       }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
@@ -934,7 +943,7 @@
       row(job, null, job?.muted ? { ...job.muted, job: true } : null, 'warn', job ? 'needs input' : { name, text: 'needs input' },
         t.line || 'its tab waits for you', goToTab('go to tab', t.id))
     }
-    if (countOnly) return rows.length
+    if (countOnly) return counted
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
     const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
       h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
@@ -942,7 +951,7 @@
       showMuted ? h('ul', { class: 'tc-need-list' }, muted) : null) : null
     return h('section', { class: 'tc-needs' + (rows.length ? '' : ' tc-needs-none') },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
-        rows.length ? h('span', { class: 'tc-badge' }, String(rows.length)) : null,
+        counted ? h('span', { class: 'tc-badge' }, String(counted)) : null,
         h('span', { class: 'tc-muted' }, rows.length ? 'warn, fail, actions to choose, or a tab waiting for input'
           : muted.length ? 'nothing else waits on you' : 'nothing waits on you')),
       rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null, foot)
@@ -955,15 +964,15 @@
       : h('span', { class: 'tc-pill' + (jobs.length ? ' tc-bad' : '') },
         jobs.length ? 'no scheduler: it runs in the Tower home pane' : 'scheduler idle (no jobs)')
     const head = h('div', { class: 'tc-head' },
-      h('h2', {}, 'Jobs'), scheduler,
+      h('h2', {}, 'Patrols'), scheduler,
       data?.zone ? h('span', { class: 'tc-muted' }, 'times in ' + data.zone) : null,
       h('span', { class: 'tc-grow' }),
-      editing ? null : button('+ New job', () => openForm({}), 'tc-primary'))
+      editing ? null : button('+ New patrol', () => openForm({}), 'tc-primary'))
     const parts = [needsYouSection(), head]
     if (loadError) parts.push(h('p', { class: 'tc-form-error' }, loadError))
     if (editing && !editing.name) parts.push(form())
     parts.push(jobs.length ? h('ul', { class: 'tc-jobs' }, jobs.map(jobRow)) : h('div', { class: 'tc-empty' },
-      'No jobs yet. Add one here, ask a session ("every weekday at 8, …": the cron_jobs tool), or run ',
+      'No patrols yet. Add one here, ask a session ("every weekday at 8, …": the cron_jobs tool), or run ',
       h('code', {}, 'agent-tower cron add'), '.'))
     if (data?.problems?.length) {
       parts.push(h('section', { class: 'tc-section' },
@@ -1016,45 +1025,47 @@
     if (!head || job.working || now.dot === 'failed') return now.message || ''
     return head
   }
-  // "Now": the job's items (what it watches, cron_jobs report items=…): those waiting on the user first, then the
-  // others under their group (or Watch), each with its actions, draft and 🔕; dropped ones fold into one line.
-  const STATE_GROUPS = { watch: 'Watch', done: 'Done' }
+  // "Now": the patrol's headline and its focusons (what it needs the user for): open ones with their actions and
+  // drafts, working ones with a spinner, done ones with their evidence; dropped ones fold into one line.
   function nowBlock(job) {
-    const items = (job.items ?? []).filter(i => !i.closed)
-    const dropped = (job.items ?? []).filter(i => i.closed)
+    const list = (job.focusons ?? []).filter(f => f.state !== 'closed')
+    const dropped = (job.focusons ?? []).filter(f => f.state === 'closed')
     const head = h('div', { class: 'tc-now-head' }, h('h3', {}, 'Now'),
       job.report ? h('span', { class: 'tc-muted' }, 'as of ' + ago(job.report.at)) : null)
     const title = h('p', { class: 'tc-now-title' }, job.report?.headline || job.report?.message || (job.last_run ? job.result || '' : 'Not run yet.'))
-    if (!items.length && !dropped.length) {
-      return h('div', { class: 'tc-now' }, head, title, h('p', { class: 'tc-muted' }, 'Nothing it watches yet: the next run lists it.'))
-    }
-    const groups = new Map()
-    const put = (name, item) => { if (!groups.has(name)) groups.set(name, []); groups.get(name).push(item) }
-    for (const item of items.filter(i => i.waits)) put('Waiting on you', item)
-    for (const item of items.filter(i => !i.waits)) put(item.group || STATE_GROUPS[item.state] || 'Info', item)
-    const body = []
-    for (const [name, list] of groups) {
-      body.push(h('li', { class: 'tc-now-group' }, name))
-      for (const item of list) body.push(itemRow(job, item))
-    }
-    return h('div', { class: 'tc-now' }, head, title, h('ul', { class: 'tc-now-list' }, body),
-      dropped.length ? h('p', { class: 'tc-muted tc-now-dropped', title: dropped.map(i => i.title).join('\n') },
-        `${dropped.length} dropped (hidden while unchanged)`) : null)
+    return h('div', { class: 'tc-now' }, head, title,
+      list.length ? h('ul', { class: 'tc-now-list' }, list.map(f => focusonRow(job, f)))
+        : h('p', { class: 'tc-muted' }, 'Nothing needs you here.'),
+      dropped.length ? h('p', { class: 'tc-muted tc-now-dropped', title: dropped.map(f => f.what).join('\n') },
+        `${dropped.length} dropped (they come back only if something changes)`) : null)
   }
-  function itemRow(job, item) {
-    const muted = item.muted
-    return h('li', { class: 'tc-now-item' + (item.new ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
-      item.new ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, item.title,
-      item.detail ? h('span', { class: 'tc-now-detail' }, ' — ' + item.detail) : null,
-      rowActions(job, item),
-      muted ? null : draftBlocks(job, item, 'now'),
-      muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
-        h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, item.id, { minutes: 0 })) }, 'Unmute')) : null)
+  function focusonRow(job, f) {
+    const muted = f.state === 'muted'
+    return h('li', { class: 'tc-now-item tc-focuson-' + f.state + (f.new ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
+      f.new ? h('span', { class: 'tc-now-badge' }, 'NEW') : null,
+      f.state === 'working' ? h('span', { class: 'tc-spin', 'aria-label': 'working' }) : null,
+      f.state === 'done' ? h('span', { class: 'tc-act-check', 'aria-hidden': 'true' }, '✓ ') : null, f.what,
+      f.why ? h('span', { class: 'tc-now-detail' }, ' — ' + f.why) : null,
+      f.by ? h('span', { class: 'tc-now-detail' }, ' · by ' + short(f.by * 1000)) : null,
+      f.state === 'done' ? evidence(job, f) : rowActions(job, f),
+      f.state === 'open' && f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
+      f.state === 'open' ? draftBlocks(job, f, 'now') : null,
+      muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(f.muted) + ' · ',
+        h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, f.id, { minutes: 0 })) }, 'Unmute')) : null)
+  }
+  // What a done focuson's action returned: its one line, a link to see it (else the session that did it), the text.
+  function evidence(job, f) {
+    const r = f.result ?? {}
+    return h('span', { class: 'tc-row-acts tc-evidence' },
+      h('span', { class: 'tc-choice-result', title: r.summary || '' }, r.summary || 'done'),
+      r.link ? extLink(r.link, 'Open ' + (f.actions?.find(a => a.state === 'chosen')?.yields || 'it') + ' ↗')
+        : r.session ? sessionLink(r.session, 'see what it did', job) : null,
+      r.preview ? h('details', { class: 'tc-evidence-preview' }, h('summary', {}, 'text'), h('pre', {}, r.preview)) : null)
   }
 
   // ---- a visible delete on each job: 🗑, then "Delete it? Yes" (as in the edit form) --------------------------
   function deleteButton(job) {
-    return h('button', { type: 'button', class: 'tc-del-btn', title: 'Delete this job', 'aria-label': 'Delete ' + job.name,
+    return h('button', { type: 'button', class: 'tc-del-btn', title: 'Delete this patrol', 'aria-label': 'Delete ' + job.name,
       'aria-expanded': String(deleting === job.name),
       onclick: stop(() => { deleting = deleting === job.name ? null : job.name; draw() }) }, '🗑')
   }
@@ -1083,7 +1094,7 @@
     draw()
     try {
       const result = await call({ action: 'choose', name: job.name,
-        job: { item: item?.id ?? '', action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm),
+        job: { focuson: item?.id ?? '', action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm),
           ...(extra.draft !== undefined ? { draft: extra.draft } : {}) } })
       data = result
       loadError = ''
@@ -1103,13 +1114,13 @@
   }
   function reportCard(job) {
     const rep = job.report
-    // The job's own actions (about no one item: a dashboard); an item's are on its row in Now and Waiting on you.
+    // The patrol's own actions (about no one focuson: a dashboard); a focuson's are on its row in Now and Waiting on you.
     const own = { id: '', title: '', actions: job.job_actions ?? [] }
     const actions = own.actions
     if (!rep || !(rep.summary || actions.length)) return followUp(job)
     const c = choosing[job.name] ?? {}
     const open = actions.filter(a => a.state === 'open')
-    const anyOpen = open.length > 0 || (job.items ?? []).some(i => (i.actions ?? []).some(a => a.state === 'open'))   // "Something else…"
+    const anyOpen = open.length > 0 || (job.focusons ?? []).some(f => (f.actions ?? []).some(a => a.state === 'open'))   // "Something else…"
     const chosen = actions.filter(a => a.state === 'chosen')
     const wrote = (job.decisions ?? []).filter(d => d.run_at === rep.at && d.action === 'other')
     const lastRun = job.last_run || 0
@@ -1122,7 +1133,7 @@
     const drafts = draftBlocks(job, own, 'card')
     const buttons = anyOpen ? h('div', { class: 'tc-act-buttons' },
       actions.filter(a => (a.state === 'open' && !a.draft) || a.state === 'expired').map(a => h('button', {
-        type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
+        type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'drop' ? ' tc-act-dismiss' : ''),
         disabled: a.state === 'expired' || Boolean(c.busy),
         title: a.state === 'expired' ? 'Too late: expired ' + when(a.until * 1000)
           : a.instruction ? 'An agent does: ' + a.instruction : a.url || 'Marks it handled',
@@ -1386,7 +1397,7 @@
           placeholder: 'e.g. e97b9fa8-df86-4180-9eb2-23706fd7528d', autocomplete: 'off', spellcheck: false }),
         h('span', { class: 'tc-hint' }, 'Typed into its tab once idle; resumed in a new tab if closed. A session can add itself with the cron_jobs tool (session "this").'))
     return h('form', { class: 'tc-form', onsubmit: event => { event.preventDefault(); save() } },
-      h('h3', {}, editing.name ? `Edit “${editing.name}”` : 'New job'),
+      h('h3', {}, editing.name ? `Edit “${editing.name}”` : 'New patrol'),
       field('name', 'Name', h('input', { 'data-field': 'name', value: draft.name, oninput: set('name'), required: true, maxLength: 40, autocomplete: 'off' })),
       field('when', 'Schedule (cron: minute hour day month weekday)',
         h('input', { 'data-field': 'when', value: draft.when, autocomplete: 'off', spellcheck: false,

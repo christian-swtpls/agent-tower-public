@@ -97,6 +97,9 @@ def open_tab(conn, key: str) -> dict | None:
     return tab if tab.get("window") else None
 
 
+CLOCK = "⏰"   # cron.CLOCK: the name of every tab a patrol opens starts with it
+
+
 def needs_you(conn) -> list[dict]:
     """Open prompts and unread finished turns of sessions whose tab is still open, with that tab. A closed tab's
     notes (background runs, tabs closed since) are not waiting on anyone here."""
@@ -106,7 +109,9 @@ def needs_you(conn) -> list[dict]:
         key = n["session_key"]
         if key not in tabs:
             tabs[key] = open_tab(conn, key)
-        if tabs[key]:
+        # A patrol's tab ("⏰ …") reaches the user through its focusons, and through the Patrols tab when it waits
+        # for input: its turns are not theirs to read here.
+        if tabs[key] and not str(tabs[key]["name"] or "").startswith(CLOCK):
             out.append({**n, "tab": tabs[key]["name"], "window": tabs[key]["window"]})
     return out
 

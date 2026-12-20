@@ -478,3 +478,10 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-now-item .tc-draft { margin-top: 8px; }
 .tc-now-detail { color: #9aa3b0; }
 .tc-now-dropped { margin: 8px 0 0; font-size: 12px; }
+/* focusons: working ones spin, done ones show their evidence, a failed one says so */
+.tc-focuson-working, .tc-focuson-done { opacity: .85; }
+.tc-focuson-error { margin: 4px 0 0; font-size: 12px; color: #f0a35e; }
+.tc-evidence { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.tc-evidence-preview summary { cursor: pointer; font-size: 12px; color: #9aa3b0; }
+.tc-evidence-preview pre { white-space: pre-wrap; margin: 4px 0 0; font-size: 12px; color: #c9d1d9; }
+.tc-act-dismiss, .tc-act-drop { }

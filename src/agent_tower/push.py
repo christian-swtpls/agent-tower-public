@@ -684,19 +684,23 @@ def _press_cron(conn, push_id: int, row, offered: dict, action: str, now: float,
 
 
 def cron_push(conn, home: Path, job: str, run_at: float, post=_post) -> dict:
-    """A cron run reported suggested actions: push its headline with the top actions as buttons (do and dismiss;
-    a link needs a page, so it is on the card only). A tap on the body opens the job's card in Tower control."""
+    """A patrol's run opened focusons, or reported warn/fail: push its headline, with the actions of what it opened as
+    buttons (do and drop; a link needs a page, so it is on the card only). A tap on the body opens its card."""
     from . import cron
     st = cron.read_state(home).get(job) or {}
     view = cron.clean_report(st.get("report"))
-    pairs = cron.item_open_actions(st, offered=float(run_at)) if view else []
-    if not pairs:
-        return {"ok": False, "sent": 0, "reason": "no open actions"}
-    tapped = [(i, a) for i, a in pairs if a["kind"] != "link"][:MAX_BUTTONS]
-    buttons = [[f"cron:{n}", a["label"][:BUTTON_LIMIT]] for n, (i, a) in enumerate(tapped)]
-    body = view.get("headline") or view["message"] or view.get("summary") or f"{len(pairs)} suggested action(s)"
+    if not view:
+        return {"ok": False, "sent": 0, "reason": "no report"}
+    pairs = [(f, a) for f, a in cron.open_choices(st, offered=float(run_at)) if f["id"] != cron.JOB_ITEM]
+    if not pairs and not cron.report_alert(st):
+        return {"ok": False, "sent": 0, "reason": "nothing new"}
+    tapped = [(f, a) for f, a in pairs if a["kind"] != "link"][:MAX_BUTTONS]
+    buttons = [[f"cron:{n}", a["label"][:BUTTON_LIMIT]] for n, (f, a) in enumerate(tapped)]
+    opened = {f["id"]: f["what"] for f, a in pairs}
+    body = (next(iter(opened.values())) if len(opened) == 1 else view.get("headline") or view["message"]
+            or f"{len(opened)} focusons")
     return notify(conn, home, body, title=f"⏰ {job}", kind="cron", post=post, actions=buttons,
-                  about=json.dumps({"job": job, "run": view["at"], "acts": [[i["id"], a["id"]] for i, a in tapped]}),
+                  about=json.dumps({"job": job, "run": view["at"], "acts": [[f["id"], a["id"]] for f, a in tapped]}),
                   cron=job, url="/#cron=" + urllib.parse.quote(job))
 
 
