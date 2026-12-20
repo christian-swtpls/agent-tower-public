@@ -306,5 +306,18 @@ def test_plan_marks_a_required_image(tu, repo):
 
 def test_plan_up_to_date(tu, repo):
     plan = tu.plan(check_image=False)
-    assert not plan["code"]["behind"] and plan["code"]["changes"] == []
+    assert not plan["code"]["behind"] and plan["code"]["changes"] == [] and plan["code"]["not_in_release"] == 0
     assert not plan["image"]["behind"] and plan["image"]["files"] == []
+
+
+def test_plan_counts_branch_commits_the_release_lacks(tu, repo):
+    _commit(repo, "released", {"browser/window_bar.py": "wb2"})
+    _git(repo, "tag", "v0.5.0")
+    _git(repo, "checkout", "-q", "-b", "feature", "v0.4.0")
+    branch = _commit(repo, "unreleased", {"src/agent_tower/app.py": "v2"})
+    monkeypatch_live = tu.LIVE
+    monkeypatch_live.mkdir(parents=True)
+    (monkeypatch_live / "commit").write_text(branch + "\n")
+    plan = tu.plan(check_image=False)
+    assert plan["code"]["behind"] and plan["code"]["not_in_release"] == 1
+    assert [c["subject"] for c in plan["code"]["changes"]] == ["released"]

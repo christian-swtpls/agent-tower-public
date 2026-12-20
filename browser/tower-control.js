@@ -343,6 +343,8 @@
     const label = update.running ? 'Updating…' : run.follows_releases ? `Update to ${code.newest} now` : `Update to ${code.newest} and follow releases`
     return [h('dt', {}, 'Code update'), h('dd', {}, head,
       code.behind ? changeList(code.changes) : null,
+      code.not_in_release ? h('div', { class: 'tc-warn tc-sub-line' },
+        `${code.not_in_release} commit${code.not_in_release === 1 ? '' : 's'} running here ${code.not_in_release === 1 ? 'is' : 'are'} not in ${code.newest}: updating takes ${code.not_in_release === 1 ? 'it' : 'them'} away until ${code.not_in_release === 1 ? 'it is' : 'they are'} released`) : null,
       canRun || (!code.behind && !run.follows_releases)
         ? button(canRun ? label : 'Follow releases', update.running ? null : () => runUpdate('latest'), 'tc-small',
           'Runs tower-update latest: switches to the newest release, restarts only the changed services, '

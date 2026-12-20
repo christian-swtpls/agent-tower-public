@@ -489,8 +489,12 @@ def plan(check_image: bool = True) -> dict:
     blocked = blocking_at(new_commit)
     code_notes = notes(run_commit, new_commit, *LIVE_PATHS)
     behind = bool(run_commit and new_commit and run_commit != new_commit and not is_ancestor(new_commit, run_commit))
+    # Commits the tower runs that the release lacks (a branch): updating to the release takes them away.
+    extra = int(git("rev-list", "--count", "--cherry-pick", "--right-only", f"{new_commit}...{run_commit}",
+                    check=False) or 0) \
+        if run_commit and new_commit else 0
     result["code"] = {"newest": newest, "commit": new_commit[:7], "behind": behind, "changes": code_notes,
-                      "blocked_by": blocked}
+                      "blocked_by": blocked, "not_in_release": extra}
     # The image: what a newer one brings that tower-update can't. Its files, which commits changed them, and
     # whether it is required (a BLOCKING file: tower-update refuses newest and every later release) or optional.
     files = [f for f in changed_files(img_commit, new_commit, *IMAGE_ONLY)
