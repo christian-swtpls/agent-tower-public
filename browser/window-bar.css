@@ -387,9 +387,10 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
   box-sizing: border-box;
 }
 .phone-tabs button.phone-tab-working .phone-tab-dot { background: #7fb3ff; }
-.phone-tabs button.phone-tab-working.phone-tab-shell .phone-tab-dot { animation: phone-tab-shell-pulse 1.4s ease-in-out infinite; }
-@keyframes phone-tab-shell-pulse { 50% { opacity: .35; transform: scale(.7); } }
-@media (prefers-reduced-motion: reduce) { .phone-tabs button.phone-tab-working.phone-tab-shell .phone-tab-dot { animation: none; } }
+/* Working pulses, whatever it does (thinking, a tool, background work): a still dot read as stuck. */
+.phone-tabs button.phone-tab-working .phone-tab-dot { animation: phone-tab-working-pulse 1.4s ease-in-out infinite; }
+@keyframes phone-tab-working-pulse { 50% { opacity: .35; transform: scale(.7); } }
+@media (prefers-reduced-motion: reduce) { .phone-tabs button.phone-tab-working .phone-tab-dot { animation: none; } }
 /* On the open (light green) tab the dots need darker colours to stay visible. */
 .phone-tabs button[aria-current].phone-tab-working .phone-tab-dot { background: #2f5f9e; }
 .phone-tabs button.phone-tab-unread > span:first-child { font-weight: 800; color: #ffffff; }

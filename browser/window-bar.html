@@ -1275,10 +1275,8 @@
       button.classList.toggle('phone-tab-needs-input', Boolean(window.needs_input))
       button.classList.toggle('phone-long-wait', Boolean(window.long_wait))
       button.classList.toggle('phone-tab-unread', Boolean(window.unread) && !window.active)
-      // The dot: blue while it works, background work included (needs input is the class above); none otherwise.
+      // The dot: blue and pulsing while it works, background work included (needs input is the class above); none otherwise.
       button.classList.toggle('phone-tab-working', window.state === 'working' && !window.needs_input)
-      // A Bash command or background shell runs: the blue dot pulses.
-      button.classList.toggle('phone-tab-shell', Boolean(window.shell))
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
       button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
