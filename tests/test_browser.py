@@ -1399,3 +1399,75 @@ def test_learn_then_close_waits_for_the_turn_and_open_questions(monkeypatch):
 
 def test_learn_then_close_stops_when_keep_open_unsets_the_mark(monkeypatch):
     assert _learn_run(monkeypatch, [False, True, True], [None, None], marked=lambda: False) == []
+
+
+@pytest.fixture
+def voice_pane(monkeypatch):
+    """A tab whose active pane runs `command` and shows `screen`; tmux commands are recorded."""
+    state = dict(command="claude", screen="❯ \n")
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        if args[0] == "display":
+            return f"%5\t{state['command']}\n"
+        if args[0] == "capture-pane":
+            return state["screen"]
+        return ""
+    monkeypatch.setattr(window_bar, "run_tmux", fake)
+    monkeypatch.setattr(window_bar, "windows", lambda session: WINDOWS)
+    monkeypatch.setattr(window_bar, "agent_behind", lambda pane, command: command)
+    monkeypatch.setattr(window_bar.time, "sleep", lambda seconds: None)
+    state["calls"] = calls
+    return state
+
+
+def keys(calls):
+    return [args[3:] for args in calls if args[0] == "send-keys"]
+
+
+def say(payload):
+    return act({"action": "voice", "window": "@2", **payload})
+
+
+def test_voice_send_types_one_line_into_the_agent_then_enter(voice_pane):
+    assert say({"voice": "send", "text": " run the\ntests\x1b[2J "})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("-l", "run the tests [2J"), ("Enter",)]
+
+
+@pytest.mark.parametrize("payload", [{"voice": "send", "text": "   "}, {"voice": "send"}, {"voice": "dance"},
+                                     {"voice": "send", "text": "x" * 4001}])
+def test_voice_rejects_empty_long_or_unknown(voice_pane, payload):
+    assert say(payload)[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_never_types_into_a_shell(voice_pane):
+    voice_pane["command"] = "bash"
+    status, body = say({"voice": "send", "text": "rm -rf build"})
+    assert status == HTTPStatus.CONFLICT and "bash" in body["error"]
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_text_waits_while_a_permission_question_is_open(voice_pane):
+    voice_pane["screen"] = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    assert say({"voice": "send", "text": "hello"})[0] == HTTPStatus.CONFLICT
+    assert say({"voice": "allow"})[0] == HTTPStatus.OK
+    assert say({"voice": "deny"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Enter",), ("Escape",)]
+
+
+def test_voice_yes_needs_an_open_question_with_yes_selected(voice_pane):
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "Do you want to proceed?\n  1. Yes\n❯ 2. No\n"
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["command"] = "codex"
+    assert say({"voice": "deny"})[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "✻ Thinking… (esc to interrupt)\n"
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Escape",)]
