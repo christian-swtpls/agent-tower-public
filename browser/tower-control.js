@@ -206,7 +206,7 @@
     h('span', {}, '⏰', h('span', { class: 'phone-cron-label' }), h('span', { class: 'phone-cron-short' })),
     h('span', { class: 'phone-cron-badge', hidden: true }),
     h('span', { class: 'phone-tab-dot', 'aria-hidden': 'true' }))
-  bar.insertBefore(cronTab, bar.querySelector('.phone-tabs-status'))
+  bar.insertBefore(cronTab, bar.querySelector('.phone-tabs-end'))
   function drawCronTab() {
     const active = cronTabs.filter(t => t.state === 'working').length
     const waiting = cronTabs.filter(t => t.needs_input).length
