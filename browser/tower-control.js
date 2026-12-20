@@ -972,7 +972,8 @@
     const age = f.raised_at ? ago(f.raised_at) : ''
     const late = f.by && f.by * 1000 - Date.now() < 24 * 3600 * 1000
     const own = (job.job_actions ?? []).filter(a => a.kind === 'link' && a.url && a.state !== 'expired')
-    const links = [f.url ? extLink(f.url, linkWord(f.url)) : null, ...own.map(a => extLink(a.url, a.label.replace(/\s*↗$/, '') + ' ↗'))]
+    const where = f.url || (f.actions ?? []).find(a => a.url)?.url   // where it lives: its url, else an action's
+    const links = [where ? extLink(where, linkWord(where)) : null, ...own.map(a => extLink(a.url, a.label.replace(/\s*↗$/, '') + ' ↗'))]
       .filter(Boolean)
     const chosen = (f.actions ?? []).find(a => a.state === 'chosen')
     const d = chosen ? decisionOf(job, f, chosen) : null
