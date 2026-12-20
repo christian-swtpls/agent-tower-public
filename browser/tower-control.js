@@ -1021,7 +1021,8 @@
       open ? h('div', { class: 'tc-job-body' },
         h('div', { class: 'tc-now-grid tc-panel' }, nowBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
         jobDetails(job))
-        : [focusonList(job), reportCard(job)],
+        : focusonList(job),
+      open ? null : reportCard(job),
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
