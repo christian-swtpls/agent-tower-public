@@ -124,6 +124,18 @@ def test_needs_you_leaves_out_closed_tabs(conn, monkeypatch):
     assert got == {key["open"], key["new"]}
 
 
+def test_needs_you_leaves_out_patrol_tabs(conn, monkeypatch):
+    for sid, ts in (("mine", 1), ("patrol", 2)):
+        store.ingest_hook(conn, hook("PermissionRequest", sid=sid, tool_name="Bash", tool_input={"command": sid}), ts=ts)
+    key = {r["session_id"]: r["key"] for r in conn.execute("SELECT key, session_id FROM agents")}
+    conn.execute("UPDATE agents SET tmux_pane='%1' WHERE session_id='mine'")
+    conn.execute("UPDATE agents SET tmux_pane='%2' WHERE session_id='patrol'")
+    names = {key["mine"]: "econ", key["patrol"]: home.CLOCK + " slack-actions"}
+    monkeypatch.setattr("agent_tower.push.tab_of", lambda conn, k: {"name": names[k], "window": "@" + names[k][:1]})
+    # a patrol's turns reach the user through its focusons, not Overview's Needs you
+    assert [n["session_key"] for n in home.needs_you(conn)] == [key["mine"]]
+
+
 def test_copies_of_seed_notes_are_not_local_and_local_notes_do_not_bury_the_seed(tmp_path):
     p = sysinfo.Paths(home=tmp_path, base=tmp_path / "base")
     seed = p.seeds / "team__team-seed"

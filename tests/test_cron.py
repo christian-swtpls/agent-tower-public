@@ -848,28 +848,28 @@ def test_the_listing_groups_a_jobs_runs(cfg, tmp_path, monkeypatch):
         ("ok", 6, "run 11"), ("fail", 1, "run 5"), ("ok", 5, "run 4")]
 
 
-def test_the_items_are_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, monkeypatch):
+def test_the_focusons_are_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
     cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
     tmux = FakeTmux()
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
     first = prompt_of(tmux)
-    assert 'items=[{"id": "<stable' in first and "The items the user sees now" not in first
+    assert 'focusons=[{"id": "<stable' in first and "The focusons the user has now" not in first
     digest = "1 offer waits on you\nWaiting on you:\n- NEW Cristina offers 900 for the piano"
     out = cron.report(cfg.home, "hi", "warn", "1 offer", now=1100.0, digest=digest)
     session = cron.read_state(cfg.home)["hi"]["runs"][-1]["session"]
     assert out["digest"] == {"text": digest, "at": 1100.0, "session": session}   # still kept, as old reports did
-    assert out["report"]["headline"] == "1 offer waits on you"
+    assert out["report"]["headline"] == "1 offer waits on you" and out["opened"] == 1
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=2000.0)
     second = prompt_of(tmux)
-    assert "The items the user sees now" in second and "Cristina offers 900 for the piano" in second
-    assert 'id "cristina offers 900 for the piano" [waiting]' in second
-    # a report without items (or a digest) keeps them; the listing carries them
+    assert "The focusons the user has now" in second
+    assert '- id "cristina offers 900 for the piano" [open] Cristina offers 900 for the piano' in second
+    # a report without focusons (or a digest) keeps them; the listing carries them
     cron.report(cfg.home, "hi", "ok", "nothing new", now=2100.0)
     listed = cron.listing(cfg.home, FakeTmux(), now=2200.0)["jobs"][0]
     assert listed["digest"]["text"] == digest
-    assert [(i["title"], i["state"], i["waits"]) for i in listed["items"]] == [
-        ("Cristina offers 900 for the piano", "waiting", True)]
+    assert [(f["what"], f["state"]) for f in listed["focusons"]] == [("Cristina offers 900 for the piano", "open")]
+    assert listed["waiting"] == 1
     # a long digest is clipped, an empty one clears it
     assert len(cron.set_digest(cfg.home, "hi", "x" * 5000)["text"]) == cron.DIGEST_MAX
     assert cron.set_digest(cfg.home, "hi", "  ") is None
@@ -879,7 +879,7 @@ def test_the_items_are_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, mon
 def test_a_follow_up_may_update_the_digest_and_a_removed_job_archives_it(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
     cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
-    assert "items only if the picture changed" in cron.followup_report("hi")
+    assert "focusons only if the picture changed" in cron.followup_report("hi")
     cron.set_digest(cfg.home, "hi", "All quiet", now=10.0)
     cron.remove_job("hi", home=cfg.home)
     assert "digest" not in cron.read_state(cfg.home).get("hi", {})

@@ -1633,8 +1633,8 @@ def followup_report(name: str) -> str:
     return ("When you are done, answer with a report: "
             f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
             f'answer or what you did>", {report_how(name)}). Pass notes="<the whole handover, rewritten>" only if this '
-            "changed something the job's next run must know, and items only if the picture changed (then all of them); "
-            "leave them out otherwise, so the old ones stay.")
+            "changed something the job's next run must know, and focusons only if the picture changed (then all of "
+            "them); leave them out otherwise, so the old ones stay.")
 
 
 def followup_prompt(name: str, prompt: str, st: dict | None = None) -> str:
@@ -2362,7 +2362,7 @@ def set_drafts(home: Path, name: str, actions, now: float | None = None) -> dict
         state = _state_for_update(home)
         st = state.get(name)
         if not isinstance(st, dict):
-            return {"ok": False, "error": f"no job named {name!r} with items"}
+            return {"ok": False, "error": f"no job named {name!r} with focusons"}
         done = []
         for a in actions:
             text = clean_draft(a.get("draft"))

@@ -1,5 +1,6 @@
 """Cron runs' summary and suggested actions (#43): report validation, a choice, its delivery and handover, push."""
 import json
+from datetime import datetime
 import os
 
 import pytest
@@ -12,6 +13,9 @@ ACTIONS = [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In c
            {"label": "Open the listing", "kind": "link", "url": "https://example.com/listing/1"},
            {"label": "Not now", "kind": "dismiss", "id": "later"},
            {"label": "Decline all", "kind": "do", "instruction": "Decline the three offers politely.", "primary": True}]
+
+
+CRISTINA = [{"id": "cristina", "what": "Cristina: offers 900", "actions": ACTIONS}]
 
 
 @pytest.fixture
@@ -31,9 +35,15 @@ def reported(cfg, at=1100.0, actions=ACTIONS, run_at=1000.0, session=SID, **kw):
 
 
 def acts(cfg, item=""):
-    """{action id: state} of an item's actions (the job's own by default)."""
-    it = next(i for i in cron.read_state(cfg.home)["hi"]["items"] if i["id"] == item and not i.get("gone_at"))
-    return {a["id"]: a["state"] for a in it["actions"]}
+    """{action id: state} of a focuson's actions (the patrol's own by default)."""
+    st = cron.read_state(cfg.home)["hi"]
+    actions = st.get("job_actions") or [] if item == "" else \
+        next(f for f in st["focusons"] if f["id"] == item)["actions"]
+    return {a["id"]: a["state"] for a in actions}
+
+
+def focusons(cfg, now=1200.0):
+    return cron.listing(cfg.home, FakeTmux(), now=now)["jobs"][0]["focusons"]
 
 
 def job_actions(cfg, now=1200.0):
@@ -67,7 +77,7 @@ def test_a_report_keeps_summary_and_actions_primary_first(cfg, jobs):
     assert [a["id"] for a in own] == ["a4", "a1", "a2", "later"]
     assert all(a["state"] == "open" and a["offered"] == 1100.0 for a in own)
     listed = cron.listing(cfg.home, FakeTmux(), now=1200.0)
-    assert listed["open_actions"] == 4 and listed["jobs"][0]["items"] == []
+    assert listed["open_actions"] == 4 and listed["jobs"][0]["focusons"] == []
 
 
 @pytest.mark.parametrize("bad, why", [
@@ -239,19 +249,21 @@ def test_the_decision_reaches_every_later_run_as_settled(cfg, jobs, tmp_path):
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=3000.0)
     prompt = prompt_of(tmux)
     assert "Earlier decisions of the user" in prompt and "never ask again or contradict" in prompt
-    assert "chose 'Not now' (dismiss)" in prompt and "Do it first" not in prompt
-    assert 'items=[{"id"' in prompt and '"actions": [{"label"' in prompt and 'summary="' in prompt   # every run is told
+    assert "chose 'Not now' (drop)" in prompt and "Do it first" not in prompt
+    assert 'focusons=[{"id"' in prompt and 'summary="' in prompt   # every run is told
 
 
-def test_the_items_and_their_unanswered_actions_are_handed_on_to_the_next_run(cfg, jobs, tmp_path):
-    reported(cfg, actions=None, items=[{"id": "cristina", "title": "Cristina: offers 900", "actions": ACTIONS[:1]},
-                                       {"id": "jonas", "title": "Jonas: maybe Sunday", "state": "watch"}])
+def test_the_focusons_are_handed_on_to_the_next_run(cfg, jobs, tmp_path):
+    reported(cfg, actions=None, focusons=[{"id": "cristina", "what": "Cristina: offers 900", "actions": ACTIONS[:1]},
+                                          {"id": "jonas", "what": "Jonas: maybe Sunday"},
+                                          {"id": "oleksii", "what": "Oleksii: ping", "actions": [ACTIONS[2]]}])
+    cron.choose(cfg.home, "hi", "oleksii", "later", now=1200.0, spawn=lambda *a: None)
     tmux = FakeTmux()
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=3000.0)
     prompt = prompt_of(tmux)
-    assert "The items the user sees now" in prompt and "keep each one's id" in prompt
-    assert '- id "cristina" [waiting] Cristina: offers 900 — actions: Reply yes to Cristina (open)' in prompt
-    assert '- id "jonas" [watch] Jonas: maybe Sunday' in prompt
+    assert "The focusons the user has now" in prompt and "under the same id" in prompt
+    assert '- id "cristina" [open] Cristina: offers 900' in prompt and '- id "jonas" [open] Jonas: maybe Sunday' in prompt
+    assert '- id "oleksii" [dropped by the user: do not raise it again' in prompt
 
 
 def test_a_resume_job_is_told_too(cfg):
@@ -279,8 +291,8 @@ def test_a_removed_job_archives_its_decisions(cfg, jobs):
 def test_tidy_keeps_a_tab_whose_actions_wait(cfg, jobs):
     reported(cfg)
     st = cron.read_state(cfg.home)["hi"]
-    assert len(cron.item_open_actions(st, now=1200.0, offered=1100.0)) == 4
-    assert not cron.item_open_actions(st, now=1200.0, offered=999.0)   # another run's report
+    assert len(cron.open_choices(st, now=1200.0, offered=1100.0)) == 4
+    assert not cron.open_choices(st, now=1200.0, offered=999.0)   # another run's report
 
 
 # ---- push ----------------------------------------------------------------------------------------------------------
@@ -288,12 +300,13 @@ def test_tidy_keeps_a_tab_whose_actions_wait(cfg, jobs):
 def test_push_shows_the_top_actions_and_a_tap_chooses(cfg, jobs, conn):
     key, auth, sub = browser()
     push.subscribe(conn, sub, label="phone")
-    reported(cfg)
+    reported(cfg, actions=None, focusons=CRISTINA)
     svc = Service()
     out = push.cron_push(conn, cfg.home, "hi", 1100.0, post=svc)
     assert out["ok"]
     msg = json.loads(decrypt(svc.calls[0][1], key, auth))
     assert msg["title"] == "⏰ hi" and msg["cron"] == "hi" and msg["url"] == "/#cron=hi"
+    assert msg["body"] == "Cristina: offers 900"   # one focuson opened: its what
     # primary first; the link needs a page, so it is left to the card
     assert [a["title"] for a in msg["actions"]] == ["Decline all", "Reply yes to Cristina"]
     assert [a["action"] for a in msg["actions"]] == ["cron:0", "cron:1"]
@@ -301,13 +314,13 @@ def test_push_shows_the_top_actions_and_a_tap_chooses(cfg, jobs, conn):
     tap = push.press(conn, msg["id"], "cron:0", now=1200.0, spawn=spawn, home=cfg.home)
     assert tap["ok"] and calls == [("deliver", "hi", "1")]
     d = cron.find_decision(cfg.home, "hi", 1)
-    assert d["by"] == "push" and d["action"] == "a4" and d["item"] == cron.JOB_ITEM
+    assert d["by"] == "push" and d["action"] == "a4" and d["focuson"] == "cristina"
     assert not push.press(conn, msg["id"], "cron:1", now=1201.0, spawn=spawn, home=cfg.home)["ok"]
 
 
 def test_a_stale_push_button_sends_the_user_to_the_card(cfg, jobs, conn):
     push.subscribe(conn, browser()[2], label="phone")
-    reported(cfg)
+    reported(cfg, actions=None, focusons=CRISTINA)
     svc = Service()
     push.cron_push(conn, cfg.home, "hi", 1100.0, post=svc)
     push_id = conn.execute("SELECT MAX(id) FROM push_log").fetchone()[0]
@@ -388,7 +401,7 @@ def test_with_the_tab_closed_a_follow_up_starts_a_fresh_session_with_the_job_as_
     assert "for context only (do not run it again unless the user asks for that):\nsay hi and stop" in prompt
     assert "Cristina: 900, Sunday 17:00 open." in prompt                           # notes
     assert "3 offers for the piano" in prompt and "Cristina offers 900." in prompt  # the last report
-    assert "chose 'Not now' (dismiss)" in prompt                                  # earlier decisions
+    assert "chose 'Not now' (drop)" in prompt                                     # earlier decisions
     assert prompt.count("Lower the price to 850") == 1                            # the text once, as the task
     assert prompt.index("Lower the price") > prompt.index("for context only")
     assert "your task" in prompt and 'cron_jobs(action="report", name="hi"' in prompt
@@ -435,125 +448,6 @@ def test_tidy_does_not_count_a_follow_up_as_taking_over(cfg):
 
 
 # ---- mutes (🔕 in Tower control) -----------------------------------------------------------------------------------
-
-DIGEST = "4 threads wait on you\nWaiting on you:\n- NEW Roneet: stack your PR on his\n- Jason: the cube as marts\nComing up:\n- Pashka: next week"
-
-
-def test_waiting_items_come_from_the_waiting_group_only(cfg, jobs):
-    items = cron.waiting_items({"text": DIGEST})
-    assert [(i["key"], i["new"]) for i in items] == [("roneet", True), ("jason", False)]
-    assert items[0]["text"] == "Roneet: stack your PR on his"
-
-
-def pictured(cfg, digest, at):
-    assert cron.report(cfg.home, "hi", "ok", "x", now=at, digest=digest)["ok"]
-
-
-def rows_of(cfg, now):
-    return {i["id"]: i for i in cron.listing(cfg.home, FakeTmux(), now=now)["jobs"][0]["items"]}
-
-
-def test_a_muted_row_hides_for_its_time_and_a_new_item_comes_through(cfg, jobs):
-    without_roneet = DIGEST.replace("- NEW Roneet: stack your PR on his\n", "")
-    pictured(cfg, without_roneet, 1000.0)
-    assert cron.mute(cfg.home, "hi", "Jason: anything", minutes=60, now=1000.0)["ok"]   # the key is the name
-    assert cron.mute(cfg.home, "hi", "Roneet: x", minutes=60, now=1000.0)["ok"]
-    rows = rows_of(cfg, 1001.0)
-    assert rows["jason"]["muted"]["until"] == 1000.0 + 3600 and rows["jason"]["waits"]
-    assert cron.listing(cfg.home, FakeTmux(), now=1001.0)["waiting"] == 0
-    pictured(cfg, DIGEST, 1050.0)   # Roneet is first seen after the mute: new, so it comes through
-    rows = rows_of(cfg, 1100.0)
-    assert rows["roneet"]["new"] and rows["roneet"]["muted"] is None and not rows["jason"]["new"]
-    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 1
-    assert cron.mute(cfg.home, "hi", "roneet", minutes=60, now=1100.0)["ok"]   # muted while new: holds
-    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["waiting"] == 0
-    assert cron.listing(cfg.home, FakeTmux(), now=1100.0 + 3601)["waiting"] == 2   # time is up
-    assert not cron.mute(cfg.home, "hi", "x", minutes=7)["ok"]
-
-
-def test_until_it_changes_holds_while_the_text_stays(cfg, jobs):
-    pictured(cfg, DIGEST, 1000.0)
-    assert cron.mute(cfg.home, "hi", "jason", change=True, now=1000.0)["ok"]
-    pictured(cfg, DIGEST, 1500.0)   # reported again, the same: still muted
-    assert rows_of(cfg, 99999.0)["jason"]["muted"]["until"] is None
-    pictured(cfg, DIGEST.replace("the cube as marts", "gave you dbt access"), 2000.0)
-    assert rows_of(cfg, 2001.0)["jason"]["muted"] is None
-    assert cron.mute(cfg.home, "hi", "jason", minutes=10, now=2001.0)["ok"]
-    assert cron.mute(cfg.home, "hi", "jason", minutes=0, now=2002.0)["ok"]   # unmute
-    assert cron.listing(cfg.home, FakeTmux(), now=2003.0)["jobs"][0]["mutes"] == {}
-
-
-def test_a_muted_job_leaves_the_counts_and_holds_its_pushes(cfg, jobs, conn):
-    reported(cfg)
-    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["open_actions"] == 4
-    assert cron.mute(cfg.home, "hi", minutes=60, now=1200.0)["ok"]
-    listed = cron.listing(cfg.home, FakeTmux(), now=1300.0)
-    assert listed["jobs"][0]["muted"] and listed["open_actions"] == 0 and listed["waiting"] == 0 and listed["failed"] == 0
-    assert listed["jobs"][0]["open_actions"] == 4   # the card still offers them
-    svc = Service()
-    out = push.notify(conn, cfg.home, "hi", title="⏰ hi", post=svc, now=1300.0)
-    assert not out["ok"] and "muted" in out["reason"] and not svc.calls
-    assert "muted 60 min: the job" in (cfg.home / cron.LOG_FILE).read_text()
-
-
-def test_actions_go_on_the_waiting_rows_they_answer(cfg, jobs):
-    actions = [{"label": "Plan the stack (Roneet)", "kind": "do", "instruction": "x"},
-               {"label": "Draft a reply", "kind": "do", "instruction": "y", "for": "Jason"},
-               {"label": "Not now", "kind": "dismiss"}]
-    reported(cfg, actions=actions, digest=DIGEST)   # an old-style report: its actions go on the items they answer
-    rows = {i["id"]: [a["id"] for a in i["actions"]] for i in rows_of(cfg, 1300.0).values()}
-    assert rows == {"roneet": ["a1"], "jason": ["a2"], "pashka": []}
-    assert [a["label"] for a in job_actions(cfg, 1300.0)] == ["Not now"]   # names no one: the job's own
-    assert "for" not in rows_of(cfg, 1300.0)["jason"]["actions"][0]
-
-
-def test_the_next_report_is_the_result_of_the_running_choice_with_its_link(cfg, jobs):
-    actions = [{"label": "Draft a reply to Jason", "kind": "do", "instruction": "Stage a draft", "yields": "draft"},
-               {"label": "Draft a reply to Alessio", "kind": "do", "instruction": "Stage another"}]
-    reported(cfg, actions=actions)
-    out = cron.choose(cfg.home, "hi", "", "a1", now=1200.0, spawn=lambda *a: None)
-    assert out["decision"]["yields"] == "draft"
-    assert "It yields a draft: report url=" in cron.decision_message("hi", out["decision"])
-    cron.choose(cfg.home, "hi", "", "a2", now=1201.0, spawn=lambda *a: None)
-    assert not cron.report(cfg.home, "hi", "ok", "x", now=1250.0, url="javascript:alert(1)")["ok"]
-    cron.report(cfg.home, "hi", "ok", "Jason draft staged", now=1300.0, url="https://slack.com/archives/C1/p1")
-    first, second = cron.read_state(cfg.home)["hi"]["decisions"]
-    assert first["status"] == "done" and first["result"] == {"status": "ok", "message": "Jason draft staged", "at": 1300.0,
-                                                             "url": "https://slack.com/archives/C1/p1"}
-    assert "result" not in second   # the oldest running choice gets the report; the next report is the second's
-    cron.report(cfg.home, "hi", "ok", "Alessio draft staged", now=1400.0)
-    assert cron.read_state(cfg.home)["hi"]["decisions"][1]["result"]["message"] == "Alessio draft staged"
-
-
-TYPES = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "source": "thread",
-          "instruction": "Stage a Slack DRAFT only, never send."},
-         {"type": "drop", "label": "Drop", "kind": "dismiss"}]
-
-
-def typed_job(tmp_path, **kw):
-    out = cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), actions=TYPES, **kw)
-    assert out["ok"], out
-
-
-def test_a_jobs_action_types_fill_in_its_runs_actions(cfg, jobs, tmp_path):
-    typed_job(tmp_path)
-    job = cron.load_jobs()[0][0]
-    assert [t["type"] for t in job.actions] == ["draft", "drop"] and job.free_actions is False
-    reported(cfg, actions=None, items=[{"id": "jason", "title": "Jason: the cube", "actions": [
-        {"type": "draft", "instruction": "Thread C1/1.2; gist: yes", "url": "https://slack.com/archives/C1/p12"},
-        {"type": "drop"}]}])
-    a, b = rows_of(cfg, 1200.0)["jason"]["actions"]
-    assert a["label"] == "Draft a reply" and a["kind"] == "do" and a["yields"] == "draft" and a["source"] == "thread"
-    assert a["instruction"] == "Stage a Slack DRAFT only, never send. Thread C1/1.2; gist: yes"
-    assert a["url"] == "https://slack.com/archives/C1/p12" and b["kind"] == "dismiss"
-    bad = cron.report(cfg.home, "hi", "ok", "x", actions=[{"type": "send", "instruction": "x"}])
-    assert not bad["ok"] and "draft, drop" in bad["error"]
-    bad = cron.report(cfg.home, "hi", "ok", "x", items=[{"title": "T", "actions": [{"type": "send"}]}])
-    assert not bad["ok"] and "item 1 (T)" in bad["error"] and "draft, drop" in bad["error"]
-    free = cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])
-    assert not free["ok"] and "pass type=" in free["error"]
-    assert "This job's action types" in cron.report_how("hi") and "Offer no other actions" in cron.report_how("hi")
-
 
 def test_types_survive_the_file_and_an_edit_from_the_form(cfg, jobs, tmp_path):
     typed_job(tmp_path, free_actions=True)
@@ -660,14 +554,13 @@ def test_a_fresh_run_is_told_about_a_pending_nudge(cfg, jobs):
     assert "asked to rewrite the draft" in text and "say no" in text and "stage nothing" in text
 
 
-def test_a_draft_job_asks_its_runs_to_write_drafts(cfg, jobs, tmp_path):
-    types = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "instruction": "Slack draft only."}]
-    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path), actions=types)
-    assert "pass it as draft=" in cron.report_how("hi")
-    reported(cfg, actions=None, items=[{"id": "alessio", "title": "Alessio: numbers?", "actions": [
-        {"type": "draft", "instruction": "thread X", "draft": "yep"}]}])
-    a = rows_of(cfg, 1200.0)["alessio"]["actions"][0]
-    assert a["draft"] == "yep" and a["yields"] == "draft"
+DIGEST = "4 threads wait on you\nWaiting on you:\n- NEW Roneet: stack your PR on his\n- Jason: the cube as marts\nComing up:\n- Pashka: next week"
+
+
+def test_waiting_items_come_from_the_waiting_group_only(cfg, jobs):
+    items = cron.waiting_items({"text": DIGEST})
+    assert [(i["key"], i["new"]) for i in items] == [("roneet", True), ("jason", False)]
+    assert items[0]["text"] == "Roneet: stack your PR on his"
 
 
 def test_waiting_on_your_reply_is_a_waiting_group_too(cfg, jobs):
@@ -675,95 +568,375 @@ def test_waiting_on_your_reply_is_a_waiting_group_too(cfg, jobs):
     assert [i["key"] for i in items] == ["jason"]
 
 
-def test_an_action_goes_on_its_item_in_any_group_and_makes_it_wait(cfg, jobs):
+def raised(cfg, fs, at, status="ok", **kw):
+    out = cron.report(cfg.home, "hi", status, "x", now=at, focusons=fs, **kw)
+    assert out["ok"], out
+    return out
+
+
+def view(cfg, now):
+    return {f["id"]: f for f in focusons(cfg, now)}
+
+
+def F(fid, what, actions=(), **kw):
+    return {"id": fid, "what": what, "actions": [dict(a) for a in actions], **kw}
+
+
+JASON, RONEET = F("jason", "Jason: the cube as marts"), F("roneet", "Roneet: stack your PR on his")
+
+
+# ---- an old-style report (digest + loose actions) ----------------------------------------------------------------
+
+def test_an_old_digest_raises_only_its_waiting_rows(cfg, jobs):
+    assert cron.report(cfg.home, "hi", "ok", "x", now=1000.0, digest=DIGEST)["ok"]
+    rows = view(cfg, 1100.0)
+    assert set(rows) == {"roneet", "jason"} and all(f["state"] == "open" and f["new"] for f in rows.values())
+    assert rows["roneet"]["what"] == "Roneet: stack your PR on his"   # information (Pashka) is not a focuson
+    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 2
+
+
+def test_actions_go_on_the_waiting_rows_they_answer(cfg, jobs):
+    actions = [{"label": "Plan the stack (Roneet)", "kind": "do", "instruction": "x"},
+               {"label": "Draft a reply", "kind": "do", "instruction": "y", "for": "Jason"},
+               {"label": "Not now", "kind": "dismiss"}]
+    reported(cfg, actions=actions, digest=DIGEST)
+    rows = {f["id"]: [a["id"] for a in f["actions"]] for f in focusons(cfg, 1300.0)}
+    assert rows == {"roneet": ["a1"], "jason": ["a2"]}
+    assert [a["label"] for a in job_actions(cfg, 1300.0)] == ["Not now"]   # names no one: the patrol's own
+    assert "for" not in view(cfg, 1300.0)["jason"]["actions"][0]
+
+
+def test_an_action_on_a_row_of_any_group_raises_it(cfg, jobs):
     reported(cfg, actions=[{"label": "Investigate", "kind": "do", "instruction": "look", "for": "parity"},
                            {"label": "Dashboard", "kind": "link", "url": "https://example.com/d"}],
              digest="Fine, parity open\nToday:\n- drift 1.4%: fine\n- NEW parity: 3 rows\nWatch:\n- Mon sample")
     item = cron.listing(cfg.home, FakeTmux(), now=1200.0)["jobs"][0]
-    assert [(i["id"], [a["id"] for a in i["actions"]], i.get("group")) for i in item["items"]] == [
-        ("drift 1.4%", [], "Today"), ("parity", ["a1"], "Today"), ("mon sample", [], "Watch")]
-    assert [i["id"] for i in item["items"] if i["waits"]] == ["parity"]   # waits while its action is open
-    assert item["waiting"] == 1
+    assert [(f["id"], [a["id"] for a in f["actions"]]) for f in item["focusons"]] == [("parity", ["a1"])]
+    assert [a["label"] for a in item["job_actions"]] == ["Dashboard"] and item["waiting"] == 1
     cron.choose(cfg.home, "hi", "parity", "a1", now=1300.0, spawn=spawned()[1])
-    assert cron.listing(cfg.home, FakeTmux(), now=1400.0)["jobs"][0]["waiting"] == 0
+    after = cron.listing(cfg.home, FakeTmux(), now=1400.0)["jobs"][0]
+    assert after["waiting"] == 0 and after["focusons"][0]["state"] == "working"
 
 
-# ---- items: kept between runs ---------------------------------------------------------------------------------------
+# ---- merge: the Tower owns a focuson's state --------------------------------------------------------------------
 
-def _item(iid, title, detail=None, actions=()):
-    out = {"id": iid, "title": title, "state": "info", "actions": [dict(a) for a in actions]}
-    if detail:
-        out["detail"] = detail
-    return out
+DO = {"id": "a1", "label": "Draft a reply", "kind": "do", "instruction": "x", "type": "draft"}
 
 
-DO = {"id": "a1", "label": "Draft a reply", "kind": "do", "instruction": "x", "state": "open", "type": "draft"}
+def test_a_new_focuson_opens_and_an_open_one_takes_the_new_words_but_keeps_its_mute():
+    first = cron.merge_focusons([], [F("jason", "Jason: cube", [DO])], 100.0)
+    f = first[0]
+    assert f["state"] == "open" and f["raised_at"] == 100.0 and f["actions"][0]["offered"] == 100.0
+    f["mute"] = {"until": 9999.0, "text": "Jason: cube", "at": 150.0}
+    again = cron.merge_focusons(first, [F("jason", "Jason: cube, and dbt?", [DO], why="he asked twice")], 200.0)[0]
+    assert again["state"] == "open" and again["raised_at"] == 100.0 and again["at"] == 200.0
+    assert again["what"] == "Jason: cube, and dbt?" and again["why"] == "he asked twice"
+    assert again["mute"]["until"] == 9999.0 and again["actions"][0]["offered"] == 200.0
 
 
-def test_merge_keeps_first_seen_and_carries_a_chosen_action_while_the_item_is_the_same():
-    first = cron.merge_items([], [_item("jason", "Jason: cube", "dbt?", [DO])], 100.0)
-    assert first[0]["first_seen"] == 100.0 and first[0]["actions"][0]["offered"] == 100.0
-    first[0]["actions"][0].update(state="chosen", chosen_at=150.0, by="user")
-    again = cron.merge_items(first, [_item("jason", "Jason: cube", "dbt?", [DO])], 200.0)
-    a = again[0]["actions"][0]
-    assert again[0]["first_seen"] == 100.0 and again[0]["at"] == 200.0
-    assert a["state"] == "chosen" and a["chosen_at"] == 150.0 and a["offered"] == 100.0   # not offered twice
-    changed = cron.merge_items(again, [_item("jason", "Jason: cube", "now gave access", [DO])], 300.0)
-    assert changed[0]["actions"][0]["state"] == "open" and changed[0]["actions"][0]["offered"] == 300.0
+def test_a_working_focuson_stays_working_raised_or_left_out():
+    fs = cron.merge_focusons([], [F("jason", "Jason: cube", [DO])], 100.0)
+    fs[0]["state"] = "working"
+    assert cron.merge_focusons(fs, [F("jason", "Jason: other words")], 200.0)[0]["state"] == "working"
+    left = cron.merge_focusons(fs, [], 300.0)[0]
+    assert left["state"] == "working" and left["what"] == "Jason: cube"
 
 
-def test_a_dropped_item_stays_dropped_while_the_same_and_reopens_when_it_changes():
-    items = cron.merge_items([], [_item("oleksii", "Oleksii: ping")], 100.0)
-    items[0]["closed"] = {"by": "user", "at": 150.0}
-    same = cron.merge_items(items, [_item("oleksii", "Oleksii: ping")], 200.0)
-    assert same[0]["closed"]["at"] == 150.0
-    changed = cron.merge_items(same, [_item("oleksii", "Oleksii: ping", "he asked again")], 300.0)
-    assert "closed" not in changed[0]
+def test_a_done_focuson_stays_done_until_raised_with_another_what():
+    fs = cron.merge_focusons([], [F("jason", "Jason: cube", [DO])], 100.0)
+    fs[0].update(state="done", done_at=150.0, result={"status": "ok", "summary": "staged"})
+    same = cron.merge_focusons(fs, [F("jason", "Jason: cube", [DO])], 200.0)[0]
+    assert same["state"] == "done" and same["result"]["summary"] == "staged"
+    assert cron.merge_focusons(fs, [], 200.0)[0]["state"] == "done"   # left out: stays done
+    changed = cron.merge_focusons(fs, [F("jason", "Jason: and the PR?", [DO])], 300.0)[0]
+    assert changed["state"] == "open" and changed["raised_at"] == 300.0 and "result" not in changed
 
 
-def test_an_item_left_out_is_gone_but_remembered_for_a_while():
-    items = cron.merge_items([], [_item("a", "A", actions=[DO]), _item("b", "B")], 100.0)
-    items[0]["closed"] = {"by": "user", "at": 120.0}
-    later = cron.merge_items(items, [_item("b", "B")], 200.0)
-    gone = next(i for i in later if i["id"] == "a")
-    assert gone["gone_at"] == 200.0 and gone["actions"][0]["state"] == "replaced"
-    assert [i["id"] for i in cron.live_items({"items": later})] == ["b"]
-    back = cron.merge_items(later, [_item("a", "A"), _item("b", "B")], 300.0)   # it comes back: still dropped
-    assert next(i for i in back if i["id"] == "a")["closed"]["at"] == 120.0
-    much_later = 200.0 + cron.GONE_KEPT_S + 1
-    assert [i["id"] for i in cron.merge_items(later, [], much_later)] == ["b"]   # forgotten in time
+def test_a_dropped_focuson_stays_closed_while_the_same_and_reopens_when_it_changes():
+    fs = cron.merge_focusons([], [F("oleksii", "Oleksii: ping")], 100.0)
+    fs[0].update(state="closed", closed_by="user", closed_at=150.0)
+    same = cron.merge_focusons(fs, [F("oleksii", "Oleksii: ping")], 200.0)[0]
+    assert same["state"] == "closed" and same["closed_at"] == 150.0
+    changed = cron.merge_focusons(fs, [F("oleksii", "Oleksii: pinged again")], 300.0)[0]
+    assert changed["state"] == "open" and "closed_by" not in changed
 
 
-def test_an_item_without_actions_is_information_and_does_not_wait(cfg, jobs):
-    reported(cfg, actions=None, items=[{"title": "drift 1.4%: fine"}, {"title": "Mon sample", "state": "watch"},
-                                       {"title": "Jason: cube?", "state": "waiting"}])
-    rows = rows_of(cfg, 1200.0)
-    assert [(i["id"], i["state"], i["waits"]) for i in rows.values()] == [
-        ("drift 1.4%", "info", False), ("mon sample", "watch", False), ("jason", "waiting", True)]
-    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["waiting"] == 1
+def test_one_left_out_closes_and_raised_again_opens_and_closed_ones_are_forgotten_in_time():
+    fs = cron.merge_focusons([], [F("a", "A"), F("b", "B")], 100.0)
+    later = cron.merge_focusons(fs, [F("b", "B")], 200.0)
+    a = next(f for f in later if f["id"] == "a")
+    assert a["state"] == "closed" and a["closed_by"] == "run" and a["closed_at"] == 200.0
+    back = next(f for f in cron.merge_focusons(later, [F("a", "A"), F("b", "B")], 300.0) if f["id"] == "a")
+    assert back["state"] == "open" and back["raised_at"] == 300.0   # closed by the run, not the user: opens
+    gone = cron.merge_focusons(later, [F("b", "B")], 200.0 + cron.GONE_KEPT_S + 1)
+    assert [f["id"] for f in gone] == ["b"]
+    dropped = [{**later[0], "closed_by": "user"}, later[1]]   # a long-forgotten drop opens again when raised
+    assert cron.merge_focusons(dropped, [F("a", "A")], 200.0 + cron.GONE_KEPT_S + 1)[0]["state"] == "open"
 
 
-def test_dismissing_an_item_drops_it(cfg, jobs):
-    reported(cfg, actions=None, items=[{"id": "oleksii", "title": "Oleksii: ping", "actions": [
-        {"label": "Drop", "kind": "dismiss"}]}])
-    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["waiting"] == 1
-    out = cron.choose(cfg.home, "hi", "oleksii", "a1", now=1200.0, spawn=spawned()[1])
-    assert out["ok"] and out["decision"]["item"] == "oleksii" and out["decision"]["item_title"] == "Oleksii: ping"
-    assert rows_of(cfg, 1300.0)["oleksii"]["closed"]["at"] == 1200.0
+def test_focuson_state_shows_muted_and_past_the_deadline_closed():
+    f = {"id": "x", "what": "X", "state": "open"}
+    assert cron.focuson_state(f, 100.0) == "open"
+    assert cron.focuson_state({**f, "mute": {"until": 200.0, "at": 50.0}}, 100.0) == "muted"
+    assert cron.focuson_state({**f, "mute": {"until": 200.0, "at": 50.0}}, 300.0) == "open"
+    assert cron.focuson_state({**f, "mute": {"until": None, "text": "X"}}, 9e9) == "muted"   # until it changes
+    assert cron.focuson_state({**f, "mute": {"until": None, "text": "old"}}, 1.0) == "open"
+    assert cron.focuson_state({**f, "by": 150.0}, 100.0) == "open"
+    assert cron.focuson_state({**f, "by": 150.0}, 200.0) == "closed"
+    assert cron.focuson_state({**f, "state": "working", "by": 150.0}, 200.0) == "working"
+
+
+def test_a_report_takes_a_deadline_and_refuses_bad_focusons(cfg, jobs):
+    raised(cfg, [F("jason", "Jason: cube", by="2030-01-01T10:00:00")], 1000.0)
+    f = cron.read_state(cfg.home)["hi"]["focusons"][0]
+    assert f["by"] == datetime(2030, 1, 1, 10).timestamp()
+    for bad, why in (([{"why": "x"}], "needs what"), ([F("a", "A"), F("a", "B")], "unique"),
+                     ([F("a", "A", by="soon")], "by must be"), ([F("a", "A", url="ftp://x")], "url"),
+                     ([F(str(n), str(n)) for n in range(cron.FOCUSONS_MAX + 1)], "at most"), ("nope", "list")):
+        out = cron.report(cfg.home, "hi", "ok", "x", now=1100.0, focusons=bad)
+        assert not out["ok"] and why in out["error"] and "nothing was stored" in out["error"], (bad, out)
+
+
+# ---- choosing on a focuson ---------------------------------------------------------------------------------------
+
+LINK = {"label": "Open the thread", "kind": "link", "url": "https://slack.com/t"}
+DROP = {"label": "Drop", "kind": "drop"}
+
+
+def test_a_do_makes_it_working_a_drop_closes_it_and_a_link_changes_nothing(cfg, jobs):
+    raised(cfg, [F("jason", "Jason: cube", [ACTIONS[0], LINK, DROP]), F("oleksii", "Oleksii: ping", [LINK, DROP])],
+           1000.0)
+    calls, spawn = spawned()
+    out = cron.choose(cfg.home, "hi", "oleksii", "a1", now=1100.0, spawn=spawn)   # the link
+    assert out["ok"] and out["text"] == "Opened." and not calls
+    assert view(cfg, 1100.0)["oleksii"]["state"] == "open" and acts(cfg, "oleksii")["a1"] == "open"
+    out = cron.choose(cfg.home, "hi", "oleksii", "a2", now=1200.0, spawn=spawn)   # the drop
+    assert out["ok"] and out["text"] == "Dropped." and out["decision"]["kind"] == "drop" and not calls
+    assert out["decision"]["focuson"] == "oleksii" and out["decision"]["what"] == "Oleksii: ping"
+    o = cron.read_state(cfg.home)["hi"]["focusons"][1]
+    assert o["state"] == "closed" and o["closed_by"] == "user" and o["closed_at"] == 1200.0
+    assert view(cfg, 1200.0)["oleksii"]["state"] == "closed" and not view(cfg, 1200.0)["oleksii"]["shown"]
+    out = cron.choose(cfg.home, "hi", "jason", "a1", now=1300.0, spawn=spawn)     # the do
+    assert out["ok"] and calls == [("deliver", "hi", "3")]
+    assert view(cfg, 1300.0)["jason"]["state"] == "working" and view(cfg, 1300.0)["jason"]["shown"]
+    assert acts(cfg, "jason") == {"a1": "chosen", "a2": "open", "a3": "open"}
     assert cron.listing(cfg.home, FakeTmux(), now=1300.0)["waiting"] == 0
-    assert "dropped by the user" in cron.items_text(cron.read_state(cfg.home)["hi"], 1300.0)
+    assert not cron.choose(cfg.home, "hi", "nobody", "a1", now=1300.0, spawn=spawn)["ok"]
 
 
-def test_old_state_is_turned_into_items_once(cfg, jobs):
+def test_a_kind_dismiss_is_read_as_drop(cfg, jobs):
+    raised(cfg, [F("oleksii", "Oleksii: ping", [{"label": "Not now", "kind": "dismiss"}])], 1000.0)
+    assert view(cfg, 1100.0)["oleksii"]["actions"][0]["kind"] == "drop"
+    assert cron.choose(cfg.home, "hi", "oleksii", "a1", now=1100.0, spawn=spawned()[1])["text"] == "Dropped."
+
+
+def test_the_patrols_own_actions_are_kept_apart_and_chosen_with_no_focuson(cfg, jobs):
+    raised(cfg, [JASON], 1000.0, actions=[{"label": "Dashboard", "kind": "link", "url": "https://example.com/d"},
+                                          {"label": "Rerun the check", "kind": "do", "instruction": "rerun"}])
+    assert [a["label"] for a in job_actions(cfg)] == ["Dashboard", "Rerun the check"]
+    assert all(f["id"] != cron.JOB_ITEM for f in focusons(cfg))
+    out = cron.choose(cfg.home, "hi", "", "a2", now=1100.0, spawn=spawned()[1])
+    assert out["ok"] and out["decision"]["focuson"] == cron.JOB_ITEM and "what" not in out["decision"]
+    assert view(cfg, 1100.0)["jason"]["state"] == "open"   # no focuson moved
+    raised(cfg, [JASON], 1200.0)   # the next report with focusons and no own actions: they are gone
+    assert job_actions(cfg, 1300.0) == []
+
+
+# ---- evidence: what a do action did comes back on its focuson -----------------------------------------------------
+
+def test_the_evidence_of_a_choice_makes_its_focuson_done(cfg, jobs):
+    draft = {"label": "Draft a reply", "kind": "do", "instruction": "Stage a draft", "yields": "draft"}
+    reported(cfg, actions=None, focusons=[F("jason", "Jason: cube", [draft]), F("alessio", "Alessio: numbers", [draft])])
+    out = cron.choose(cfg.home, "hi", "jason", "a1", now=1200.0, spawn=lambda *a: None)
+    assert out["decision"]["yields"] == "draft"
+    message = cron.decision_message("hi", out["decision"])
+    assert "It yields a draft: your evidence must link to it" in message and "preview=" in message
+    cron.choose(cfg.home, "hi", "alessio", "a1", now=1201.0, spawn=lambda *a: None)
+    assert not cron.report(cfg.home, "hi", "ok", "x", now=1250.0, url="javascript:alert(1)")["ok"]
+    cron.report(cfg.home, "hi", "ok", "Jason draft staged", now=1300.0, url="https://slack.com/archives/C1/p1",
+                preview="yep - on it")
+    first, second = cron.read_state(cfg.home)["hi"]["decisions"]
+    evidence = {"status": "ok", "summary": "Jason draft staged", "at": 1300.0, "link": "https://slack.com/archives/C1/p1",
+                "preview": "yep - on it", "session": SID}
+    assert first["status"] == "done" and first["result"] == evidence
+    assert "result" not in second   # the oldest running choice gets the report; the next report is the second's
+    rows = view(cfg, 1400.0)
+    assert rows["jason"]["state"] == "done" and rows["jason"]["result"] == evidence and rows["jason"]["shown"]
+    assert rows["alessio"]["state"] == "working"
+    assert not view(cfg, 1300.0 + cron.DONE_SHOWN_S + 1)["jason"]["shown"]   # done folds after a while
+    cron.report(cfg.home, "hi", "ok", "Alessio draft staged", now=1400.0)
+    a = view(cfg, 1500.0)["alessio"]
+    assert a["state"] == "done" and a["result"]["summary"] == "Alessio draft staged" and "link" not in a["result"]
+    assert a["result"]["session"] == SID   # no link: the session that did it is the fallback
+
+
+def test_a_failed_choice_opens_its_focuson_again_with_the_error(cfg, jobs):
+    reported(cfg, actions=None, focusons=[F("jason", "Jason: cube", [ACTIONS[0]])])
+    cron.choose(cfg.home, "hi", "jason", "a1", now=1200.0, spawn=lambda *a: None)
+    cron.report(cfg.home, "hi", "fail", "Slack refused the draft", now=1300.0)
+    f = view(cfg, 1400.0)["jason"]
+    assert f["state"] == "open" and f["error"] == "Slack refused the draft" and f["actions"][0]["state"] == "open"
+    assert cron.listing(cfg.home, FakeTmux(), now=1400.0)["waiting"] == 1
+    cron.choose(cfg.home, "hi", "jason", "a1", now=1500.0, spawn=lambda *a: None)   # try again
+    assert "error" not in cron.read_state(cfg.home)["hi"]["focusons"][0]
+
+
+# ---- notify: when a patrol pushes ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("notify, pushes", [
+    ("new", [True, False, True]), ("alerts", [False, False, True]), ("never", [False, False, False])])
+def test_notify_says_when_a_report_pushes(cfg, jobs, tmp_path, notify, pushes):
+    assert cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path), notify=notify)["ok"]
+    got = [raised(cfg, [JASON], 1000.0)["push"],                                  # a focuson opens
+           raised(cfg, [JASON], 1100.0)["push"],                                  # the same again: nothing new
+           raised(cfg, [JASON], 1200.0, status="warn")["push"]]                   # an alert
+    assert got == pushes
+
+
+def test_the_mcp_tool_pushes_only_when_the_report_says_so(cfg, jobs, monkeypatch):
+    from agent_tower import mcp_server
+    monkeypatch.setattr(mcp_server, "cfg", cfg)
+    pushed = []
+    monkeypatch.setattr(mcp_server.push, "spawn", lambda *args: pushed.append(args))
+    out = mcp_server.cron_jobs(None, action="report", name="hi", status="ok", message="m", focusons=[JASON])
+    assert out["ok"] and len(pushed) == 1
+    mcp_server.cron_jobs(None, action="report", name="hi", status="ok", message="m", focusons=[JASON])
+    assert len(pushed) == 1
+
+
+# ---- mutes ---------------------------------------------------------------------------------------------------------
+
+def test_a_muted_focuson_hides_for_its_time_and_leaves_the_count(cfg, jobs):
+    raised(cfg, [JASON, RONEET], 1000.0)
+    assert cron.mute(cfg.home, "hi", "jason", minutes=60, now=1000.0)["ok"]
+    rows = view(cfg, 1001.0)
+    assert rows["jason"]["state"] == "muted" and rows["jason"]["muted"]["until"] == 1000.0 + 3600
+    assert rows["jason"]["shown"] and cron.listing(cfg.home, FakeTmux(), now=1001.0)["waiting"] == 1
+    raised(cfg, [JASON, RONEET], 1500.0)   # raised again: the mute holds
+    assert view(cfg, 1501.0)["jason"]["state"] == "muted"
+    assert cron.listing(cfg.home, FakeTmux(), now=1000.0 + 3601)["waiting"] == 2   # time is up
+    assert not cron.mute(cfg.home, "hi", "nobody", minutes=60)["ok"]
+    assert not cron.mute(cfg.home, "hi", "jason", minutes=7)["ok"]
+
+
+def test_until_it_changes_holds_while_the_what_stays(cfg, jobs):
+    raised(cfg, [JASON], 1000.0)
+    assert cron.mute(cfg.home, "hi", "jason", change=True, now=1000.0)["ok"]
+    raised(cfg, [JASON], 1500.0)
+    assert view(cfg, 99999.0)["jason"]["muted"]["until"] is None
+    raised(cfg, [F("jason", "Jason: gave you dbt access")], 2000.0)
+    assert view(cfg, 2001.0)["jason"]["state"] == "open" and view(cfg, 2001.0)["jason"]["muted"] is None
+    assert cron.mute(cfg.home, "hi", "jason", minutes=10, now=2001.0)["ok"]
+    assert cron.mute(cfg.home, "hi", "jason", minutes=0, now=2002.0)["ok"]   # unmute
+    assert "mute" not in cron.read_state(cfg.home)["hi"]["focusons"][0]
+
+
+# ---- config: notify, [job.focusons], action types ----------------------------------------------------------------
+
+def test_notify_and_the_focusons_table_are_checked_and_kept(cfg, jobs, tmp_path):
+    conf = {"noun": "thread", "id": "its permalink", "raise": "someone waits on a reply", "skip": "FYIs"}
+    out = cron.add_job("hi", "0 8 * * *", "p", folder=str(tmp_path), notify="alerts", focusons=conf)
+    assert out["ok"], out
+    j = cron.load_jobs()[0][0]
+    assert j.notify == "alerts" and dict(j.focusons) == conf
+    how = cron.report_how("hi")
+    assert "each focuson is about one: thread" in how and "never raise one for: FYIs" in how
+    kept = cron.save_job({"old_name": "hi", "name": "hi", "when": "0 9 * * *", "prompt": "p", "mode": "open",
+                          "folder": str(tmp_path)})
+    assert kept["ok"] and kept["job"]["notify"] == "alerts" and kept["job"]["focusons"]["noun"] == "thread"
+    assert not cron.add_job("hi", "0 8 * * *", "p", folder=str(tmp_path), notify="loud")["ok"]
+    assert not cron.add_job("hi", "0 8 * * *", "p", folder=str(tmp_path), focusons={"noun": ["x"]})["ok"]
+
+
+@pytest.mark.parametrize("bad, why", [
+    ({"scope": "everything"}, "scope must be"), ({"url": "ftp://x"}, "url must be"), ({"draft": "yes"}, "draft must be"),
+    ({"kind": "launch"}, "kind must be"), ({"when": 3}, "when must be text")])
+def test_bad_action_types_are_refused(bad, why):
+    types, err = cron.validate_action_types([{"type": "t", "label": "T", **bad}])
+    assert not types and why in err
+
+
+def test_action_types_take_scope_url_draft_when_and_the_old_names():
+    types, err = cron.validate_action_types([
+        {"type": "dash", "label": "Dashboard", "kind": "link", "scope": "job", "url": "https://example.com/d"},
+        {"type": "draft", "label": "Draft a reply", "draft": True, "hint": "someone waits on a reply", "source": "x"},
+        {"type": "drop", "label": "Drop", "kind": "dismiss", "scope": "focuson"}])
+    assert err is None
+    assert types == [{"type": "dash", "label": "Dashboard", "kind": "link", "scope": "job", "url": "https://example.com/d"},
+                     {"type": "draft", "label": "Draft a reply", "kind": "do", "when": "someone waits on a reply",
+                      "draft": True},
+                     {"type": "drop", "label": "Drop", "kind": "drop"}]
+
+
+TYPES = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "draft": True,
+          "instruction": "Stage a Slack DRAFT only, never send."},
+         {"type": "drop", "label": "Drop", "kind": "dismiss"},
+         {"type": "dash", "label": "Dashboard", "kind": "link", "scope": "job", "url": "https://example.com/d"}]
+
+
+def typed_job(tmp_path, **kw):
+    out = cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), actions=TYPES, **kw)
+    assert out["ok"], out
+
+
+def test_a_patrols_action_types_fill_in_its_runs_actions(cfg, jobs, tmp_path):
+    typed_job(tmp_path)
+    job = cron.load_jobs()[0][0]
+    assert [t["type"] for t in job.actions] == ["draft", "drop", "dash"] and job.free_actions is False
+    reported(cfg, actions=[{"type": "dash"}], focusons=[{"id": "jason", "what": "Jason: the cube", "actions": [
+        {"type": "draft", "instruction": "Thread C1/1.2; gist: yes", "url": "https://slack.com/archives/C1/p12",
+         "draft": "yep"}, {"type": "drop"}]}])
+    a, b = view(cfg, 1200.0)["jason"]["actions"]
+    assert a["label"] == "Draft a reply" and a["kind"] == "do" and a["yields"] == "draft" and a["draft"] == "yep"
+    assert a["instruction"] == "Stage a Slack DRAFT only, never send. Thread C1/1.2; gist: yes"
+    assert a["url"] == "https://slack.com/archives/C1/p12" and b["kind"] == "drop"
+    assert job_actions(cfg)[0]["url"] == "https://example.com/d"   # the type's fixed page
+    bad = cron.report(cfg.home, "hi", "ok", "x", actions=[{"type": "send", "instruction": "x"}])
+    assert not bad["ok"] and "draft, drop" in bad["error"]
+    bad = cron.report(cfg.home, "hi", "ok", "x", focusons=[{"what": "T", "actions": [{"type": "send"}]}])
+    assert not bad["ok"] and "focuson 1 (T)" in bad["error"] and "draft, drop" in bad["error"]
+    free = cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])
+    assert not free["ok"] and "pass type=" in free["error"]
+    how = cron.report_how("hi")
+    assert "Its action types" in how and "Offer no other actions" in how and "pass draft=" in how
+    assert 'dash: "Dashboard" (link, once for the patrol)' in how
+
+
+# ---- state from before focusons -----------------------------------------------------------------------------------
+
+def test_an_old_report_and_digest_become_focusons_once(cfg, jobs):
     rep = {"status": "warn", "message": "m", "at": 500.0,
            "actions": [{"id": "a1", "label": "Draft a reply", "kind": "do", "instruction": "x", "for": "Jason",
                         "state": "chosen"},
-                       {"id": "a2", "label": "Dashboard", "kind": "link", "url": "https://x.y", "state": "open"}]}
-    cron.update_state(cfg.home, "hi", report=rep, digest={"text": DIGEST, "at": 500.0})
+                       {"id": "a2", "label": "Plan (Roneet)", "kind": "do", "instruction": "y", "state": "chosen"},
+                       {"id": "a3", "label": "Dashboard", "kind": "link", "url": "https://x.y", "state": "open"}]}
+    decisions = [{"n": 1, "label": "Plan (Roneet)", "kind": "do", "item": "roneet", "at": 510.0, "status": "done",
+                  "result": {"status": "ok", "message": "planned", "at": 520.0, "url": "https://x.y/pr"}}]
+    cron.update_state(cfg.home, "hi", report=rep, digest={"text": DIGEST, "at": 500.0}, decisions=decisions)
     st = cron.read_state(cfg.home)["hi"]
-    items = {i["id"]: i for i in st["items"]}
-    assert set(items) == {"roneet", "jason", "pashka", ""}
-    assert items["jason"]["actions"][0]["state"] == "chosen" and items["jason"]["actions"][0]["offered"] == 500.0
-    assert items[""]["actions"][0]["label"] == "Dashboard"
-    assert items["pashka"]["state"] == "info" and items["pashka"]["group"] == "Coming up"
+    fs = {f["id"]: f for f in st["focusons"]}
+    assert set(fs) == {"roneet", "jason"}                                    # Pashka was information
+    assert fs["jason"]["state"] == "working" and fs["jason"]["actions"][0]["offered"] == 500.0
+    assert fs["roneet"]["state"] == "done" and fs["roneet"]["result"] == {
+        "status": "ok", "summary": "planned", "at": 520.0, "link": "https://x.y/pr"}
+    assert [a["label"] for a in st["job_actions"]] == ["Dashboard"] and st["focusons_at"] == 500.0
     assert st["report"]["headline"] == "4 threads wait on you"
+    cron.update_state(cfg.home, "hi", note="x")   # written back once; read again it is the same
+    assert cron.read_state(cfg.home)["hi"]["focusons"] == st["focusons"]
+
+
+def test_the_short_lived_items_become_focusons(cfg, jobs):
+    items = [{"id": "", "title": "", "actions": [{"id": "a1", "label": "Dashboard", "kind": "link", "url": "https://d"}]},
+             {"id": "jason", "title": "Jason: cube", "detail": "dbt?", "state": "waiting", "at": 400.0, "actions": []},
+             {"id": "drift", "title": "drift fine", "state": "info", "actions": []},
+             {"id": "oleksii", "title": "Oleksii: ping", "closed": {"by": "user", "at": 450.0},
+              "actions": [{"id": "a1", "label": "Drop", "kind": "dismiss", "state": "chosen"}]},
+             {"id": "old", "title": "Old", "state": "waiting", "gone_at": 300.0, "actions": []}]
+    cron.update_state(cfg.home, "hi", items=items, items_at=400.0)
+    st = cron.read_state(cfg.home)["hi"]
+    fs = {f["id"]: f for f in st["focusons"]}
+    assert set(fs) == {"jason", "oleksii"} and "items" not in st and "items_at" not in st
+    assert fs["jason"]["state"] == "open" and fs["jason"]["why"] == "dbt?"
+    assert fs["oleksii"]["state"] == "closed" and fs["oleksii"]["closed_by"] == "user"
+    assert fs["oleksii"]["actions"][0]["kind"] == "drop"
+    assert [a["label"] for a in st["job_actions"]] == ["Dashboard"]
