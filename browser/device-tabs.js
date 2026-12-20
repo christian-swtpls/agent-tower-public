@@ -3,7 +3,8 @@
 (() => {
   const bar = document.querySelector('.phone-tabs')
   const toolbar = document.querySelector('.phone-terminal-toolbar')
-  const status = document.querySelector('.phone-tabs-status')
+  const tabsEnd = document.querySelector('.phone-tabs-end')
+  const say = (text, kind) => window.towerStatus?.set(text, kind)
   if (!bar || !toolbar) return
 
   const view = document.createElement('section')
@@ -65,7 +66,7 @@
         button.className = 'phone-device-tab'
         button.addEventListener('click', () => enter(device.id))
         tabs.set(device.id, button)
-        bar.insertBefore(button, status)
+        bar.insertBefore(button, tabsEnd)
       }
       const label = '📱 ' + device.name
       if (button.textContent !== label) button.textContent = label
@@ -80,8 +81,7 @@
     info.textContent = device ? (device.holder ? `in use by ${device.holder}` : (device.model || device.serial)) : ''
   }
   function showGone() {
-    status.textContent = 'The device went offline'
-    window.setTimeout(() => { if (status.textContent === 'The device went offline') status.textContent = '' }, 4000)
+    window.towerStatus?.set('The device went offline', 'info', 4000)
   }
 
   // ---- showing a device ------------------------------------------------------------------------
@@ -160,7 +160,7 @@
         })
         if (!response.ok) {
           const data = await response.json().catch(() => ({}))
-          status.textContent = data.error || 'The device did not take that'
+          say(data.error || 'The device did not take that', 'error')
         }
       } catch {}
     })
