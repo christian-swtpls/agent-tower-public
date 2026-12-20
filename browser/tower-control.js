@@ -909,7 +909,8 @@
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
       const attached = attachedIds(job)
-      const loose = (job.report?.actions ?? []).filter(a => a.state === 'open' && !attached.has(a.id)).length
+      // A link alone (a dashboard) waits on nobody: it stays on the job's card.
+      const loose = (job.report?.actions ?? []).filter(a => a.state === 'open' && !attached.has(a.id) && a.kind !== 'link').length
       if (loose && !job.working) {
         row(job, null, jobMute, now.status || 'warn', { text: `${loose} action${loose === 1 ? '' : 's'}` },
           now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
