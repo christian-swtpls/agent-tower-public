@@ -9,7 +9,8 @@ the question at the step that waits for the user, with the answer one click away
 - **On screen:** what the run was started with, every step with its time, and how long it took last time. Compared first with
   earlier runs that had the same first parameter, so put the one that matters most first.
 - **Still to come:** below the timeline, the steps and items that have not started, in order, with their last time. A step that this
-  run's inputs rule out (a `preconditions` entry on one of them) is left out; one that will ask the user says so.
+  run's inputs rule out (a `preconditions` entry on one of them) is left out; one that will ask the user says so. When the last whole run is known, the line also says about how many minutes are left (that run's
+  worked time less this one's so far), or that this run already takes longer.
 - **An agent never answers the question.** That is a convention, not a lock: whoever can reach Dagu's API can answer. For a yes
   that only the user can give, let the step ask on their phone: `docs/confirm.md`.
 - **The question belongs to the run on screen:** it goes as soon as the page shows another one.

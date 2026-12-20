@@ -74,7 +74,10 @@
     }
   }
 
-  if (terminal) new ResizeObserver(place).observe(terminal)
+  // Refit xterm whenever the terminal's box really changed, not only on the one resize event above: that event can come
+  // before the layout, before ttyd listens or while the page is hidden, and xterm then keeps its old width. tmux draws
+  // the old width into the narrower box, and the panes at the right (a sign-in QR) end up under the panel.
+  if (terminal) new ResizeObserver(() => { place(); window.term?.fit?.() }).observe(terminal)
   window.addEventListener('resize', place)
   for (const event of ['resize', 'scroll']) window.visualViewport?.addEventListener(event, place)
 
