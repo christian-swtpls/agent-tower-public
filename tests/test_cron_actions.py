@@ -642,3 +642,15 @@ def test_a_draft_job_asks_its_runs_to_write_drafts(cfg, jobs, tmp_path):
 def test_waiting_on_your_reply_is_a_waiting_group_too(cfg, jobs):
     items = cron.waiting_items({"text": "head\nWaiting on your reply:\n- Jason: cube\nDraft staged, not sent:\n- Roneet: PR"})
     assert [i["key"] for i in items] == ["jason"]
+
+
+def test_an_action_goes_on_its_item_in_any_group_and_makes_it_wait(cfg, jobs):
+    reported(cfg, actions=[{"label": "Investigate", "kind": "do", "instruction": "look", "for": "parity"},
+                           {"label": "Dashboard", "kind": "link", "url": "https://example.com/d"}],
+             digest="Fine, parity open\nToday:\n- drift 1.4%: fine\n- NEW parity: 3 rows\nWatch:\n- Mon sample")
+    item = cron.listing(cfg.home, FakeTmux(), now=1200.0)["jobs"][0]
+    assert [(i["key"], i["actions"]) for i in item["digest_items"]] == [("drift 1.4%", []), ("parity", ["a1"]),
+                                                                         ("mon sample", [])]
+    assert [w["key"] for w in item["waiting"]] == ["parity"]   # waits on the user while its action is open
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1300.0, spawn=spawned()[1])
+    assert cron.listing(cfg.home, FakeTmux(), now=1400.0)["jobs"][0]["waiting"] == []

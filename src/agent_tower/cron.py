@@ -791,21 +791,26 @@ MUTE_MINUTES = (10, 60, 24 * 60)
 JOB_MUTE = "*"   # the key of a mute on the whole job
 
 
-def waiting_items(digest) -> list[dict]:
-    """The digest's items that wait on the user: {key, text, new}."""
+def digest_items(digest) -> list[dict]:
+    """Every item of the digest: {key, text, new, waiting (in a "Waiting on you:" group)}."""
     out, in_group = [], False
     for line in [ln.strip() for ln in str((digest or {}).get("text") or "").split("\n") if ln.strip()][1:]:
         if line.endswith(":"):
             in_group = bool(WAITING_GROUP.search(line))
             continue
-        if not in_group:
+        if not line.startswith("-"):
             continue
         text = re.sub(r"^-\s*", "", line)
         new = bool(re.match(r"NEW\b", text))
         text = re.sub(r"^NEW\b[:\s-]*", "", text).strip()
         if text:
-            out.append({"key": mute_key(text), "text": text, "new": new})
+            out.append({"key": mute_key(text), "text": text, "new": new, "waiting": in_group})
     return out
+
+
+def waiting_items(digest) -> list[dict]:
+    """The digest's items in a "Waiting on you:" group: {key, text, new}."""
+    return [{k: i[k] for k in ("key", "text", "new")} for i in digest_items(digest) if i["waiting"]]
 
 
 def mute_key(text: str) -> str:
@@ -2272,9 +2277,15 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
         # The rows "Waiting on you" shows from the digest. A NEW item comes back through a mute set before the
         # digest that marked it; one muted while it showed NEW stays muted.
         digest_at = _num((item.get("digest") or {}).get("at"))
-        item["waiting"] = [{**i, "muted": m if m and (not i["new"] or _num(m.get("at")) >= digest_at) else None}
-                           for i in waiting_items(item.get("digest")) for m in [mutes.get(i["key"])]]
-        attach_actions(item["waiting"], (item.get("report") or {}).get("actions") or [])
+        # Actions go on the digest item they answer, in any group; an item with an open action waits on the user too.
+        acts = (item.get("report") or {}).get("actions") or []
+        every = digest_items(item.get("digest"))
+        attach_actions(every, acts)
+        still = {a["id"] for a in acts if a.get("state") == "open"}
+        item["digest_items"] = every
+        item["waiting"] = [{**{k: i[k] for k in ("key", "text", "new", "actions")},
+                            "muted": m if m and (not i["new"] or _num(m.get("at")) >= digest_at) else None}
+                           for i in every if i["waiting"] or still & set(i["actions"]) for m in [mutes.get(i["key"])]]
         item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
                         for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])

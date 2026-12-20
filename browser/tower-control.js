@@ -1032,7 +1032,7 @@
         const fresh = /^NEW\b/.test(text)
         const plain = fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text
         const muted = (job.waiting ?? []).find(w => w.text === plain.trim() && w.muted)?.muted
-        const waiting = (job.waiting ?? []).find(w => w.text === plain.trim())
+        const waiting = (job.digest_items ?? job.waiting ?? []).find(w => w.text === plain.trim())   // its actions, any group
         const key = waiting?.key
         return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
           fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
