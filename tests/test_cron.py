@@ -113,8 +113,8 @@ def test_add_remove_pause_round_trip(tmp_path):
     assert cron.add_job("hi", "30 8 * * *", "replaced", path=path)["ok"]   # same name: replaced
     jobs, problems = cron.load_jobs(path)
     assert problems == [] and [(j.name, j.when, j.prompt) for j in jobs] == [
-        ("err", "0 */4 * * *", "look"), ("hi", "30 8 * * *", "replaced")]
-    assert cron.pause_job("err", path=path)["ok"] and cron.load_jobs(path)[0][0].paused
+        ("hi", "30 8 * * *", "replaced"), ("err", "0 */4 * * *", "look")]   # replaced where it stood
+    assert cron.pause_job("err", path=path)["ok"] and cron.load_jobs(path)[0][1].paused
     assert cron.pause_job("err", False, path=path)["ok"] and not cron.load_jobs(path)[0][0].paused
     assert cron.remove_job("hi", path=path)["ok"] and not cron.remove_job("hi", path=path)["ok"]
     assert [j.name for j in cron.load_jobs(path)[0]] == ["err"]

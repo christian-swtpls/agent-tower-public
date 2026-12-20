@@ -483,13 +483,18 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
-        values = row.split("\t", 10)
-        if len(values) != 11 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 11)
+        if len(values) == 12 and not re.fullmatch(r"1?", values[10]):   # an older row: a name with a tab in it
+            values = row.split("\t", 10)
+        if len(values) == 11:   # a row without @cron_by_hand (older tmux formats, test fakes)
+            values = values[:10] + [""] + values[10:]
+        if len(values) != 12 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, ungrouped, color, closing, name = values
+        item, index, active, panes, box, command, web, ungrouped, color, closing, by_hand, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
@@ -504,6 +509,8 @@ def windows(session, viewing=False):
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCK),
+                           # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
+                           cron_by_hand=by_hand == "1",
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
                            ungrouped=ungrouped == "1",
                            # Close with learnings: offered when the skill is installed; `closing` while it waits.
@@ -599,6 +606,27 @@ def group_tabs(tabs, window_panes, info):
 
 
 CRON_CLOCK = "⏰"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_TAB_MAX = 48          # agent_tower.cron.TAB_MAX
+
+
+def cron_tab_name(job):
+    """A cron tab's name, as agent_tower.cron.tab_name: "⏰ <job>", cut to CRON_TAB_MAX with the ⏰ kept."""
+    text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(job).split())).strip() or "cron"
+    if text.startswith(CRON_CLOCK):
+        text = text[len(CRON_CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    text = f"{CRON_CLOCK} {text}"
+    return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
+
+
+def cron_anchor(session):
+    """The last cron tab of the session (@cron or a ⏰ name), so a new one opens beside it; None when there is none."""
+    try:
+        rows = run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    cron = [w[0] for w in (row.split("\t", 2) for row in rows if row.count("\t") >= 2)
+            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCK)]
+    return f"={session}:{cron[-1]}" if cron else None
 RUNNING_CLIP = 120
 
 
@@ -1514,8 +1542,17 @@ def resume_session(session, address, payload):
     if item is None:
         return HTTPStatus.NOT_FOUND, {"error": "That session is no longer on this machine."}
     folder = item["cwd"] if item["cwd"] and Path(item["cwd"]).is_dir() else str(Path.home())
-    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", resume.tab_name(item),
+    job = payload.get("cron")
+    if isinstance(job, str) and job.strip():
+        # A cron job's run, reopened from Tower control: one of the job's tabs, in the cron group on the left.
+        name, address = cron_tab_name(job), cron_anchor(session) or address
+    else:
+        job, name = None, resume.tab_name(item)
+    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name,
                        "-c", folder, "-t", address).strip()
+    if job:
+        run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron", job.strip())
+        run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron_by_hand", "1")
     # Typed into the new tab's shell, so the shell stays open when the agent exits.
     start_in(f"={session}:{created}", resume.resume_command(item))
     return HTTPStatus.OK, windows(session)
@@ -1694,6 +1731,8 @@ def tower_cron(action="list", name=None, job=None):
         args, stdin = [TOWER, "cron", "list"], None
     elif action == "save" and isinstance(job, dict):
         args, stdin = [TOWER, "cron", "save"], json.dumps(job)
+    elif action == "mute" and isinstance(job, dict) and isinstance(name, str) and name:
+        args, stdin = [TOWER, "cron", "mute", name], json.dumps(job)   # {"key", "minutes", "change"}
     elif action in ("choose", "followup") and isinstance(job, dict) and isinstance(name, str) and name:
         # a click on a suggested action: {"run": report at, "action": id, "text", "confirm"}; a follow-up: {"text"}
         args, stdin = [TOWER, "cron", action, name], json.dumps(job)

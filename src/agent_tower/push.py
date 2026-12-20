@@ -364,6 +364,14 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
     body = body[:BODY_LIMIT] or "(no message)"
     where = tab_of(conn, session_key) if session_key else {}
     title = (title or where.get("name") or "Agent Tower")[:80]
+    # A cron job muted in Tower control (🔕): its runs' pushes wait until the mute ends.
+    job = cron or next((n.strip()[1:].lstrip("\ufe0f").strip() for n in (where.get("name"), title)
+                        if n and n.strip().startswith("⏰")), None)
+    if job and not force and home is not None:
+        from . import cron as cron_mod
+        if cron_mod.job_muted(home, job, now):
+            _record(conn, session_key, kind, body, now, "muted: cron job muted in Tower control")
+            return {"ok": False, "sent": 0, "reason": f"cron job {job!r} is muted"}
     if not count_subscriptions(conn):
         _record(conn, session_key, kind, body, now, "off: no device")
         return {"ok": False, "sent": 0, "reason": "no device has notifications on (tab menu → 🔔 Notifications)"}

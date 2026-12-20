@@ -88,7 +88,7 @@ def test_the_mcp_tool_takes_summary_and_actions_and_pushes(cfg, jobs, monkeypatc
 
 # ---- choosing ------------------------------------------------------------------------------------------------------
 
-def test_a_choice_closes_the_other_actions_and_is_taken_once(cfg, jobs):
+def test_a_choice_leaves_the_other_actions_open_and_is_taken_once(cfg, jobs):
     reported(cfg)
     calls, spawn = spawned()
     out = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=spawn)
@@ -97,14 +97,37 @@ def test_a_choice_closes_the_other_actions_and_is_taken_once(cfg, jobs):
     assert calls == [("deliver", "hi", "1")]
     st = cron.read_state(cfg.home)["hi"]
     for rep in (st["report"], st["runs"][-1]["report"]):   # both stored copies
-        assert {a["id"]: a["state"] for a in rep["actions"]} == {"a1": "chosen", "a2": "closed", "later": "closed",
-                                                                 "a4": "closed"}
-    again = cron.choose(cfg.home, "hi", 1100.0, "a4", now=1201.0, spawn=spawn)
+        assert {a["id"]: a["state"] for a in rep["actions"]} == {"a1": "chosen", "a2": "open", "later": "open",
+                                                                 "a4": "open"}
+    again = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1201.0, spawn=spawn)
     assert not again["ok"] and again["gone"] and "Already decided: 'Reply yes to Cristina'" in again["text"]
-    other = cron.choose(cfg.home, "hi", 1100.0, cron.OTHER, text="wait", now=1202.0, spawn=spawn)
-    assert not other["ok"] and len(calls) == 1
-    assert cron.listing(cfg.home, FakeTmux(), now=1300.0)["open_actions"] == 0
+    assert len(calls) == 1
+    assert cron.listing(cfg.home, FakeTmux(), now=1300.0)["open_actions"] == 3
+    second = cron.choose(cfg.home, "hi", 1100.0, "a4", now=1202.0, spawn=spawn)
+    assert second["ok"] and second["decision"]["n"] == 2 and calls[-1] == ("deliver", "hi", "2")
     assert "decided #1" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_a_dismiss_is_one_button_too(cfg, jobs):
+    reported(cfg)
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    assert cron.choose(cfg.home, "hi", 1100.0, "later", now=1201.0, spawn=lambda *a: None)["ok"]
+    states = {a["id"]: a["state"] for a in cron.read_state(cfg.home)["hi"]["report"]["actions"]}
+    assert states == {"a1": "chosen", "a2": "open", "later": "chosen", "a4": "open"}
+
+
+def test_the_same_run_answering_a_choice_keeps_the_open_actions(cfg, jobs):
+    reported(cfg)
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    # The run did the reply and reports again, without new actions: the other three stay clickable.
+    out = cron.report(cfg.home, "hi", "ok", "Reply to Cristina staged", now=1300.0)
+    assert {a["id"]: a["state"] for a in out["report"]["actions"]} == {"a1": "chosen", "a2": "open", "later": "open",
+                                                                       "a4": "open"}
+    assert cron.listing(cfg.home, FakeTmux(), now=1400.0)["open_actions"] == 3
+    assert cron.choose(cfg.home, "hi", 1300.0, "a4", now=1400.0, spawn=lambda *a: None)["ok"]
+    # A new run starts clean.
+    cron.record_run(cfg.home, "hi", 2000.0, session="s2", result="started", mode="open")
+    assert "actions" not in cron.report(cfg.home, "hi", "ok", "all quiet", now=2100.0)["report"]
 
 
 def test_dismiss_and_link_are_recorded_but_start_nothing(cfg, jobs):
@@ -396,3 +419,132 @@ def test_a_resume_job_gets_the_follow_up_not_its_prompt(cfg):
 def test_tidy_does_not_count_a_follow_up_as_taking_over(cfg):
     for prefix in (cron_tidy.FOLLOWUP_PROMPT, cron.FOLLOWUP_HEAD):
         assert prefix.startswith(("[", "("))
+
+
+# ---- mutes (🔕 in Tower control) -----------------------------------------------------------------------------------
+
+DIGEST = "4 threads wait on you\nWaiting on you:\n- NEW Roneet: stack your PR on his\n- Jason: the cube as marts\nComing up:\n- Pashka: next week"
+
+
+def test_waiting_items_come_from_the_waiting_group_only(cfg, jobs):
+    items = cron.waiting_items({"text": DIGEST})
+    assert [(i["key"], i["new"]) for i in items] == [("roneet", True), ("jason", False)]
+    assert items[0]["text"] == "Roneet: stack your PR on his"
+
+
+def test_a_muted_row_hides_for_its_time_and_a_new_item_comes_through(cfg, jobs):
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1000.0)
+    assert cron.mute(cfg.home, "hi", "Jason: anything", minutes=60, now=1000.0)["ok"]   # the key is the name
+    assert cron.mute(cfg.home, "hi", "Roneet: x", minutes=60, now=1000.0)["ok"]
+    listed = cron.listing(cfg.home, FakeTmux(), now=1100.0)
+    rows = {w["key"]: w for w in listed["jobs"][0]["waiting"]}
+    assert rows["jason"]["muted"]["until"] == 1000.0 + 3600 and rows["roneet"]["muted"]   # muted while NEW: holds
+    assert listed["waiting"] == 0
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1050.0)   # a later run marks Roneet NEW again: it comes through
+    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 1
+    assert cron.listing(cfg.home, FakeTmux(), now=1000.0 + 3601)["waiting"] == 2   # time is up
+    assert not cron.mute(cfg.home, "hi", "x", minutes=7)["ok"]
+
+
+def test_until_it_changes_holds_while_the_text_stays(cfg, jobs):
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1000.0)
+    assert cron.mute(cfg.home, "hi", "jason", change=True, now=1000.0)["ok"]
+    assert cron.listing(cfg.home, FakeTmux(), now=99999.0)["jobs"][0]["waiting"][1]["muted"]["until"] is None
+    cron.set_digest(cfg.home, "hi", DIGEST.replace("the cube as marts", "gave you dbt access"), now=2000.0)
+    assert cron.listing(cfg.home, FakeTmux(), now=2001.0)["jobs"][0]["waiting"][1]["muted"] is None
+    assert cron.mute(cfg.home, "hi", "jason", minutes=10, now=2001.0)["ok"]
+    assert cron.mute(cfg.home, "hi", "jason", minutes=0, now=2002.0)["ok"]   # unmute
+    assert cron.listing(cfg.home, FakeTmux(), now=2003.0)["jobs"][0]["mutes"] == {}
+
+
+def test_a_muted_job_leaves_the_counts_and_holds_its_pushes(cfg, jobs, conn):
+    reported(cfg)
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1100.0)
+    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["open_actions"] == 4
+    assert cron.mute(cfg.home, "hi", minutes=60, now=1200.0)["ok"]
+    listed = cron.listing(cfg.home, FakeTmux(), now=1300.0)
+    assert listed["jobs"][0]["muted"] and listed["open_actions"] == 0 and listed["waiting"] == 0 and listed["failed"] == 0
+    assert listed["jobs"][0]["open_actions"] == 4   # the card still offers them
+    svc = Service()
+    out = push.notify(conn, cfg.home, "hi", title="⏰ hi", post=svc, now=1300.0)
+    assert not out["ok"] and "muted" in out["reason"] and not svc.calls
+    assert "muted 60 min: the job" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_actions_go_on_the_waiting_rows_they_answer(cfg, jobs):
+    actions = [{"label": "Plan the stack (Roneet)", "kind": "do", "instruction": "x"},
+               {"label": "Draft a reply", "kind": "do", "instruction": "y", "for": "Jason"},
+               {"label": "Not now", "kind": "dismiss"}]
+    reported(cfg, actions=actions)
+    cron.set_digest(cfg.home, "hi", DIGEST, now=1200.0)
+    rows = {w["key"]: w["actions"] for w in cron.listing(cfg.home, FakeTmux(), now=1300.0)["jobs"][0]["waiting"]}
+    assert rows == {"roneet": ["a1"], "jason": ["a2"]}   # "Not now" names no one: it stays on the card
+    assert cron.read_state(cfg.home)["hi"]["report"]["actions"][1]["for"] == "Jason"
+
+
+def test_the_next_report_is_the_result_of_the_running_choice_with_its_link(cfg, jobs):
+    actions = [{"label": "Draft a reply to Jason", "kind": "do", "instruction": "Stage a draft", "yields": "draft"},
+               {"label": "Draft a reply to Alessio", "kind": "do", "instruction": "Stage another"}]
+    reported(cfg, actions=actions)
+    out = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=lambda *a: None)
+    assert out["decision"]["yields"] == "draft"
+    assert "It yields a draft: report url=" in cron.decision_message("hi", out["decision"])
+    cron.choose(cfg.home, "hi", 1100.0, "a2", now=1201.0, spawn=lambda *a: None)
+    assert not cron.report(cfg.home, "hi", "ok", "x", now=1250.0, url="javascript:alert(1)")["ok"]
+    cron.report(cfg.home, "hi", "ok", "Jason draft staged", now=1300.0, url="https://slack.com/archives/C1/p1")
+    first, second = cron.read_state(cfg.home)["hi"]["decisions"]
+    assert first["status"] == "done" and first["result"] == {"status": "ok", "message": "Jason draft staged", "at": 1300.0,
+                                                             "url": "https://slack.com/archives/C1/p1"}
+    assert "result" not in second   # the oldest running choice gets the report; the next report is the second's
+    cron.report(cfg.home, "hi", "ok", "Alessio draft staged", now=1400.0)
+    assert cron.read_state(cfg.home)["hi"]["decisions"][1]["result"]["message"] == "Alessio draft staged"
+
+
+TYPES = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "source": "thread",
+          "instruction": "Stage a Slack DRAFT only, never send."},
+         {"type": "drop", "label": "Drop", "kind": "dismiss"}]
+
+
+def typed_job(tmp_path, **kw):
+    out = cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), actions=TYPES, **kw)
+    assert out["ok"], out
+
+
+def test_a_jobs_action_types_fill_in_its_runs_actions(cfg, jobs, tmp_path):
+    typed_job(tmp_path)
+    job = cron.load_jobs()[0][0]
+    assert [t["type"] for t in job.actions] == ["draft", "drop"] and job.free_actions is False
+    out = reported(cfg, actions=[{"type": "draft", "for": "Jason", "instruction": "Thread C1/1.2; gist: yes",
+                                  "url": "https://slack.com/archives/C1/p12"}, {"type": "drop", "for": "Oleksii"}])
+    a, b = out["report"]["actions"]
+    assert a["label"] == "Draft a reply" and a["kind"] == "do" and a["yields"] == "draft" and a["source"] == "thread"
+    assert a["instruction"] == "Stage a Slack DRAFT only, never send. Thread C1/1.2; gist: yes"
+    assert a["url"] == "https://slack.com/archives/C1/p12" and b["kind"] == "dismiss" and b["for"] == "Oleksii"
+    bad = cron.report(cfg.home, "hi", "ok", "x", actions=[{"type": "send", "instruction": "x"}])
+    assert not bad["ok"] and "draft, drop" in bad["error"]
+    free = cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])
+    assert not free["ok"] and "pass type=" in free["error"]
+    assert "This job's action types" in cron.report_how("hi") and "Offer no other actions" in cron.report_how("hi")
+
+
+def test_types_survive_the_file_and_an_edit_from_the_form(cfg, jobs, tmp_path):
+    typed_job(tmp_path, free_actions=True)
+    assert "actions = [{ type = \"draft\"" in cron.jobs_path().read_text()
+    out = cron.save_job({"old_name": "hi", "name": "hi", "when": "0 9 * * *", "prompt": "p", "mode": "open",
+                         "folder": str(tmp_path)})
+    assert out["ok"] and out["job"]["action_types"][0]["type"] == "draft" and out["job"]["free_actions"] is True
+    assert cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "Own idea", "kind": "do", "instruction": "x"}])["ok"]
+
+
+def test_any_action_may_link_to_where_its_subject_lives(cfg, jobs):
+    out = reported(cfg, actions=[{"label": "Reply", "kind": "do", "instruction": "x", "url": "https://slack.com/t",
+                                  "source": "thread"}])
+    assert out["report"]["actions"][0]["url"] == "https://slack.com/t"
+    assert not cron.report(cfg.home, "hi", "ok", "x", actions=[{"label": "R", "kind": "do", "instruction": "x",
+                                                               "url": "ftp://x"}])["ok"]
+
+
+def test_an_edit_keeps_the_job_in_its_place(cfg, jobs, tmp_path):
+    cron.add_job("later", "0 9 * * *", "p", folder=str(tmp_path))
+    cron.add_job("hi", "0 7 * * *", "edited", folder=str(tmp_path))
+    assert [j.name for j in cron.load_jobs()[0]] == ["hi", "later"]

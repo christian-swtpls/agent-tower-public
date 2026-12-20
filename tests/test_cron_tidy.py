@@ -14,8 +14,8 @@ class Tmux:
     def __init__(self):
         self.panes, self.killed = {}, []
 
-    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE):
-        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{name}", screen]
+    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand=""):
+        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{name}", screen]
 
     def __call__(self, *args):
         if args[0] == "list-panes":
@@ -71,6 +71,12 @@ def test_a_fresh_session_run_closes_once_it_reported_ok(cfg, conn, tmux):
     run(cfg, conn, tmux, 1, mode="open")
     assert tidy(cfg, tmux, T0 + 61) == ["%1"]
     assert "hourly  closed its tab @1: reported ok" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_a_tab_you_reopened_from_tower_control_is_never_closed(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="open")
+    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t⏰", "\t1\t⏰")   # @cron_by_hand
+    assert tidy(cfg, tmux, T0 + 61) == [] and tidy(cfg, tmux, T0 + 2 * 86400) == []
 
 
 def test_a_run_without_a_recorded_mode_takes_the_jobs_mode(cfg, conn, tmux):

@@ -396,3 +396,62 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-job-fold > summary { cursor: pointer; color: #9aa3b0; }
 .tc-job-fold > .tc-job-prompt { margin-top: 8px; }
 @media (max-width: 760px) { .tc-now-grid { padding-left: 4px; } }
+
+/* An open job is one framed card: the job line as its header, then Now, Runs and Job as panels split by rules.
+   A coloured edge on the left carries the job's latest state, so the card reads as one unit when scrolling. */
+.tc-job-open { margin: 10px 0; border: 1px solid #3c424c; border-left: 3px solid var(--tc-state, #5b636f); border-radius: 10px;
+  background: #14181d; overflow: hidden; }
+.tc-job-open + .tc-job { border-top: 1px solid #1f242b; }
+.tc-job-open > .tc-job-line, .tc-job-open > .tc-job-line:hover { background: #1b2027; border-bottom: 1px solid #2d333c; padding-left: 10px; }
+.tc-state-ok { --tc-state: #8fd18a; }
+.tc-state-warn { --tc-state: #f5d37a; }
+.tc-state-fail, .tc-state-failed { --tc-state: #ff8a80; }
+.tc-state-running { --tc-state: #9fc3ff; }
+.tc-job-body > .tc-panel { padding: 12px 16px 12px 33px; }
+.tc-job-body > .tc-panel + .tc-panel { border-top: 1px solid #262b33; }
+.tc-job-body > .tc-panel > .tc-sub-head:first-child { margin-top: 0; }
+.tc-job-body .tc-job-fold { margin-top: 0; }
+.tc-job-body .tc-job-facts { margin-bottom: 0; }
+.tc-job-body .tc-now-side { padding-left: 20px; border-left: 1px solid #262b33; }
+@media (max-width: 760px) {
+  .tc-job-body > .tc-panel { padding-left: 12px; }
+  .tc-job-body .tc-now-side { padding-left: 0; border-left: 0; }
+}
+.tc-needs .tc-head h2 { color: #f5d37a; }
+.tc-needs .tc-badge { padding: 0 7px; border-radius: 99px; background: #f5d37a; color: #231c05; font-size: 12px; font-weight: 700; }
+.tc-needs-none { border-color: #262b33; background: #14181d; }
+.tc-needs-none .tc-head h2 { color: #9aa3b0; }
+
+/* Mutes (🔕): a row's mute menu, muted rows folded at the bottom of Waiting on you */
+.tc-need .tc-mute { flex: none; }
+.tower-control .tc-mute-btn { font-size: 14px; opacity: .75; }
+.tc-need:hover .tc-mute-btn, .tower-control .tc-mute-btn[aria-expanded="true"] { opacity: 1; filter: none; }
+.tc-menu-title { padding: 6px 10px 4px; font-size: 11px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .05em; }
+.tc-muted-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid #3a321a; font-size: 13px; }
+.tc-muted-foot > .tc-link { color: #9aa3b0; }
+.tc-need-muted { opacity: .6; }
+.tc-need-muted .tc-dot { background: #5b636f; }
+.tc-need-until { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: #9aa3b0; font-size: 12px; }
+.tc-job-muted { font-size: 12px; opacity: .8; }
+.tc-now-item-muted { opacity: .55; }
+.tc-now-item-muted:hover { opacity: .9; }
+.tc-now-muted { margin-left: 8px; white-space: nowrap; font-size: 12px; color: #9aa3b0; }
+
+/* An action on its waiting item's row (Waiting on you, the card's Now) */
+.tc-row-acts { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tc-now-item .tc-row-acts { display: flex; margin-top: 6px; }
+.tower-control button.tc-row-act { min-height: 26px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+.tc-row-done { color: #8fd18a; font-size: 12px; white-space: nowrap; }
+.tc-need-muted .tc-row-acts { display: none; }
+/* A chosen action: spinner while its run works, then the run's answer and a link to what it made */
+.tc-spin { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border: 2px solid #9fc3ff;
+  border-right-color: transparent; border-radius: 50%; animation: tc-spin .8s linear infinite; }
+@keyframes tc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tc-spin { animation: none; } }
+.tc-choice-result { color: #c9d1d9; }
+.tc-row-done { display: inline-flex; align-items: center; gap: 2px; }
+.tc-row-gist { flex-basis: 100%; font-size: 12px; color: #9aa3b0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-need .tc-row-gist { display: none; }   /* the Waiting on you line stays one line; the card shows the gist */
+/* A job's action types, in its details */
+.tc-types { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.tc-type { padding: 1px 8px; border: 1px solid #3c424c; border-radius: 6px; cursor: help; }
