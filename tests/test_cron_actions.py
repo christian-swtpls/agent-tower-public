@@ -224,6 +224,28 @@ def test_a_do_choice_is_typed_into_the_runs_open_tab(cfg, jobs, monkeypatch):
     assert cron_tidy.ACTION_PROMPT and text.startswith(cron_tidy.ACTION_PROMPT)
 
 
+def test_a_tab_whose_agent_predates_the_towers_code_gets_nothing_typed_a_fresh_run_takes_it(cfg, jobs, monkeypatch):
+    reported(cfg)
+    cron.choose(cfg.home, "hi", "", "a1", now=1200.0, spawn=lambda *a: None)
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", IDLE)
+    monkeypatch.setattr(cron, "find_session", lambda db, sid: {"tmux_pane": "%7", "pid": os.getpid(), "ended_at": None}
+                        if sid == SID else None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    monkeypatch.setattr(cron, "pane_outdated", lambda pane, tmux: pane == "%7")
+    assert cron.deliver(cfg.home, cfg.db, "hi", 1, tmux, type_text=lambda *a, **k: pytest.fail("typed")) == "queued"
+    assert cron.read_state(cfg.home)["hi"]["run_requested"]
+    assert "predates the Tower's code" in "".join(cron.read_log(cfg.home, 5))
+
+
+def test_pane_outdated_compares_the_agents_start_with_the_code():
+    me = cron.process_started(os.getpid())
+    assert me and abs(me - __import__("time").time()) < 24 * 3600
+    tmux = lambda *a: str(os.getpid())
+    assert cron.pane_outdated("%1", tmux) == (me < cron.code_time())
+    assert cron.pane_outdated("%1", lambda *a: "") is False   # no pane pid: type as before
+
+
 def test_with_the_tab_closed_a_fresh_run_is_queued_and_gets_the_choice(cfg, jobs, tmp_path, monkeypatch):
     reported(cfg)
     cron.choose(cfg.home, "hi", "", "a1", text="be friendly", now=1200.0, spawn=lambda *a: None)

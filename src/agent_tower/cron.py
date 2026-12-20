@@ -2532,6 +2532,9 @@ def deliver(home: Path, db_path: Path, name: str, n: int, tmux: Tmux = run_tmux,
                     if isinstance(r.get("report"), dict) and _num(r["report"].get("at")) == d.get("run_at")), None)
         session = (run or {}).get("session")
     pane = open_pane_of(find_session(db_path, session), tmux) if session else None
+    if pane and pane_outdated(pane, tmux):   # its agent talks to the Tower with code from before the last update
+        write_log(home, name, f"decision #{n}: its run's tab {pane} predates the Tower's code, so a fresh run takes it")
+        pane = None
     if pane:
         if type_text is None:
             from .tabs import send_when_idle as type_text
@@ -2545,6 +2548,40 @@ def deliver(home: Path, db_path: Path, name: str, n: int, tmux: Tmux = run_tmux,
     write_log(home, name, f"decision #{n}: " + ("a fresh run is queued with it" if out.get("ok") else
                                                  f"left for the next run ({out.get('error')})"))
     return "queued" if out.get("ok") else "gone"
+
+
+CODE_FILES = ("cron.py", "mcp_server.py")   # what a run's MCP server loaded once, at its start
+
+
+def code_time() -> float:
+    """When the code a run talks to the Tower with last changed (an update rewrites these files)."""
+    here = Path(__file__).parent
+    return max((here / f).stat().st_mtime for f in CODE_FILES if (here / f).exists())
+
+
+def process_started(pid: int) -> float | None:
+    """A process's start, as a unix time (from /proc), or None."""
+    try:
+        ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        boot = next(float(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                    if line.startswith("btime "))
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def pane_outdated(pane: str, tmux: Tmux = run_tmux) -> bool:
+    """A tab whose agent started before the Tower's code last changed: its MCP server still runs the old code (it may
+    refuse today's config, or not know a new field), so nothing should be typed into it for the Tower."""
+    try:
+        pid = int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+    started = process_started(pid)
+    try:
+        return started is not None and started < code_time()
+    except (OSError, ValueError):
+        return False
 
 
 def _spawn(*args: str) -> None:

@@ -920,7 +920,8 @@
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
       const own = (job.job_actions ?? []).filter(a => a.state === 'open' && a.kind !== 'link').length   // a link waits on nobody
-      const shown = (job.focusons ?? []).filter(f => f.shown)
+      // Only what is the user's move: open ones (muted ones fold). Working and done ones live under their patrol's line.
+      const shown = (job.focusons ?? []).filter(f => f.state === 'open' || f.state === 'muted')
       if (own && !job.working) {
         row(job, null, jobMute, now.status || 'warn', { text: `${own} action${own === 1 ? '' : 's'}` },
           now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
