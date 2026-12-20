@@ -1,5 +1,6 @@
 """docker/tower_update.py: live tree layout, which services restart, image-only changes, stale live code."""
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -19,7 +20,7 @@ def tu(tmp_path, monkeypatch):
     home = tmp_path / "home"
     for name, value in (("HOME", home), ("BASE", base), ("CODE", base / "code"), ("LIVE", base / "live"),
                         ("REF_FILE", base / "live-ref"), ("FOLLOW_FILE", home / ".config/agent-tower/tower-follow"),
-                        ("AUTO_STAMP", base / "auto-checked"),
+                        ("AUTO_STAMP", base / "auto-checked"), ("PLAN_FILE", base / "update-plan.json"),
                         ("IMAGE", image), ("IMAGE_BROWSER", image_browser), ("STATE", tmp_path / "state")):
         monkeypatch.setattr(module, name, value)
     # Every path the module writes must point into tmp_path: a missed one (FOLLOW_FILE was) pins the real tower
@@ -245,3 +246,65 @@ def test_live_copy_records_the_version_latest_resolved_to(tu, monkeypatch):
     run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "y")
     assert tu.main(["master"]) == 0                                   # a branch: no tag, so the commit
     assert (tu.LIVE / "version").read_text().strip() == run("rev-parse", "--short", "HEAD").stdout.decode().strip()
+
+
+def _git(code, *args):
+    return subprocess.run(("git", "-C", str(code), *args), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(code, message, files):
+    for rel, text in files.items():
+        (code / rel).write_text(text)
+    _git(code, "add", "-A")
+    _git(code, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+    return _git(code, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tu, monkeypatch):
+    """The checkout as a git repo: v0.4.0 is the image, later commits are releases the tower hasn't got."""
+    code = tu.CODE
+    _git(code, "init", "-q", "-b", "master")
+    base = _commit(code, "the image", {})
+    _git(code, "tag", "v0.4.0")
+    (tu.IMAGE / "COMMIT").write_text(f"v0.4.0-{base}")
+    monkeypatch.setattr(tu, "fetch", lambda: None)
+    return code
+
+
+def test_plan_splits_code_changes_from_image_changes(tu, repo):
+    _commit(repo, "Voice in the running session (#56)", {"browser/window_bar.py": "wb2"})
+    _commit(repo, "Dagu in the tower image (#31)", {"docker/entrypoint.sh": "e2"})
+    _commit(repo, "docs only", {"README.md": "x"})
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "work", {"src/agent_tower/app.py": "v2"})
+    _git(repo, "checkout", "-q", "master")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "feature",
+         "-m", "Merge pull request #57 from x/feature", "-m", "Cron items on the home pane")
+    _git(repo, "tag", "v0.5.0")
+    plan = tu.plan(check_image=False)
+    assert plan["running"]["image"] == "v0.4.0" and plan["running"]["follows_releases"]
+    code = plan["code"]
+    assert code["newest"] == "v0.5.0" and code["behind"] and code["blocked_by"] == []
+    # Only what tower-update brings, newest first; a merged PR is listed by its title.
+    assert [c["subject"] for c in code["changes"]] == ["Cron items on the home pane (#57)",
+                                                       "Voice in the running session (#56)"]
+    image = plan["image"]
+    assert image["behind"] and not image["required"]
+    assert [(f["path"], [c["subject"] for c in f["changes"]]) for f in image["files"]] == \
+        [("docker/entrypoint.sh", ["Dagu in the tower image (#31)"])]
+    assert json.loads(json.dumps(plan)) == plan
+
+
+def test_plan_marks_a_required_image(tu, repo):
+    _commit(repo, "Needs the new image", {"docker/image-level": "2\n"})
+    _git(repo, "tag", "v0.5.0")
+    plan = tu.plan(check_image=False)
+    assert plan["code"]["blocked_by"] == ["docker/image-level"]
+    assert plan["image"]["required"] and plan["image"]["files"][0]["path"] == "docker/image-level"
+
+
+def test_plan_up_to_date(tu, repo):
+    plan = tu.plan(check_image=False)
+    assert not plan["code"]["behind"] and plan["code"]["changes"] == []
+    assert not plan["image"]["behind"] and plan["image"]["files"] == []

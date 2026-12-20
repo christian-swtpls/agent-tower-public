@@ -271,21 +271,23 @@
     }
     if (showing) draw()
   }
-  // ---- "Pull newest master": tower-update in the Tower image, run by the window bar (POST /tower) -------------
-  let update = null          // { available, ref, running, log, at } from /tower?part=update
+  // ---- Updates: the plan from `tower-update --plan` (window bar, /tower?part=update) and the Update button ------
+  // Two kinds: tower code (tower-update, sessions keep running) and the image (recreate the container, ends sessions).
+  let update = null          // { available, running, log, at, plan, checking }
   let updateTimer
-  async function loadUpdate() {
+  async function loadUpdate(refresh) {
     try {
-      const response = await fetch('/tower?part=update', { cache: 'no-store' })
+      const response = await fetch('/tower?part=update' + (refresh ? '&refresh=1' : ''), { cache: 'no-store' })
       if (response.ok) update = await response.json()
     } catch {}
     window.clearTimeout(updateTimer)
-    if (update?.running && showing) updateTimer = window.setTimeout(async () => { await loadUpdate(); draw() }, 2000)
+    if ((update?.running || update?.checking) && showing)
+      updateTimer = window.setTimeout(async () => { await loadUpdate(); draw() }, 2000)
   }
-  async function pullMaster() {
+  async function runUpdate(ref) {
     try {
       const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update' }) })
+        body: JSON.stringify({ action: 'update', ref }) })
       const body = await response.json().catch(() => ({}))
       update = body.available === undefined ? { ...update, log: [body.error || 'The Tower did not answer'] } : body
       if (!response.ok && body.error) update.log = [...(update.log || []), body.error]
@@ -297,16 +299,91 @@
     await loadUpdate()
     draw()
   }
-  function updateRow() {
-    if (!update?.available) return null
-    const last = update.log?.length ? update.log[update.log.length - 1] : ''
+  function changeList(changes, limit = 6) {
+    if (!changes?.length) return null
+    return h('ul', { class: 'tc-changes' },
+      changes.slice(0, limit).map(c => h('li', {}, h('span', {}, c.subject), h('span', { class: 'tc-age' }, ago(c.at)))),
+      changes.length > limit ? h('li', { class: 'tc-muted' }, `+ ${changes.length - limit} more`) : null)
+  }
+  function lastLog() {
+    const last = update?.log?.length ? update.log[update.log.length - 1] : ''
+    if (!last || last.startsWith('$ ')) return update?.running ? h('div', { class: 'tc-muted tc-update-log' }, 'Updating…') : null
     const failed = /error|fail|refus|cannot|could not|nothing switched/i.test(last)
-    return [h('dt', {}, 'Update'), h('dd', {},
-      button(update.running ? 'Pulling…' : `Pull newest ${update.ref}`, update.running ? null : pullMaster, 'tc-small',
-        `Runs tower-update ${update.ref}: the tower then runs ${update.ref} and follows it`),
-      last ? h('div', { class: failed ? 'tc-bad-text tc-update-log' : 'tc-muted tc-update-log' },
-        last.replace(/^\[tower-update\] /, ''), update.at && !update.running ? ` · ${ago(update.at)}` : '')
-        : null)]
+    return h('div', { class: failed ? 'tc-bad-text tc-update-log' : 'tc-muted tc-update-log' },
+      'Last update: ', last.replace(/^\[tower-update\] /, ''), update.at && !update.running ? ` · ${ago(update.at)}` : '')
+  }
+  // Code: what runs and what it follows. A tower pinned to a tag or branch gets no release by itself.
+  function codeRows(tower) {
+    const plan = update?.plan
+    const run = plan?.running
+    const version = run?.version || tower?.ref || 'unknown'
+    const follows = run ? run.follows : tower?.follows
+    const pinned = run ? !run.follows_releases : follows && follows !== 'latest'
+    return [h('dt', {}, 'Code'), h('dd', {}, version,
+      run?.commit && run.commit !== version ? h('span', { class: 'tc-muted' }, ` · ${run.commit}`) : null,
+      h('div', { class: pinned ? 'tc-warn tc-sub-line' : 'tc-muted tc-sub-line' },
+        !follows ? 'follows nothing: updates only by hand'
+          : pinned ? `pinned to ${follows}: releases don't arrive by themselves`
+          : 'follows releases: a new one arrives within the hour'))]
+  }
+  // Code update: the newest release's changes to tower code. No restart of tmux or Chrome; sessions keep running.
+  function codeUpdateRows() {
+    const plan = update?.plan
+    if (!update?.available) return null
+    if (!plan) return [h('dt', {}, 'Code update'), h('dd', { class: 'tc-muted' }, update.checking ? 'Checking…' : 'not checked yet')]
+    const code = plan.code
+    if (!code) return [h('dt', {}, 'Code update'), h('dd', { class: 'tc-bad-text' }, plan.error || 'no release found')]
+    const run = plan.running || {}
+    const head = !code.behind
+      ? h('span', { class: 'tc-good' }, run.version === code.newest ? `up to date (${code.newest})` : `has everything in ${code.newest}`)
+      : code.blocked_by?.length
+        ? h('span', { class: 'tc-bad-text' }, `${code.newest} needs the new image first (${code.blocked_by.join(', ')})`)
+        : h('span', { class: 'tc-warn' }, `${code.newest}: ${code.changes.length || 'no'} change${code.changes.length === 1 ? '' : 's'} to tower code · no restart, sessions keep running`)
+    const canRun = code.behind && !code.blocked_by?.length
+    const label = update.running ? 'Updating…' : run.follows_releases ? `Update to ${code.newest} now` : `Update to ${code.newest} and follow releases`
+    return [h('dt', {}, 'Code update'), h('dd', {}, head,
+      code.behind ? changeList(code.changes) : null,
+      canRun || (!code.behind && !run.follows_releases)
+        ? button(canRun ? label : 'Follow releases', update.running ? null : () => runUpdate('latest'), 'tc-small',
+          'Runs tower-update latest: switches to the newest release, restarts only the changed services, '
+          + 'and follows releases from then on')
+        : null,
+      lastLog())]
+  }
+  // Image: what only a new image brings. Required when tower-update refuses newer releases without it.
+  function imageRows() {
+    const img = update?.plan?.image
+    if (!img) return null
+    if (!img.behind) return [h('dt', {}, 'Image'), h('dd', {}, img.current, h('span', { class: 'tc-muted' }, ' · nothing waiting for a new image'))]
+    const byCommit = new Map()
+    for (const f of img.files) for (const c of f.changes) {
+      const row = byCommit.get(c.sha) || { ...c, files: [] }
+      row.files.push(f.path.replace(/^docker\//, ''))
+      byCommit.set(c.sha, row)
+    }
+    const changes = [...byCommit.values()].sort((a, b) => b.at - a.at)
+    const command = `docker pull ${img.image}`
+    return [h('dt', {}, 'Image'), h('dd', {}, img.current, ' → ', img.newest, ' ',
+      h('span', { class: 'tc-pill ' + (img.required ? 'tc-pill-bad' : 'tc-pill-muted') }, img.required ? 'required' : 'optional'),
+      h('span', { class: 'tc-muted' }, img.published === true ? ' · published' : img.published === false ? ' · CI is still building it' : ''),
+      h('div', { class: 'tc-muted tc-sub-line' }, img.required
+        ? 'tower-update refuses newer releases until the container runs the new image'
+        : 'tower code updates keep working; these start-up changes wait for the next image'),
+      h('ul', { class: 'tc-changes' }, changes.slice(0, 6).map(c => h('li', {},
+        h('span', {}, c.subject, h('span', { class: 'tc-muted' }, ` · ${c.files.join(', ')}`)), h('span', { class: 'tc-age' }, ago(c.at)))),
+        changes.length > 6 ? h('li', { class: 'tc-muted' }, `+ ${changes.length - 6} more`) : null),
+      h('details', { class: 'tc-image-how' }, h('summary', {}, 'How to move to it (ends running sessions)'),
+        h('p', { class: 'tc-muted' }, 'On the host: pull the image, then recreate the container with it ',
+          '(TOWER_IMAGE in .env or compose.yaml, then docker compose up -d). Files and logins stay in the volume.'),
+        h('code', { class: 'tc-command' }, command),
+        button('Copy', () => navigator.clipboard?.writeText(command), 'tc-small')))]
+  }
+  function checkedLine() {
+    const plan = update?.plan
+    if (!update?.available) return null
+    return h('p', { class: 'tc-muted tc-checked' },
+      update.checking ? 'Checking for updates…' : plan ? `Checked ${ago(plan.checked_at)} · ` : '',
+      update.checking ? null : h('a', { href: '#', class: 'tc-link', onclick: e => { e.preventDefault(); loadUpdate(true).then(draw) } }, 'Check now'))
   }
 
   function needs() {
@@ -482,14 +559,16 @@
       tokensCard()),
       h('div', { class: 'tc-stack' },
       card('Tower', null, h('dl', { class: 'tc-dl' },
-        h('dt', {}, 'Code'), h('dd', {}, tower?.ref || 'unknown',
-          tower?.follows && tower.follows !== tower.ref ? h('span', { class: 'tc-muted' }, ` (follows ${tower.follows})`) : null),
-        tower?.update ? [h('dt', {}, 'Release'), h('dd', { class: 'tc-warn' }, `${tower.update.item}: ${tower.update.detail}`)] : null,
-        updateRow(),
+        codeRows(tower),
+        // Without tower-update (not a tower image) the home pane's release check is all there is.
+        !update?.available && tower?.update ? [h('dt', {}, 'Release'), h('dd', { class: 'tc-warn' }, `${tower.update.item}: ${tower.update.detail}`)] : null,
+        codeUpdateRows(),
+        imageRows(),
         h('dt', {}, 'Seed'), h('dd', {}, (tower?.seeds ?? []).map(s => `${s.name} @ ${s.ref}`).join(' · ') || 'no seed'),
         h('dt', {}, 'Sign-ins'), h('dd', {}, (home.access ?? []).length ? (home.access).map(a => h('span', {
           class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))
-          : h('span', { class: 'tc-muted' }, 'not checked yet (the terminal home pane checks them)')))),
+          : h('span', { class: 'tc-muted' }, 'not checked yet (the terminal home pane checks them)'))),
+        checkedLine()),
       subscriptionsCard(home.subscriptions),
       card('Cron', jobs.length ? `${jobs.length} job${jobs.length === 1 ? '' : 's'}` : 'no jobs',
         upcoming.length ? h('ul', { class: 'tc-list' }, upcoming.slice(0, 4).map(j => h('li', {},

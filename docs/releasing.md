@@ -13,6 +13,12 @@ Read this before you tag a release or change `docker/Dockerfile` or `.github/wor
 
 `tower-update` refuses a version whose code can't run on the running image, so it is safe to try.
 
+**What is waiting, per tower:** Tower control's Tower card (or `tower-update --plan`, JSON) shows both kinds apart:
+*Code update* lists the newest release's changes to tower code (sessions keep running; its button runs
+`tower-update latest`, which also turns following releases back on), and *Image* lists the commits that only a new
+image brings, with the files they touched, marked **required** (a blocking file: tower-update refuses newer releases)
+or **optional**, and whether CI has published that image yet. A tower pinned to a tag or branch says so.
+
 **Raise `docker/image-level` by one when tower code needs something only a new image has**: a file the new
 `entrypoint.sh` writes and the `Caddyfile` imports, say, or a new system package. Nothing else tells running towers.
 If the code can check for it and do without, do that instead: raising the level stops updates on every tower until

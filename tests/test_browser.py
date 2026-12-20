@@ -1164,8 +1164,10 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
 
 
-def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
+def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: None)
     status, body = window_bar.start_update()
     assert status == HTTPStatus.SERVICE_UNAVAILABLE and "image" in body["error"]   # a host install has none
@@ -1175,14 +1177,14 @@ def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
     script.chmod(0o755)
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: str(script))
     status, body = window_bar.start_update()
-    assert status == HTTPStatus.ACCEPTED and body["running"] and body["ref"] == "master"
+    assert status == HTTPStatus.ACCEPTED and body["running"]
     assert window_bar.start_update()[0] == HTTPStatus.CONFLICT          # no second run while one goes
     for _ in range(50):
         if not window_bar.update_state()["running"]:
             break
         time.sleep(0.1)
     state = window_bar.update_state()
-    assert not state["running"] and state["log"][-1] == "[tower-update] now on master (abc1234)"
+    assert not state["running"] and state["log"][-1] == "[tower-update] now on latest (abc1234)"
 
 
 def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(tmux, monkeypatch, tmp_path):
@@ -1471,3 +1473,33 @@ def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
     voice_pane["screen"] = "✻ Thinking… (esc to interrupt)\n"
     assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
     assert keys(voice_pane["calls"]) == [("Escape",)]
+
+
+def test_update_button_runs_releases_only(monkeypatch, tmp_path):
+    """Tower control's Update button: latest or a release tag, never a branch (that pins the tower to it)."""
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    assert window_bar.start_update("master")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.start_update("v0.7.90; rm -rf ~")[0] == HTTPStatus.BAD_REQUEST
+    status, state = window_bar.start_update("latest")
+    assert status == HTTPStatus.ACCEPTED and ["tower-update", "latest"] in spawned
+    # No plan yet: one is made in the background, and the page shows "Checking…".
+    assert ["tower-update", "--plan"] in spawned and state["checking"] and state["plan"] is None
+
+
+def test_update_plan_is_reused_until_stale(monkeypatch, tmp_path):
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    (tmp_path / "update-plan.json").write_text(json.dumps({"checked_at": time.time(), "code": {"newest": "v1.0.0"}}))
+    state = window_bar.update_state()
+    assert state["plan"]["code"]["newest"] == "v1.0.0" and not state["checking"] and spawned == []
+    window_bar.update_state(refresh=True)
+    assert spawned == [["tower-update", "--plan"]]
