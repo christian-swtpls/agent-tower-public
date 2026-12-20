@@ -1177,7 +1177,6 @@
         h('div', { class: 'tc-now-grid tc-panel' }, nowBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
         jobDetails(job))
         : focusonList(job),
-      open ? null : reportCard(job),
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
@@ -1205,7 +1204,23 @@
   // their actions, so a muted one can be acted on where the patrol is.
   function focusonList(job) {
     const list = (job.focusons ?? []).filter(f => f.shown)
-    return list.length ? h('ul', { class: 'tc-now-list tc-job-focusons' }, list.map(f => focusonRow(job, f))) : null
+    return list.length ? h('ul', { class: 'tc-fline-list' }, list.map(f => focusonLine(job, f))) : null
+  }
+  // One line per focuson under its patrol: state, what, one link. Open ones are acted on in their card up top.
+  const LINE_ICON = { open: '●', muted: '🔕', working: '⟳', done: '✓' }
+  function focusonLine(job, f) {
+    const r = f.result ?? {}
+    const go = f.state === 'open' ? h('button', { type: 'button', class: 'tc-link', onclick: stop(() => {
+        cardsOpen.add(job.name + '\t' + f.id); draw()
+        view.querySelector('.tc-needs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }) }, 'act ↑')
+      : f.state === 'done' && r.link ? extLink(r.link, 'open ↗')
+      : f.state === 'muted' ? h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, f.id, { minutes: 0 })) }, 'unmute')
+      : null
+    return h('li', { class: 'tc-fline tc-fline-' + f.state, title: [f.what, f.why, r.summary].filter(Boolean).join('\n') },
+      h('span', { class: 'tc-fline-icon', 'aria-label': f.state }, LINE_ICON[f.state] ?? '·'),
+      h('span', { class: 'tc-fline-what' }, f.what),
+      f.state === 'done' && r.summary ? h('span', { class: 'tc-fline-result' }, r.summary) : null,
+      go)
   }
   function focusonRow(job, f) {
     const muted = f.state === 'muted'

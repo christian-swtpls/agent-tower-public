@@ -532,3 +532,14 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-card-more { font-size: 12px; }
 .tc-card:not(.tc-card-expanded):hover { border-color: #4b5262; }
 .tc-chips-label { font-size: 12px; margin-right: 2px; }
+/* the Patrols list: one line per focuson */
+.tc-fline-list { list-style: none; margin: 2px 0 6px 28px; padding: 0; }
+.tc-fline { display: flex; align-items: baseline; gap: 8px; font-size: 13px; padding: 2px 0; min-width: 0; }
+.tc-fline-icon { width: 14px; flex: none; text-align: center; color: #e3b341; }
+.tc-fline-done .tc-fline-icon { color: #4fbf6a; }
+.tc-fline-working .tc-fline-icon { color: #6e8ec9; }
+.tc-fline-what { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #c9d1d9; }
+.tc-fline-done .tc-fline-what, .tc-fline-muted .tc-fline-what { color: #8b949e; }
+.tc-fline-result { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #8b949e; }
+.tc-fline-result::before { content: '→ '; }
+.tc-fline .tc-link, .tc-fline a { flex: none; font-size: 12px; }
