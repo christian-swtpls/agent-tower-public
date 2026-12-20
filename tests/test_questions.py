@@ -323,6 +323,58 @@ def test_codex_is_found_behind_its_node_launcher(pane, monkeypatch, foreground, 
     assert tabs.agent_in("%5") == agent
 
 
+@pytest.mark.parametrize("command, foreground, seen, agent", [
+    ("bash", {"bash", "claude"}, "claude", "claude"),   # handover.sh: bash -c 'claude …; exec bash'
+    ("zsh", {"zsh", "codex"}, "codex", "codex"),
+    ("bash", {"bash"}, "bash", None),                    # a plain shell is no agent
+    ("bash", {"bash", "sleep"}, "bash", None),
+    ("node", {"node", "codex"}, "codex", "codex"),       # unchanged
+    ("node", {"node", "claude"}, "node", None),
+])
+def test_an_agent_is_found_behind_the_shell_that_started_it(pane, monkeypatch, command, foreground, seen, agent):
+    pane["command"] = command
+    monkeypatch.setattr(tabs, "_foreground", lambda tty: foreground)
+    assert tabs.command_in("%5") == seen
+    assert tabs.agent_in("%5") == agent
+
+
+def test_a_claude_behind_bash_is_an_agent_for_the_tab_the_browser_bar_and_cron_jobs(monkeypatch):
+    """A real process tree on a real terminal: `bash -c 'claude; exec bash'` keeps claude in bash's process group."""
+    import os
+    import pty
+    import shutil
+    import tempfile
+    from agent_tower import cron
+    with tempfile.TemporaryDirectory() as folder:
+        claude = Path(folder) / "claude"
+        shutil.copy(shutil.which("sleep"), claude)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execv(shutil.which("bash"), ["bash", "-c", f"echo up; {claude} 30; exec bash"])
+        try:
+            os.read(fd, 10)
+            tty = os.readlink(f"/proc/{pid}/fd/0")
+            for _ in range(50):
+                if "claude" in tabs._foreground(tty):
+                    break
+                tabs.time.sleep(.05)
+
+            def tmux(*args):
+                return {"#{pane_tty}": tty, "#{pane_id}\t#{pane_current_command}": "%5\tbash",
+                        "#{pane_current_command}\t#{pane_tty}": f"bash\t{tty}\nbash\t/dev/null",
+                        "#{window_id}\t#{@name_locked}\t#{window_name}": "@1\t\twork"}.get(args[-1], "bash") + "\n"
+            monkeypatch.setattr(tabs, "tmux", tmux)
+            monkeypatch.setattr(window_bar, "run_tmux", tmux)
+            assert tabs.command_in("%5") == "claude" and tabs.window_of("%5")["agents"] == 1
+            assert cron.pane_command("%5", tmux) == "claude"
+            assert window_bar.agent_behind("%5", "bash") == "claude"
+            assert window_bar.agent_behind("%5", "node") == "node"
+        finally:
+            os.killpg(os.getpgid(pid), 9)
+            os.waitpid(pid, 0)
+            os.close(fd)
+
+
 def test_a_codex_behind_node_is_an_agent_for_the_tab_the_browser_bar_and_cron_jobs(monkeypatch):
     """A real process tree on a real terminal: a `node` in front with a child called `codex`, as npm starts it."""
     import os
@@ -363,3 +415,32 @@ def test_a_codex_behind_node_is_an_agent_for_the_tab_the_browser_bar_and_cron_jo
             os.killpg(os.getpgid(pid), 9)
             os.waitpid(pid, 0)
             os.close(fd)
+
+
+class Pushes:
+    """Stands in for agent_tower.push: records the question pushes ask_for starts."""
+    def __init__(self):
+        self.sent = []
+
+    def after_questions(self, key, body):
+        self.sent.append((key, body))
+
+
+def test_ask_user_pushes_only_questions_it_did_not_show_before(conn, pane):
+    pushes = Pushes()
+    assert questions.ask_for(conn, "s1", [DEPLOY, ALERT], push=pushes)["ok"]
+    assert pushes.sent == [("s1", "2 questions for you · Deploy: When should it go out?")]
+    questions.ask_for(conn, "s1", [DEPLOY, ALERT], replace=True, push=pushes)   # the same set again
+    questions.ask_for(conn, "s1", [ALERT], push=pushes)                         # already open
+    assert len(pushes.sent) == 1
+    questions.ask_for(conn, "s1", [CHECKS], push=pushes)                        # one more: the push names it
+    assert pushes.sent[-1] == ("s1", "3 questions for you · Checks: Which checks?")
+    questions.ask_for(conn, "s1", [], replace=True, push=pushes)                # withdrawn
+    assert len(pushes.sent) == 2
+
+
+def test_the_push_text_is_short_and_skips_a_title_made_from_the_question(conn, pane):
+    pushes = Pushes()
+    questions.ask_for(conn, "s1", ["Ship it? " + "very " * 100 + "long"], push=pushes)
+    body = pushes.sent[0][1]
+    assert body.startswith("1 question for you · Ship it? very") and len(body) <= 140 and body.endswith("…")

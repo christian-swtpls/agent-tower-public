@@ -43,10 +43,26 @@ def tmux(*args: str) -> str:
         return ""
 
 
+SHELLS = ("bash", "sh", "zsh", "dash")
+
+
 def command_in(pane: str) -> str:
-    """The pane's foreground command, with Codex seen behind its launcher."""
+    """The pane's foreground command, with an agent seen behind its launcher or the shell that started it."""
     command = tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip()
-    return behind_node(tmux("display", "-p", "-t", pane, "#{pane_tty}").strip()) if command == "node" else command
+    if command != "node" and command not in SHELLS:
+        return command
+    return agent_behind(command, tmux("display", "-p", "-t", pane, "#{pane_tty}").strip())
+
+
+def agent_behind(command: str, tty: str) -> str:
+    """The agent tmux can't see: Codex from npm behind its `node` launcher, or an agent that a shell runs in the
+    shell's own process group (`bash -c 'claude …; exec bash'`), where tmux reports the shell. Else `command`."""
+    if command == "node":
+        return behind_node(tty)
+    if command in SHELLS and tty:
+        foreground = _foreground(tty)
+        return next((agent for agent in AGENTS if agent in foreground), command)
+    return command
 
 
 def behind_node(tty: str) -> str:
@@ -72,7 +88,7 @@ def window_of(pane: str) -> dict | None:
         return None
     rows = (line.partition("\t") for line in
             tmux("list-panes", "-t", parts[0], "-F", "#{pane_current_command}\t#{pane_tty}").splitlines())
-    commands = [behind_node(tty) if command == "node" else command for command, _, tty in rows]
+    commands = [agent_behind(command, tty) for command, _, tty in rows]
     return {"id": parts[0], "locked": parts[1] == "1", "name": parts[2],
             "agents": sum(1 for c in commands if c in AGENTS)}
 

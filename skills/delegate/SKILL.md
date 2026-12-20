@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Hand a piece of work to a NEW Claude tab (its own tmux window and session) with a written brief, then supervise it - relay the user's decisions, check its proof yourself, and report the result. Only with the user's yes: use it when the user says /delegate, "delegate this", "put a tab on it", "spin up an agent for", "hand this to a new session", or agreed when you offered a tab. Otherwise use a standard subagent (the Agent tool), even for long work; you may offer a tab in one line, but never open one unasked.
+description: Hand a piece of work to a NEW Claude tab (its own tmux window and session, grouped with yours) with a written brief, then supervise it - relay the user's decisions, check its proof yourself, and report the result. Only when the user wants to watch or step in on that work, and only with their yes: use it when the user says /delegate, "delegate this", "put a tab on it", "spin up an agent for", "hand this to a new session", or agreed when you offered a tab. Everything else goes to a built-in subagent (the Agent tool), even long or multi-step work; never open a tab unasked, and no other skill or script opens agent tabs.
 ---
 
 # /delegate [what]
@@ -9,10 +9,12 @@ One session stays the **supervisor** (it talks to the user); each delegated task
 session in a new tmux window that the user can watch and type into. Unlike a subagent it runs for hours, keeps its own
 context, survives your turn ending, and shows up in the tower like any other session.
 
-**A tab only with the user's yes.** Open one only when the user asked for it (`/delegate`, "put a tab on it", …) or
-said yes when you offered one. Everything else goes to a standard subagent (the Agent tool), even long or multi-step
-work. When a tab would clearly suit better (work that runs for hours, waits on builds or deploys, or needs the user's
-eye later), offer it in one line and wait for the answer; don't open it in the same turn.
+**A tab only when the user wants to watch or step in, and only with their yes.** That is the one reason for a tab
+over a subagent: the user wants to look at that work live or type into it. Open one only when the user asked for it
+(`/delegate`, "put a tab on it", …) or said yes when you offered one. Everything else goes to a built-in subagent (the
+Agent tool), even long or multi-step work, or a follow-up issue. Offer a tab rarely: only when the user would clearly
+want to look or intervene (a visible change they will judge, a long deploy they may stop), in one line, and wait for
+the answer; don't open it in the same turn. Agents opened far too many tabs before this rule (owner, 2026-12-19).
 
 ## 1. Write the brief
 
@@ -27,7 +29,8 @@ the tab with it. Every brief has:
   merge), quote their words and the date, and say what is still NOT approved ("no prod", "no merge until I relay the
   go"). A tab must never infer permission; it only has what the brief or a later relayed message says.
 - **Rules** of the repo it works in (or "read CLAUDE.md first"), and what it must never do (print secrets, touch prod,
-  close other people's tabs).
+  close other people's tabs, open tabs of its own: a delegated tab never delegates further unless the user says so in
+  that tab).
 - **Neighbours:** other tabs touching the same files, by name, with "SendMessage them before editing shared files".
 - **The deliverable and the proof:** what "done" looks like (a PR with screenshots, an artifact page, an issue on the
   board) and how to report it.

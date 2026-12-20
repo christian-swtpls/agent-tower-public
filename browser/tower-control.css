@@ -78,6 +78,7 @@
 .tc-seg { display: inline-flex; align-self: flex-start; border: 1px solid #3c424c; border-radius: 8px; overflow: hidden; }
 .tc-seg button { border: 0; background: #0f1115; color: #b9bec6; padding: 8px 14px; font: 600 13px system-ui, sans-serif; cursor: pointer; }
 .tc-seg button[aria-pressed="true"] { background: #2b3a2a; color: #b6e3a8; }
+.tc-seg .tc-seg-input { border: 0; border-left: 1px solid #3c424c; border-radius: 0; background: #0f1115; color: #e6e9ee; padding: 8px 10px; width: 14ch; font: 13px ui-monospace, monospace; }
 .tc-check { flex-direction: row !important; align-items: center; gap: 8px !important; }
 .tc-check input { width: 18px; height: 18px; }
 .tc-form-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -122,6 +123,7 @@
 }
 
 /* Sub-tabs and the sections other than Cron */
+.tc-nav button { flex: none; }   /* a narrow screen scrolls the sub-tabs rather than squeezing one onto the next */
 .tc-nav .tc-count { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: #262b33; color: #b9bec6; font-size: 11px; }
 .tc-nav button.tc-nav-alert::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px;
   border-radius: 50%; background: #ff6b5e; vertical-align: 2px; }
@@ -176,6 +178,17 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-bird { width: 60px; height: 48px; image-rendering: pixelated; border-radius: 8px; background: #1b1e24; flex: none; }
 .tc-top h1 { flex: 1; }
 .tc-update-log { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.tc-sub-line { margin-top: 2px; font-size: 12px; }
+.tc-changes { list-style: none; margin: 6px 0; padding: 0 0 0 10px; border-left: 2px solid #3a4250; font-size: 13px; }
+.tc-changes li { display: flex; gap: 10px; justify-content: space-between; padding: 2px 0; }
+.tc-changes .tc-age { flex: none; }
+.tc-pill { display: inline-block; padding: 0 7px; border-radius: 99px; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.tc-pill-bad { background: #ff8a80; color: #2a0c09; }
+.tc-pill-muted { background: #3a4250; color: #d6dbe3; }
+.tc-image-how summary { cursor: pointer; color: #9aa3b0; font-size: 12px; }
+.tc-image-how p { margin: 6px 0; }
+.tc-command { display: block; margin: 4px 0 6px; padding: 6px 8px; border-radius: 6px; background: #15181d; font-size: 12px; overflow-wrap: anywhere; }
+.tc-checked { margin: 10px 0 0; font-size: 12px; }
 /* Overview: recent sessions under what needs you */
 .tc-subhead { margin: 14px 0 2px; font-size: 13px; font-weight: 600; color: #9aa3b0; }
 .tc-age .tc-tokens { display: block; margin-top: 2px; }
@@ -253,3 +266,203 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 }
 /* Three-column lists (open cron tabs, a job's previous runs): the last column is text and wraps. */
 .tc-log.tc-runs td:last-child { width: auto; white-space: normal; }
+.tc-form .tc-seg { flex-wrap: wrap; }
+
+/* Cron: Needs you, one line per job, grouped runs, the run log in one line */
+.tc-dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #5b636f; }
+.tc-dot-ok { background: #8fd18a; }
+.tc-dot-warn { background: #f5d37a; }
+.tc-dot-fail, .tc-dot-failed { background: #ff8a80; }
+.tc-dot-none { background: #5b636f; }
+.tc-dot-paused { background: none; border: 2px solid #7d8590; width: 6px; height: 6px; }
+.tc-dot-running { background: #9fc3ff; animation: tc-pulse 1.4s ease-in-out infinite; }
+@keyframes tc-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .tc-dot-running { animation: none; } }
+.tc-report-running { color: #9fc3ff; }
+.tc-report-paused, .tc-report-none { color: #9aa3b0; }
+.tc-needs { margin-bottom: 24px; border: 1px solid #5a4b22; background: #1d1a12; border-radius: 12px; padding: 10px 14px; }
+.tc-need-list, .tc-jobs, .tc-groups, .tc-group-runs { list-style: none; margin: 0; padding: 0; }
+.tc-need { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 14px; }
+.tc-need .tc-dot { align-self: center; }
+.tc-need-word { white-space: nowrap; font-weight: 600; }
+.tc-need-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9d1d9; }
+.tc-jobs { border-top: 1px solid #1f242b; }
+.tc-job { border-bottom: 1px solid #1f242b; }
+.tc-job.tc-paused .tc-job-line { opacity: .65; }
+.tc-job-line { display: grid; grid-template-columns: 10px minmax(0, 13em) minmax(0, 14.5em) minmax(0, 1fr) max-content 30px 32px;
+  align-items: center; gap: 12px; padding: 9px 4px; font-size: 14px; cursor: pointer; }
+.tc-job-line:hover, .tc-job-open > .tc-job-line { background: #161a20; }
+.tc-job-line:focus-visible { outline: 2px solid #9fd3ff; outline-offset: -2px; }
+.tc-job-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-job-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tc-job-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9d1d9; }
+.tc-job-when { white-space: nowrap; color: #9aa3b0; font-size: 13px; }
+.tc-menu { position: relative; justify-self: end; }
+.tc-menu-btn { width: 30px; height: 28px; border-radius: 7px; border: 1px solid transparent; background: none; color: #c9d1d9;
+  font-size: 18px; line-height: 1; cursor: pointer; }
+.tc-menu-btn:hover, .tc-menu-btn[aria-expanded="true"] { border-color: #3c424c; background: #262b33; }
+.tc-menu-list { position: absolute; right: 0; top: 32px; z-index: 5; display: flex; flex-direction: column; min-width: 130px;
+  background: #1b1f26; border: 1px solid #3c424c; border-radius: 9px; padding: 4px; box-shadow: 0 6px 20px #0008; }
+.tc-menu-list button { text-align: left; background: none; border: 0; color: #e6e9ee; padding: 7px 10px; border-radius: 6px;
+  font: 14px system-ui, sans-serif; cursor: pointer; }
+.tc-menu-list button:hover { background: #262b33; }
+.tc-job-details { padding: 4px 4px 14px 26px; font-size: 13px; }
+.tc-job-prompt { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
+.tc-job-prompt pre, .tc-notes { flex: 1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px ui-monospace, monospace;
+  color: #c9d1d9; background: #0b0d10; border: 1px solid #262b33; border-radius: 8px; padding: 8px 10px; max-height: 14em; overflow: auto; }
+.tc-job-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0 0 10px; }
+.tc-job-facts dt { color: #9aa3b0; }
+.tc-job-facts dd { margin: 0; }
+.tc-job-facts summary { cursor: pointer; color: #9fd3ff; }
+.tc-group { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; }
+.tc-group .tc-dot { align-self: center; width: 8px; height: 8px; }
+.tc-group b { white-space: nowrap; min-width: 4.5em; }
+.tc-group-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tc-group-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-group-runs { margin: 0 0 4px 18px; border-left: 1px solid #262b33; padding-left: 10px; }
+.tc-group-runs li { display: flex; gap: 10px; padding: 2px 0; }
+.tc-runlog .tc-head { gap: 14px; }
+.tc-runlog-toggle { color: #c9d1d9; text-decoration: none; }
+.tc-runlog-toggle::before { content: '▸ '; color: #9aa3b0; }
+.tc-runlog-toggle[aria-expanded="true"]::before { content: '▾ '; }
+.tc-runlog-all { font-size: 13px; }
+@media (max-width: 760px) {   /* name and status on top, the message below, the schedule last */
+  .tc-job-line { grid-template-columns: 10px minmax(0, 1fr) max-content 32px; row-gap: 2px; }
+  .tc-job-msg { grid-column: 2 / 4; grid-row: 2; }
+  .tc-job-when { grid-column: 2 / 4; grid-row: 3; }
+  .tc-job-line .tc-menu { grid-column: 4; grid-row: 1; }
+  .tc-job-line .tc-del-btn { grid-column: 4; grid-row: 2 / 4; }
+  .tc-job-details, .tc-act, .tc-fu { padding-left: 4px; }
+}
+
+/* A visible delete on each job (two steps, as in the edit form) */
+.tc-del-btn { width: 30px; height: 28px; border-radius: 7px; border: 1px solid transparent; background: none; cursor: pointer;
+  font-size: 14px; line-height: 1; opacity: .55; filter: grayscale(1); }
+.tc-del-btn:hover, .tc-del-btn[aria-expanded="true"] { opacity: 1; filter: none; border-color: #5c2b28; background: #2a1715; }
+.tc-del-btn:focus-visible { outline: 2px solid #9fd3ff; }
+.tc-del-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 4px 10px 26px; padding: 8px 12px;
+  border: 1px solid #5c2b28; background: #1f1312; border-radius: 9px; font-size: 13px; }
+.tc-del-confirm span { flex: 1; min-width: 12em; color: #e6c3bf; }
+
+/* A run's report as a card under its job: summary (folded), suggested actions, Something else…, the choice made */
+.tc-act { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 12px 26px; font-size: 13px; }
+.tc-act-summary summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: #c9d1d9; }
+.tc-act-summary summary::-webkit-details-marker { display: none; }
+.tc-act-summary summary::before { content: '▸ '; color: #9aa3b0; }
+.tc-act-summary[open] summary::before { content: '▾ '; }
+.tc-act-summary[open] summary .tc-muted { display: none; }
+.tc-act-summary pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 system-ui, sans-serif;
+  color: #d6dbe1; background: #0f1216; border: 1px solid #262b33; border-radius: 8px; padding: 8px 12px; }
+.tc-act-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.tower-control button.tc-act-btn { min-height: 32px; padding: 5px 12px; }
+.tower-control button.tc-act-btn:disabled { opacity: .45; cursor: not-allowed; text-decoration: line-through; }
+.tower-control button.tc-act-dismiss { color: #9aa3b0; }
+.tower-control button.tc-act-other { border-style: dashed; color: #b9bec6; }
+.tc-act-until { font-weight: 400; opacity: .75; font-size: 12px; }
+.tc-act-other-form { display: flex; gap: 8px; }
+.tc-act-other-form input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c;
+  background: #0b0d10; color: #e6e9ee; font: 14px system-ui, sans-serif; }
+.tc-fu { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 12px 26px; font-size: 13px; }
+.tc-fu-btn { align-self: flex-start; }
+.tower-control button.tc-fu-btn { border-style: dashed; color: #b9bec6; }
+.tc-fu-form { display: flex; gap: 8px; align-items: center; }
+.tc-fu-form input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c;
+  background: #0b0d10; color: #e6e9ee; font: 16px system-ui, sans-serif; }   /* 16px: iOS does not zoom in */
+.tower-control button.tc-fu-mic { min-width: 36px; }
+.tower-control button.tc-listening { border-color: #e5534b; color: #ffb3ae; animation: tc-listen 1.2s ease-in-out infinite; }
+@keyframes tc-listen { 50% { box-shadow: 0 0 0 4px rgba(229, 83, 75, .25); } }
+.tc-act + .tc-fu { margin-top: -4px; }
+.tc-act-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 9px;
+  border: 1px solid #5a4b22; background: #1d1a12; color: #f5d37a; }
+.tc-act-stale span { flex: 1; min-width: 12em; }
+.tc-act-done { color: #c9d1d9; }
+.tc-act-check { color: #8fd18a; font-weight: 700; margin-right: 6px; }
+.tc-act-note { margin: 0; }
+
+/* Open suggested actions: a count on the Cron sub-tab and on the ⏰ tab */
+.tc-nav .tc-badge, .phone-cron-badge { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: #f5d37a; color: #231c05;
+  font-size: 11px; font-weight: 700; }
+.phone-cron-badge { margin: 0 6px 0 4px; font-size: 10px; line-height: 15px; }
+.phone-cron-badge[hidden] { display: none; }
+
+/* "Now": the job's digest beside its actions and "Follow up…" */
+.tc-job-acts { color: #f5d37a; }
+.tc-now-grid { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 6px 4px 12px 26px; }
+.tc-now { flex: 3 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.tc-now-side { flex: 2 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.tc-now-side .tc-act, .tc-now-side .tc-fu { padding-left: 0; }
+.tc-now-head { display: flex; align-items: baseline; gap: 10px; }
+.tc-now-head h3, .tc-sub-head { margin: 0; font-size: 12px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .06em; }
+.tc-sub-head { margin: 4px 0 6px; }
+.tc-now-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; color: #e6e9ee; overflow-wrap: anywhere; }
+.tc-now-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tc-now-group { margin-top: 6px; font-size: 11px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .05em; }
+.tc-now-item { padding: 6px 10px; background: #1a1e24; border-radius: 6px; color: #c9d1d9; overflow-wrap: anywhere; }
+.tc-now-new { background: #262b33; color: #e6e9ee; }
+.tc-now-badge { display: inline-block; margin-right: 8px; padding: 0 6px; border-radius: 4px; background: #f5d37a; color: #0f1115;
+  font-size: 11px; font-weight: 700; }
+.tc-now-text { color: #c9d1d9; }
+.tc-job-fold { margin: 10px 0 8px; }
+.tc-job-fold > summary { cursor: pointer; color: #9aa3b0; }
+.tc-job-fold > .tc-job-prompt { margin-top: 8px; }
+@media (max-width: 760px) { .tc-now-grid { padding-left: 4px; } }
+
+/* An open job is one framed card: the job line as its header, then Now, Runs and Job as panels split by rules.
+   A coloured edge on the left carries the job's latest state, so the card reads as one unit when scrolling. */
+.tc-job-open { margin: 10px 0; border: 1px solid #3c424c; border-left: 3px solid var(--tc-state, #5b636f); border-radius: 10px;
+  background: #14181d; overflow: hidden; }
+.tc-job-open + .tc-job { border-top: 1px solid #1f242b; }
+.tc-job-open > .tc-job-line, .tc-job-open > .tc-job-line:hover { background: #1b2027; border-bottom: 1px solid #2d333c; padding-left: 10px; }
+.tc-state-ok { --tc-state: #8fd18a; }
+.tc-state-warn { --tc-state: #f5d37a; }
+.tc-state-fail, .tc-state-failed { --tc-state: #ff8a80; }
+.tc-state-running { --tc-state: #9fc3ff; }
+.tc-job-body > .tc-panel { padding: 12px 16px 12px 33px; }
+.tc-job-body > .tc-panel + .tc-panel { border-top: 1px solid #262b33; }
+.tc-job-body > .tc-panel > .tc-sub-head:first-child { margin-top: 0; }
+.tc-job-body .tc-job-fold { margin-top: 0; }
+.tc-job-body .tc-job-facts { margin-bottom: 0; }
+.tc-job-body .tc-now-side { padding-left: 20px; border-left: 1px solid #262b33; }
+@media (max-width: 760px) {
+  .tc-job-body > .tc-panel { padding-left: 12px; }
+  .tc-job-body .tc-now-side { padding-left: 0; border-left: 0; }
+}
+.tc-needs .tc-head h2 { color: #f5d37a; }
+.tc-needs .tc-badge { padding: 0 7px; border-radius: 99px; background: #f5d37a; color: #231c05; font-size: 12px; font-weight: 700; }
+.tc-needs-none { border-color: #262b33; background: #14181d; }
+.tc-needs-none .tc-head h2 { color: #9aa3b0; }
+
+/* Mutes (🔕): a row's mute menu, muted rows folded at the bottom of Waiting on you */
+.tc-need .tc-mute { flex: none; }
+.tower-control .tc-mute-btn { font-size: 14px; opacity: .75; }
+.tc-need:hover .tc-mute-btn, .tower-control .tc-mute-btn[aria-expanded="true"] { opacity: 1; filter: none; }
+.tc-menu-title { padding: 6px 10px 4px; font-size: 11px; font-weight: 600; color: #9aa3b0; text-transform: uppercase; letter-spacing: .05em; }
+.tc-muted-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid #3a321a; font-size: 13px; }
+.tc-muted-foot > .tc-link { color: #9aa3b0; }
+.tc-need-muted { opacity: .6; }
+.tc-need-muted .tc-dot { background: #5b636f; }
+.tc-need-until { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: #9aa3b0; font-size: 12px; }
+.tc-job-muted { font-size: 12px; opacity: .8; }
+.tc-now-item-muted { opacity: .55; }
+.tc-now-item-muted:hover { opacity: .9; }
+.tc-now-muted { margin-left: 8px; white-space: nowrap; font-size: 12px; color: #9aa3b0; }
+
+/* An action on its waiting item's row (Waiting on you, the card's Now) */
+.tc-row-acts { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tc-now-item .tc-row-acts { display: flex; margin-top: 6px; }
+.tower-control button.tc-row-act { min-height: 26px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+.tc-row-done { color: #8fd18a; font-size: 12px; white-space: nowrap; }
+.tc-need-muted .tc-row-acts { display: none; }
+/* A chosen action: spinner while its run works, then the run's answer and a link to what it made */
+.tc-spin { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border: 2px solid #9fc3ff;
+  border-right-color: transparent; border-radius: 50%; animation: tc-spin .8s linear infinite; }
+@keyframes tc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tc-spin { animation: none; } }
+.tc-choice-result { color: #c9d1d9; }
+.tc-row-done { display: inline-flex; align-items: center; gap: 2px; }
+.tc-row-gist { flex-basis: 100%; font-size: 12px; color: #9aa3b0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-need .tc-row-gist { display: none; }   /* the Waiting on you line stays one line; the card shows the gist */
+/* A job's action types, in its details */
+.tc-types { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.tc-type { padding: 1px 8px; border: 1px solid #3c424c; border-radius: 6px; cursor: help; }

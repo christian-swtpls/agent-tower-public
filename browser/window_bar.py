@@ -483,16 +483,24 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{window_name}")
+                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{window_name}")
+    learnings = learnings_available()
     for row in rows.splitlines():
-        values = row.split("\t", 9)
-        if len(values) != 10 or not re.fullmatch(r"@[0-9]+", values[0]):
+        values = row.split("\t", 11)
+        if len(values) == 12 and not re.fullmatch(r"1?", values[10]):   # an older row: a name with a tab in it
+            values = row.split("\t", 10)
+        if len(values) == 11:   # a row without @cron_by_hand (older tmux formats, test fakes)
+            values = values[:10] + [""] + values[10:]
+        if len(values) != 12 or not re.fullmatch(r"@[0-9]+", values[0]):
             continue
-        item, index, active, panes, box, command, web, ungrouped, color, name = values
+        item, index, active, panes, box, command, web, ungrouped, color, closing, by_hand, name = values
         # A sandbox tab shows its box where other tabs show their model, while the container runs.
         labels = models.get(item) or ([f"📦 {box}"] if box and command == "docker" else [])
         if update and TOWER_TAB.fullmatch(name.strip()):
             labels = [*labels, update]   # a newer tower release is out (the Tower's System tab says how)
+        if closing == "1":
+            labels = [*labels, "📝 closes after learnings"]
         if chrome_counts.get(item):
             labels = [*labels, f"🌐{chrome_counts[item]}"]   # Chrome pages its agent opened
         result.append(dict(id=item, index=index, active=active == "1", panes=int(panes), name=name,
@@ -501,8 +509,12 @@ def windows(session, viewing=False):
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCK),
+                           # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
+                           cron_by_hand=by_hand == "1",
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
                            ungrouped=ungrouped == "1",
+                           # Close with learnings: offered when the skill is installed; `closing` while it waits.
+                           learnings=learnings, closing=closing == "1",
                            color=int(color) if color in TAB_COLORS else None))
     result = group_tabs(result, _window_panes(session), pane_info())
     seen = [key for window in result if window["active"] and window["unread"] for key in window.pop("keys")]
@@ -594,6 +606,27 @@ def group_tabs(tabs, window_panes, info):
 
 
 CRON_CLOCK = "⏰"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_TAB_MAX = 48          # agent_tower.cron.TAB_MAX
+
+
+def cron_tab_name(job):
+    """A cron tab's name, as agent_tower.cron.tab_name: "⏰ <job>", cut to CRON_TAB_MAX with the ⏰ kept."""
+    text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(job).split())).strip() or "cron"
+    if text.startswith(CRON_CLOCK):
+        text = text[len(CRON_CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    text = f"{CRON_CLOCK} {text}"
+    return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
+
+
+def cron_anchor(session):
+    """The last cron tab of the session (@cron or a ⏰ name), so a new one opens beside it; None when there is none."""
+    try:
+        rows = run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    cron = [w[0] for w in (row.split("\t", 2) for row in rows if row.count("\t") >= 2)
+            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCK)]
+    return f"={session}:{cron[-1]}" if cron else None
 RUNNING_CLIP = 120
 
 
@@ -724,23 +757,38 @@ DIM_SPAN = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
 
 
+SHELLS = ("bash", "sh", "zsh", "dash")
+
+
 def behind_node(pane):
     """Codex from npm runs behind a `node` launcher, which is all tmux reports: `codex` if that is what it is.
     The same as agent_tower.tabs.behind_node, which this script can't import."""
+    return agent_behind(pane, "node")
+
+
+def agent_behind(pane, command):
+    """The agent tmux can't see: Codex behind its `node` launcher, or an agent a shell runs in its own process
+    group (`bash -c 'claude …; exec bash'`, where tmux reports the shell). Else `command`.
+    The same as agent_tower.tabs.agent_behind, which this script can't import."""
+    if command != "node" and command not in SHELLS:
+        return command
     try:
         tty = run_tmux("display", "-p", "-t", pane, "#{pane_tty}").strip().removeprefix("/dev/")
         rows = subprocess.run(["ps", "-t", tty, "-o", "stat=,comm="], capture_output=True, text=True,
                               timeout=2).stdout.splitlines() if tty else []
     except (subprocess.SubprocessError, OSError):
-        return "node"
-    foreground = {row.split(None, 1)[1].strip() for row in rows if "+" in row.split(None, 1)[0]}
-    return "codex" if "codex" in foreground else "node"
+        return command
+    foreground = {row.split(None, 1)[1].strip() for row in rows
+                  if len(row.split(None, 1)) == 2 and "+" in row.split(None, 1)[0]}
+    if command == "node":
+        return "codex" if "codex" in foreground else "node"
+    return next((agent for agent in ("claude", "codex", "opencode") if agent in foreground), command)
 
 
 def agent_is_idle(pane):
     """True when the agent is not mid-turn and its input box holds nothing but the dim placeholder."""
     command = run_tmux("display", "-p", "-t", pane, "#{pane_current_command}").strip()
-    if (behind_node(pane) if command == "node" else command) not in RENAMEABLE:
+    if agent_behind(pane, command) not in RENAMEABLE:
         return False
     screen = run_tmux("capture-pane", "-e", "-p", "-t", pane).splitlines()
     if any("esc to interrupt" in ESCAPES.sub("", line) for line in screen):
@@ -760,14 +808,18 @@ def prompt_text(pane):
 
 
 def rename_session_when_idle(pane, name, still_wanted=lambda: True, timeout=1800, settle=3):
-    """Type /rename into a Claude or Codex pane once it is idle, so it never lands in a half-typed prompt.
+    """Type /rename into a Claude or Codex pane once it is idle, so it never lands in a half-typed prompt."""
+    type_when_idle(pane, f"/rename {name}", still_wanted, timeout, settle)
+
+
+def type_when_idle(pane, command, still_wanted=lambda: True, timeout=1800, settle=3):
+    """Type `command` into a Claude or Codex pane once it is idle; True once it was sent.
 
     The agent must stay idle for `settle` seconds first: at startup Codex can show the prompt and then open a
     dialog (an update offer, say). Enter is pressed only if the command shows up in the prompt; otherwise the
     typed text is cleared and we wait again, so a stray Enter never answers a dialog.
     """
     deadline = time.monotonic() + timeout
-    command = f"/rename {name}"
     idle_since = None
     while time.monotonic() < deadline and still_wanted():
         try:
@@ -780,12 +832,127 @@ def rename_session_when_idle(pane, name, still_wanted=lambda: True, timeout=1800
                 time.sleep(0.5)   # let the slash-command popup settle before Enter
                 if (prompt_text(pane) or "").startswith(command):
                     run_tmux("send-keys", "-t", pane, "Enter")
-                    return
+                    return True
                 run_tmux("send-keys", "-t", pane, "C-u")
                 idle_since = None
         except (subprocess.SubprocessError, OSError):
-            return
+            return False
         time.sleep(1)
+    return False
+
+
+# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs, e.g. the LOLA seed's)
+# with the user still there to answer its questions in the side pane, and the tab closes once that turn is over and
+# no question is open. The window option marks the tab while it waits; "Keep tab open" unsets it and stops the wait.
+LEARNINGS_SKILL = Path.home() / ".claude/skills/learnings/SKILL.md"
+CLOSING = "@close_after_learnings"
+LEARN_CLOSE_TIMEOUT = 4 * 3600
+LEARN_START_WAIT = 60    # seconds to see the /learnings turn start before treating it as already over
+LEARN_SETTLE = 10        # seconds idle, with no open question, before the tab closes
+
+
+def learnings_available():
+    return LEARNINGS_SKILL.is_file()
+
+
+# Voice in a running session (window-bar.html, Ctrl+Option+V or 🎤): what was said goes to the tab's active pane, only
+# when an agent runs there, so dictation never runs as a shell command. The same patterns as agent_tower.push, which
+# this script can't import.
+VOICE_ACTIONS = ("send", "allow", "deny", "interrupt")
+VOICE_MAX = 4000
+PERMISSION_OPEN = re.compile(r"Do you want to")   # Claude's permission dialog
+PERMISSION_YES = re.compile(r"❯\s*1\.\s*Yes\b")   # ... with the cursor on its first option, "1. Yes"
+BUSY = re.compile(r"esc to interrupt", re.IGNORECASE)
+VOICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def voice_input(address, payload):
+    """Act on what was said in the tab at `address`: type `text` and press Enter (send), answer Claude's permission
+    question (allow: Enter on its "1. Yes", deny: Esc) or stop the running turn (interrupt: Esc).
+    Returns why it was refused, or None when done. Checks what the screen shows first, so a key never lands in a
+    dialog it wasn't meant for."""
+    kind = payload.get("voice")
+    if kind not in VOICE_ACTIONS:
+        return "Unknown voice command."
+    text = payload.get("text")
+    if kind == "send":
+        if not isinstance(text, str):
+            return "Nothing was said."
+        text = " ".join(VOICE_CONTROL.sub(" ", text).split())   # one line: a newline would send early
+        if not text:
+            return "Nothing was said."
+        if len(text) > VOICE_MAX:
+            return f"That is too long to send (over {VOICE_MAX} characters)."
+    row = run_tmux("display", "-p", "-t", address, "#{pane_id}\t#{pane_current_command}").strip()
+    pane, _, command = row.partition("\t")
+    if not PANE_ID.fullmatch(pane):
+        return "That tab is no longer available."
+    agent = agent_behind(pane, command)
+    if agent not in AGENTS:
+        return "Voice goes only to a Claude, Codex or OpenCode pane; this one runs " + (command or "nothing") + "."
+    screen = run_tmux("capture-pane", "-p", "-t", pane)
+    question = agent == "claude" and PERMISSION_OPEN.search(screen)
+    if kind == "send":
+        if question:
+            return "A permission question is open: say yes or no first."
+        run_tmux("send-keys", "-t", pane, "-l", text)
+        time.sleep(0.4)   # let the agent take the text in (a long one arrives as a paste) before Enter
+        run_tmux("send-keys", "-t", pane, "Enter")
+    elif kind in ("allow", "deny"):
+        if agent != "claude":
+            return "Yes and no answer only Claude's permission questions."
+        if not question or (kind == "allow" and not PERMISSION_YES.search(screen)):
+            return "No permission question is open in this tab." if not question else \
+                "The question's first option isn't selected: answer it in the terminal."
+        run_tmux("send-keys", "-t", pane, "Enter" if kind == "allow" else "Escape")
+    else:
+        if not BUSY.search(screen):
+            return "Nothing is running in this tab."
+        run_tmux("send-keys", "-t", pane, "Escape")
+    return None
+
+
+def claude_pane(session, window):
+    """The tab's first pane running Claude, or None."""
+    rows = run_tmux("list-panes", "-t", f"={session}:{window}", "-F", "#{pane_id}\t#{pane_current_command}")
+    for row in rows.splitlines():
+        pane, _, command = row.partition("\t")
+        if PANE_ID.fullmatch(pane) and agent_behind(pane, command) == "claude":
+            return pane
+    return None
+
+
+def learn_then_close(session, window, pane, timeout=LEARN_CLOSE_TIMEOUT, poll=2):
+    """Type /learnings into `pane`, wait until that turn is over and its questions are answered, then close the tab."""
+    address = f"={session}:{window}"
+
+    def wanted():
+        try:
+            return run_tmux("show-options", "-w", "-v", "-t", address, CLOSING).strip() == "1"
+        except (subprocess.SubprocessError, OSError):
+            return False   # the tab is gone
+
+    deadline = time.monotonic() + timeout
+    if not type_when_idle(pane, "/learnings", wanted, timeout):
+        return
+    sent, started, idle_since = time.monotonic(), False, None
+    while time.monotonic() < deadline and wanted():
+        try:
+            idle = agent_is_idle(pane)
+            if not started:
+                started = not idle or time.monotonic() - sent >= LEARN_START_WAIT
+            else:
+                tower_panes()   # refresh the hook-observed state (cached a few seconds)
+                if idle and not tab_state(session, window).get("questions"):
+                    idle_since = idle_since or time.monotonic()
+                    if time.monotonic() - idle_since >= LEARN_SETTLE:
+                        close_tab(session, window)
+                        return
+                else:
+                    idle_since = None
+        except (subprocess.SubprocessError, OSError):
+            return
+        time.sleep(poll)
 
 
 def rename_sessions_in_window(session, window, name):
@@ -793,8 +960,7 @@ def rename_sessions_in_window(session, window, name):
     still_wanted = lambda: run_tmux("display", "-p", "-t", f"={session}:{window}", "#{window_name}").strip() == name
     for row in rows.splitlines():
         pane, _, command = row.partition("\t")
-        if command == "node":
-            command = behind_node(pane)
+        command = agent_behind(pane, command)
         if command in RENAMEABLE:
             Thread(target=rename_session_when_idle, args=(pane, name, still_wanted), daemon=True).start()
         elif command == "opencode":
@@ -1229,8 +1395,7 @@ def pane_layout(session, window):
         if len(values) != 8 or not PANE_ID.fullmatch(values[0]):
             continue
         pane, left, top, width, height, active, zoomed, command = values
-        if command == "node":
-            command = behind_node(pane)
+        command = agent_behind(pane, command)
         found.append(dict(id=pane, left=int(left), top=int(top), width=int(width), height=int(height),
                           active=active == "1", zoomed=zoomed == "1", command=command,
                           agent=command in AGENTS or pane in known))
@@ -1375,6 +1540,22 @@ def apply_window_action(session, current, payload):
         if len(current) <= 1:
             return HTTPStatus.CONFLICT, {"error": "The last tab must stay open."}
         close_tab(session, target)
+    elif action == "close-learnings":
+        if not learnings_available():
+            return HTTPStatus.CONFLICT, {"error": "No learnings skill is installed (~/.claude/skills/learnings)."}
+        if len(current) <= 1:
+            return HTTPStatus.CONFLICT, {"error": "The last tab must stay open."}
+        pane = claude_pane(session, target)
+        if not pane:
+            return HTTPStatus.CONFLICT, {"error": "No Claude session runs in this tab."}
+        run_tmux("set-option", "-w", "-t", address, CLOSING, "1")
+        Thread(target=learn_then_close, args=(session, target, pane), daemon=True).start()
+    elif action == "keep-open":
+        run_tmux("set-option", "-w", "-u", "-t", address, CLOSING)
+    elif action == "voice":
+        refused = voice_input(address, payload)
+        if refused:
+            return HTTPStatus.CONFLICT, {"error": refused}
     elif action == "close_group":
         # Closes the tabs the confirm listed (`windows`) that are still in this tab's group: a tab that joined the
         # group after the confirm opened stays open.
@@ -1422,8 +1603,17 @@ def resume_session(session, address, payload):
     if item is None:
         return HTTPStatus.NOT_FOUND, {"error": "That session is no longer on this machine."}
     folder = item["cwd"] if item["cwd"] and Path(item["cwd"]).is_dir() else str(Path.home())
-    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", resume.tab_name(item),
+    job = payload.get("cron")
+    if isinstance(job, str) and job.strip():
+        # A cron job's run, reopened from Tower control: one of the job's tabs, in the cron group on the left.
+        name, address = cron_tab_name(job), cron_anchor(session) or address
+    else:
+        job, name = None, resume.tab_name(item)
+    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name,
                        "-c", folder, "-t", address).strip()
+    if job:
+        run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron", job.strip())
+        run_tmux("set-option", "-w", "-t", f"={session}:{created}", "@cron_by_hand", "1")
     # Typed into the new tab's shell, so the shell stays open when the agent exits.
     start_in(f"={session}:{created}", resume.resume_command(item))
     return HTTPStatus.OK, windows(session)
@@ -1475,9 +1665,29 @@ def paste_image(session, data, kind):
     return str(path)
 
 
-# ttyd client options the page turns on (ttyd only sets them with its -t flags, which live in the image). enableSixel
+# Changes to ttyd's own page (ttyd only sets options with its -t flags, which live in the image). enableSixel
 # loads xterm.js's ImageAddon: sixel and iTerm inline images, for `agent-tower image`.
-TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),)
+# The other two keep the terminal connected on a phone. A phone closes a page's connection as soon as it leaves the
+# screen (another tab or app, a locked screen), usually with an error first, and ttyd stops reconnecting after any
+# error and waits for Enter on "Press ⏎ to Reconnect". The error no longer turns reconnecting off, and each retry goes
+# through RECONNECT_SCRIPT, which waits until the page is on screen and online.
+TERMINAL_OPTIONS = (("enableSixel:!1", "enableSixel:!0"),
+                    ('"error",(()=>this.doReconnect=!1)', '"error",(()=>{})'),
+                    ('1e3!==e.code&&s)r.showOverlay("Reconnecting..."),t().then(i)',
+                     '1e3!==e.code&&s)r.showOverlay("Reconnecting..."),window.ttydRetry(()=>t().then(i))'))
+
+# Retries a dropped terminal connection: at once, then with growing pauses (up to 8 s) while it keeps failing, and
+# only while the page is on screen and online; coming back on screen or online retries at once. A phone can also
+# hand back a connection that looks open but died while the page was away, so after more than 15 s off screen the
+# page drops it and reconnects (tmux keeps the session; only the view reattaches).
+RECONNECT_SCRIPT = """<script>(()=>{const W=window.WebSocket;window.WebSocket=class extends W{constructor(u,p){super(u,p);
+if([].concat(p||[]).includes('tty'))window.ttydSocket=this}};let pend=null,timer=0,fails=0,last=0,hidden=0;
+const run=()=>{clearTimeout(timer);timer=0;if(!pend||document.hidden||!navigator.onLine)return;const f=pend;pend=null;
+last=Date.now();f()};window.ttydRetry=f=>{pend=f;fails=Date.now()-last>10000?0:Math.min(fails+1,4);clearTimeout(timer);
+timer=setTimeout(run,fails?500*2**fails:200)};document.addEventListener('visibilitychange',()=>{if(document.hidden){
+hidden=Date.now();return}const s=window.ttydSocket;if(hidden&&Date.now()-hidden>15000&&s&&s.readyState===1)
+s.close(4000,'back on screen');hidden=0;fails=0;run()});addEventListener('online',()=>{fails=0;run()});
+addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
@@ -1492,12 +1702,15 @@ def page_version():
         if path.exists():
             digest.update(path.read_bytes())
     digest.update(repr(TERMINAL_OPTIONS).encode())
+    digest.update(RECONNECT_SCRIPT.encode())
     return digest.hexdigest()[:8]
 
 
 def page():
     html = (ROOT / "terminal.html").read_text()
     for default, wanted in TERMINAL_OPTIONS:
+        if default not in html:
+            print(f"window-bar: ttyd page has no {default!r}; a newer ttyd? (TERMINAL_OPTIONS)", file=sys.stderr)
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
@@ -1510,7 +1723,7 @@ def page():
             "sessionStorage.setItem('tmuxView',v)}"
             "if(a[1]!==v){q.delete('arg');q.append('arg',a[0]||'');q.append('arg',v);"
             "history.replaceState(null,'',location.pathname+'?'+q+location.hash)}})()</script>")
-    view += f"<script>window.pageVersion='{page_version()}'</script>"
+    view += f"<script>window.pageVersion='{page_version()}'</script>" + RECONNECT_SCRIPT
     html = html.replace("<head>", "<head>" + view, 1)
     keyboard = '<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">'
     html = re.sub(r'<link rel="icon"[^>]*>', '', html)
@@ -1579,6 +1792,11 @@ def tower_cron(action="list", name=None, job=None):
         args, stdin = [TOWER, "cron", "list"], None
     elif action == "save" and isinstance(job, dict):
         args, stdin = [TOWER, "cron", "save"], json.dumps(job)
+    elif action == "mute" and isinstance(job, dict) and isinstance(name, str) and name:
+        args, stdin = [TOWER, "cron", "mute", name], json.dumps(job)   # {"key", "minutes", "change"}
+    elif action in ("choose", "followup") and isinstance(job, dict) and isinstance(name, str) and name:
+        # a click on a suggested action: {"run": report at, "action": id, "text", "confirm"}; a follow-up: {"text"}
+        args, stdin = [TOWER, "cron", action, name], json.dumps(job)
     elif action in CRON_ACTIONS and action != "save" and isinstance(name, str) and name:
         args, stdin = [TOWER, "cron", CRON_ACTIONS[action], name], None
     else:
@@ -1590,6 +1808,8 @@ def tower_cron(action="list", name=None, job=None):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower cron is unavailable (an older Tower?)"}
     if action in ("list", "next", "peek"):
         return HTTPStatus.OK, data
+    if action in ("choose", "followup"):   # refused (stale, expired, taken) is an answer for the card, not an error
+        return HTTPStatus.OK, {**tower_cron()[1], "choice": data}
     if not data.get("ok"):
         return HTTPStatus.BAD_REQUEST, data
     return HTTPStatus.OK, tower_cron()[1]
@@ -1658,43 +1878,79 @@ def tower_info(part):
 
 
 UPDATE_LOG = Path.home() / ".local/share/agent-tower/update-button.log"
-UPDATE_REF = "master"
+PLAN_FILE = Path.home() / ".local/share/agent-tower/update-plan.json"   # written by tower-update --plan
+PLAN_LOG = PLAN_FILE.with_suffix(".log")
+PLAN_EVERY_S = 10 * 60
+UPDATE_REF = re.compile(r"latest|v\d+\.\d+\.\d+")   # what the Update button may run: releases only
 
 
-def update_state():
-    """The "Pull newest master" button in Tower control: whether this machine has tower-update (towers in the
-    image do), whether a run is going, and the last lines of the last run."""
-    pid_file = UPDATE_LOG.with_suffix(".pid")
-    running = False
+def _running(pid_file, word):
     try:
         pid = int(pid_file.read_text().strip())
         os.kill(pid, 0)
-        running = Path(f"/proc/{pid}").exists() and b"tower-update" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        return word in Path(f"/proc/{pid}/cmdline").read_bytes()
     except (OSError, ValueError):
-        pass
+        return False
+
+
+def _spawn(args, log_file):
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "w") as log:
+        log.write(f"$ {' '.join(args)}\n")
+        log.flush()
+        proc = subprocess.Popen([shutil.which(args[0]) or args[0], *args[1:]], stdin=subprocess.DEVNULL,
+                                stdout=log if log_file != PLAN_LOG else subprocess.DEVNULL, stderr=log,
+                                start_new_session=True)   # survives the window bar an update restarts
+    log_file.with_suffix(".pid").write_text(str(proc.pid))
+
+
+def update_plan(refresh=False):
+    """The last `tower-update --plan` (what runs, the code update with its changes, what waits for a new image),
+    and whether a new one is being made. Starts one when it is older than PLAN_EVERY_S or older than the last
+    update, so the page never waits on git or the registry."""
+    try:
+        data = json.loads(PLAN_FILE.read_text())
+    except (OSError, ValueError):
+        data = None
+    checking = _running(PLAN_LOG.with_suffix(".pid"), b"tower-update")
+    try:
+        updated_at = UPDATE_LOG.stat().st_mtime
+    except OSError:
+        updated_at = 0
+    stale = not data or refresh or time.time() - data.get("checked_at", 0) > PLAN_EVERY_S \
+        or data.get("checked_at", 0) < updated_at
+    if stale and not checking and shutil.which("tower-update") \
+            and not _running(UPDATE_LOG.with_suffix(".pid"), b"tower-update"):
+        _spawn(["tower-update", "--plan"], PLAN_LOG)
+        checking = True
+    return data, checking
+
+
+def update_state(refresh=False):
+    """Tower control's Tower card: the update plan, whether this machine has tower-update (towers in the image
+    do), whether an update runs, and the last lines of the last one."""
+    running = _running(UPDATE_LOG.with_suffix(".pid"), b"tower-update")
     try:
         lines = [line for line in UPDATE_LOG.read_text(errors="replace").splitlines() if line.strip()][-6:]
         at = UPDATE_LOG.stat().st_mtime
     except OSError:
         lines, at = [], None
-    return {"available": bool(shutil.which("tower-update")), "ref": UPDATE_REF, "running": running,
-            "log": lines, "at": at}
+    available = bool(shutil.which("tower-update"))
+    plan, checking = update_plan(refresh) if available else (None, False)
+    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking}
 
 
-def start_update():
-    """Runs `tower-update master` on its own (new session), so it survives the window bar it restarts."""
+def start_update(ref="latest"):
+    """Runs `tower-update <ref>` on its own (new session), so it survives the window bar it restarts. Only
+    releases: `latest` updates to the newest one and follows releases from then on."""
+    if not UPDATE_REF.fullmatch(ref or ""):
+        return HTTPStatus.BAD_REQUEST, {"error": "Only latest or a release tag (vX.Y.Z)."}
     state = update_state()
     if not state["available"]:
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "tower-update is not on this machine (only in the Tower image)."}
     if state["running"]:
         return HTTPStatus.CONFLICT, {**state, "error": "An update is already running."}
-    UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with open(UPDATE_LOG, "w") as log:
-        log.write(f"$ tower-update {UPDATE_REF}\n")
-        log.flush()
-        proc = subprocess.Popen([shutil.which("tower-update") or "tower-update", UPDATE_REF], stdin=subprocess.DEVNULL, stdout=log,
-                                stderr=subprocess.STDOUT, start_new_session=True)
-    UPDATE_LOG.with_suffix(".pid").write_text(str(proc.pid))
+    _spawn(["tower-update", ref], UPDATE_LOG)
     return HTTPStatus.ACCEPTED, update_state()
 
 
@@ -1807,7 +2063,8 @@ def handler(default_session, origin):
                 self.send(*tower_questions("show", int(set_id) if re.fullmatch(r"[0-9]{1,12}", set_id) else None))
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
-                self.send(*((HTTPStatus.OK, update_state()) if part == "update" else tower_info(part)))
+                self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
+                            else tower_info(part)))
             elif url.path == "/tmux-windows":
                 try:
                     session = resolve_session(query.get("session", [None])[0], default_session)
@@ -1876,11 +2133,15 @@ def handler(default_session, origin):
             if url.path == "/dagu":
                 self.dagu_action()
                 return
-            if url.path == "/tower":   # Tower control's "Pull newest master"
+            if url.path == "/tower":   # Tower control's Update button
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
                     self.send(HTTPStatus.FORBIDDEN, {})
                     return
-                self.send(*start_update())
+                try:
+                    body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                except ValueError:
+                    body = {}
+                self.send(*start_update(str(body.get("ref") or "latest")))
                 return
             if self.path != "/tmux-windows":
                 self.send(HTTPStatus.NOT_FOUND, {})

@@ -367,6 +367,9 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   beside the terminal: pick, type, skip or leave it to the agent. The answers are typed into the session as your next
   message (`[answers #12] 1. Deploy window: tonight · …`) once it is idle. The agent is not blocked meanwhile. For
   Claude, Codex and opencode sessions in a tab. Codex needs the Tower's hooks approved once (it asks at its start).
+  Each `ask_user` with new questions also sends one push (kind `question`, no rule needed: the tab's name, how many
+  are open and the first new one); tapping it opens that tab with its questions panel open, also if you had closed it.
+  Withdrawing them or asking the same ones again pushes nothing.
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
@@ -376,7 +379,7 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   `agent-tower push check` so a slow push service can't hold up a session.
 - **Anything else** (a metric threshold, a merged PR) the agent watches itself and sends with `notify_user` /
   `agent-tower notify "<message>"`.
-- Tapping a notification opens that agent's tab. Pushes are rate-limited per session (one per kind per minute, no
+- Tapping a notification opens that agent's tab (a `question` push also its questions panel). Pushes are rate-limited per session (one per kind per minute, no
   repeated text within 10 minutes, 30 an hour overall). `agent-tower push devices`, `push test` and `push log` help
   with debugging. The VAPID key is `<home>/vapid.pem` and devices are kept in the database. Payloads are encrypted end
   to end (RFC 8291), so the push service only sees ciphertext.
@@ -448,19 +451,34 @@ short and specific.
   name = "morning board"
   when = "0 8 * * 1-5"            # minute hour day-of-month month day-of-week, the tower's local time
   folder = "~/work"
-  prompt = "/board-upkeep audit"   # mode "open" (the default): a new tab runs claude "<prompt>" in folder
+  prompt = "/board-upkeep audit"   # mode "open" (the default): every run a fresh session in a new tab in folder
+  model = "sonnet"                 # optional: claude --model (opus, sonnet, haiku, fable or a model id)
 
   [[job]]
   name = "prod errors"
   when = "0 */4 * * *"
-  session = "<claude session id>"  # mode "resume": typed into that session's tab once it is idle, or
-  prompt = "Any new prod errors?"  # `claude --resume <id> "<prompt>"` in a new tab when its tab is closed
+  session = "<claude session id>"  # mode "resume" (one long session, prefer open): typed into its tab once idle,
+  prompt = "Any new prod errors?"  # or `claude --resume <id> "<prompt>"` in a new tab when its tab is closed
   paused = false
   ```
 
   `when` takes `*`, lists, ranges, steps, names (`mon-fri`, `jan`), day of week 0-7 (7 is Sunday) and `@hourly`,
   `@daily`, `@weekly`, `@monthly`, `@yearly`. If both day of month and day of week are restricted, the job runs
   when either matches, as in Vixie cron.
+- **Fresh sessions with handover notes:** an open job starts a fresh session every run, so no run drags the
+  context of the ones before. What a run needs to know comes from the job's **handover notes**: the run's prompt
+  starts with them, and at its end the agent rewrites them in its report (`notes="…"`, up to 4000 characters, they
+  replace the old ones). A run that reported without notes keeps the old ones; a run that left no notes also hands
+  on its session's last answer. Seed or correct the notes by hand in the job's form, with
+  `cron_jobs(action="notes", name=…, notes=…)` or `agent-tower cron notes NAME < file` (without stdin it prints
+  them). They live in `cron-state.json` (`notes`), follow a rename and go with a removed job. The Cron tab shows
+  their age and who wrote them in the job's folded details.
+- **Digest, for you:** the notes are for the next agent; the **digest** is for you: the job's current state in plain
+  words, the whole picture rather than one run. Each run rewrites it in its report (`digest="…"`, up to 2000
+  characters): the first line is a headline, a line ending in `:` heads a group, `- ` starts an item and `- NEW `
+  marks one that is new since the last run. A fresh run gets the current digest to carry open items over; a report
+  without one keeps the old one, a follow-up passes one only if the state changed. Kept in `cron-state.json`
+  (`digest`), it goes with a removed job like the notes.
 - **Tabs:** a job's tab is named "⏰ <job name>" (cut to 48 characters, the ⏰ kept), so scheduled tabs stand out.
 - **Finished tabs close by themselves** (`cron_tidy.py`, checked once a minute): a run that reported ok and ends
   without a question closes 10 minutes after it finished. A run that reported warn or fail, sent no report or ends with
@@ -482,16 +500,26 @@ short and specific.
   tower then runs master and follows it), shows its last line, and the page reloads itself when the update restarts
   the window bar.
 
-  The **Cron** sub-tab has a table of the jobs (schedule in words and as cron, what each runs, next run, last
-  run and result, the run's latest report, a link to the tab while it is open), **Run now** (queued, starts within 15 s), **Pause**/**Resume**,
-  **Edit** and **+ New job**. The form shows the next three runs as you type the schedule. Below the table are the
+  The **Cron** sub-tab starts with what needs you (warn and fail reports, open actions, tabs waiting for input), then
+  one line per job: its latest status and time, the digest's headline (the run's message when the latest run failed
+  or still works) with the count of open actions first, the schedule and next run, 🗑 and a ⋯ menu (**Run now**,
+  queued, starts within 15 s; **Pause**/**Resume**; **Edit**; **Peek** at its session). Under the line, the latest
+  report's actions and **Follow up…**. Click the line to open the job: **Now** (the digest, with its age) beside the
+  actions and Follow up (stacked on a phone), then its runs grouped by status, and folded: the task (prompt), how it
+  runs, the model, the schedule and the handover notes. **+ New job** opens the form. The form shows the next three runs as you type the schedule. Below the table are the
   problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
   when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
   scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
 
-  **Run reports:** at the end of a scheduled run the agent posts one line,
-  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…")` (one line, cut at 200
-  characters). Every run's prompt gets a last line naming its job and asking for this report. Under the job's
+  **Run reports:** at the end of a scheduled run the agent posts
+  `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", summary="…", digest="…", notes="…")`:
+  `message` is one line (cut at 200 characters), `summary` a few lines on what this run did and found, `digest` and
+  `notes` are described above. When you are needed it adds `actions`, at most 4 suggested buttons: `do` (an agent
+  carries out its `instruction`; the click is your go for exactly that), `link` (opens `url`) and `dismiss`, with an
+  optional `until`. A report with actions is pushed with them as notification buttons; a click is typed into the run's
+  tab while it is open, else a fresh run gets it, and every later run is told your decisions. **Follow up…** on a job
+  sends a question or command (typed or dictated) with the job as context, the same way. Every run's prompt names its
+  job and asks for this report. Under the job's
   "Last run" the Cron tab shows the latest report: a green, amber or red dot and word,
   the message and its age (dimmed, "run before", once a newer run started). A warn or fail report counts like a failed run (the Cron tab's alert, the logo's red dot,
   the Overview's Cron card) until an ok report for that job clears it. Reports are kept in `cron-state.json` (the
@@ -502,9 +530,9 @@ short and specific.
   to its status line, and `agent-tower install` sets `agent-tower statusline` as the status line if you have none
   (yours is kept; then Claude shows the plan only). Codex's numbers come from its own session logs. They are as fresh
   as the last turn of each.
-- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`;
+- **Change them:** sessions use the `cron_jobs` MCP tool (`list`, `add`, `remove`, `pause`, `unpause`, `report`, `notes`;
   `session="this"` resumes the calling session, e.g. "every morning at 8, check the board here"). From a shell:
-  `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next` (`run` runs at once inside tmux; `queue` hands the run
+  `agent-tower cron list|add|save|rm|pause|unpause|run|queue|next|notes` (`add --model`; `run` runs at once inside tmux; `queue` hands the run
   to the scheduler).
   These tools rewrite `jobs.toml` and keep only its header comment.
 

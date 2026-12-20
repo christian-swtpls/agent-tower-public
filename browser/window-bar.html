@@ -15,17 +15,16 @@
       <button type="button" class="phone-tab-group-4" data-color="4" data-key="5" aria-keyshortcuts="5" aria-label="Green" title="Green (5)" aria-pressed="false"></button>
     </div>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
-    <button type="button" data-action="split-right" data-key="s" aria-keyshortcuts="S"><span>Split side by side</span><kbd>S</kbd></button>
-    <button type="button" data-action="split-down" data-key="b" aria-keyshortcuts="B"><span>Split top / bottom</span><kbd>B</kbd></button>
     <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U"><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
     <button type="button" data-action="web-view" data-key="v" aria-keyshortcuts="V" hidden><span>Show terminal</span><kbd>V</kbd></button>
     <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
-    <button type="button" data-action="notify-test" data-key="t" aria-keyshortcuts="T" hidden><span>Send a test notification</span><kbd>T</kbd></button>
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
     <button type="button" data-action="ungroup" data-key="o" aria-keyshortcuts="O" hidden><span>Take out of group</span><kbd>O</kbd></button>
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
     <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
+    <button type="button" class="phone-tab-danger" data-action="close-learnings" data-key="l" aria-keyshortcuts="L" hidden><span>Close with learnings</span><kbd>L</kbd></button>
+    <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
     <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
   </div>
   <form class="phone-tab-rename" hidden>
@@ -84,6 +83,7 @@
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
     <dt>S</dt><dd>Switch tmux session</dd>
+    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press 🎤, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
@@ -229,9 +229,48 @@
   marker.hidden = true
   marker.setAttribute('aria-hidden', 'true')
   toolbar.after(marker)
+  // The status row: the sidebar's bottom row (or, with the tabs on top, a strip at the bar's end). From the left: an
+  // amber dot while the tab list can't be refreshed, the voice mic, the message and ✕ for an error. Notices fade
+  // (setStatus); errors stay until ✕ or the next action; "Reconnecting…" shows only after two missed refreshes in a
+  // row, so a quick restart of this service never shows.
+  const statusRow = document.createElement('div')
+  statusRow.className = 'phone-status-row'
+  const statusDot = document.createElement('span')
+  statusDot.className = 'phone-status-dot'
+  statusDot.setAttribute('aria-hidden', 'true')
   const status = document.createElement('span')
   status.className = 'phone-tabs-status'
   status.setAttribute('role', 'status')
+  const statusClose = document.createElement('button')
+  statusClose.type = 'button'
+  statusClose.className = 'phone-status-close'
+  statusClose.textContent = '✕'
+  statusClose.title = 'Dismiss'
+  statusClose.setAttribute('aria-label', 'Dismiss')
+  statusRow.append(statusDot, status, statusClose)
+  const STATUS_FADE_MS = 3000
+  let statusTimer = 0
+  let missedRefreshes = 0
+  // kind: info (fades), ok (fades, green), busy (stays: work in progress), error (stays, ✕), listening (stays).
+  function setStatus(text, kind = 'info', fadeMs = STATUS_FADE_MS) {
+    window.clearTimeout(statusTimer)
+    status.textContent = text
+    statusRow.dataset.kind = text ? kind : ''
+    statusRow.classList.toggle('has-message', Boolean(text))
+    if (text && (kind === 'info' || kind === 'ok')) {
+      statusTimer = window.setTimeout(() => { if (status.textContent === text) setStatus('') }, fadeMs)
+    }
+  }
+  const clearStatus = () => setStatus('')
+  // Clears only a notice of this kind, so finishing one job never wipes another's error.
+  const clearStatusOf = kind => { if (statusRow.dataset.kind === kind) clearStatus() }
+  function showConnection() {
+    statusRow.classList.toggle('is-reconnecting', missedRefreshes >= 2)
+    statusDot.title = missedRefreshes >= 2 ? `Reconnecting… (${missedRefreshes} refreshes missed)` : ''
+  }
+  statusClose.addEventListener('click', () => { clearStatus(); focusTerminal() })
+  // For the other scripts (chrome-window.js, device-tabs.js): set(text, kind), flash(text, kind), clear().
+  window.towerStatus = { set: (...args) => setStatus(...args), flash: (...args) => flashStatus(...args), clear: () => clearStatus() }
   // "+": a new tab beside the open one. Last in the bar, and it stays at the bar's end while the tabs scroll under it.
   const plus = document.createElement('button')
   plus.type = 'button'
@@ -239,7 +278,11 @@
   plus.title = 'New tab'
   plus.setAttribute('aria-label', plus.title)
   plus.innerHTML = '<span aria-hidden="true">+</span><span class="phone-tab-plus-label" aria-hidden="true">New tab</span>'
-  bar.append(status, plus)
+  // Where the tabs end, before "+": the anchor this page's tabs and the other scripts' (Chrome, devices, ⏰) go before.
+  const tabsEnd = document.createElement('span')
+  tabsEnd.className = 'phone-tabs-end'
+  tabsEnd.hidden = true
+  bar.append(tabsEnd, plus)
   const menu = document.querySelector('.phone-tab-menu')
   const options = menu.querySelector('.phone-tab-options')
   const rename = menu.querySelector('.phone-tab-rename')
@@ -346,8 +389,8 @@
     try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...collapsedGroups])) } catch {}
   }
   // Not in the bar, unless it is the tab you are on: a tab folded into a collapsed group, and every cron tab outside a
-  // group (the ⏰ tab stands for them, tower-control.js).
-  const foldedAway = tab => !tab.active && (tab.group ? tab.group !== tab.id && collapsedGroups.has(tab.group) : Boolean(tab.cron))
+  // group (the ⏰ tab stands for them, tower-control.js), except the ones you reopened by hand.
+  const foldedAway = tab => !tab.active && (tab.group ? tab.group !== tab.id && collapsedGroups.has(tab.group) : Boolean(tab.cron) && !tab.cron_by_hand)
   function toggleFold(tab) {
     const key = tab.group
     if (!key) return
@@ -467,7 +510,7 @@
   }
   function startSelection(swipe) {
     debug('long-press: selection starts', { x: swipe.clientX, y: swipe.clientY })
-    status.textContent = 'Selecting… drag, then let go'
+    setStatus('Selecting… drag, then let go', 'busy')
     swipe.selecting = true
     swipe.keyboardWasUp = document.activeElement?.matches?.('#terminal-container .xterm-helper-textarea') ?? false
     navigator.vibrate?.(15)
@@ -526,7 +569,7 @@
     event?.preventDefault()   // no click: it would move the cursor or bring up the keyboard
     // Copy now, inside the touch: iPhone Safari refuses clipboard writes outside a user gesture, and tmux's
     // own copy (OSC 52) only arrives later over the socket.
-    if (status.textContent.startsWith('Selecting')) status.textContent = ''
+    if (status.textContent.startsWith('Selecting')) clearStatus()
     if (event?.type === 'touchcancel') {
       debug('selection cancelled by the browser (touchcancel)')
       flashStatus('Selection cancelled by the browser')
@@ -636,6 +679,10 @@
     model.hidden = !model.textContent
     menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
     menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
+    // Close with learnings: its agent runs /learnings first, then the tab closes; while it waits, it can be stopped.
+    const learnable = windows[index].learnings && windows[index].agent && windows.length > 1
+    menu.querySelector('[data-action="close-learnings"]').hidden = !learnable || windows[index].closing
+    menu.querySelector('[data-action="keep-open"]').hidden = !windows[index].closing
     // The agent's questions for the user (questions-panel.js): answer the open ones, or ask for them.
     const questionsButton = menu.querySelector('[data-action="questions"]')
     questionsButton.hidden = !windows[index].questions && !windows[index].agent
@@ -862,21 +909,11 @@
   menu.addEventListener('keydown', event => {
     if (options.hidden || event.ctrlKey || event.metaKey || event.altKey || event.target.matches('input, textarea')) return
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
-    const button = options.querySelector(`[data-key="${CSS.escape(key)}"]`)
+    // Two items can share a key when only one shows at a time (L: close with learnings / keep tab open).
+    const button = options.querySelector(`[data-key="${CSS.escape(key)}"]:not([hidden])`)
+      ?? options.querySelector(`[data-key="${CSS.escape(key)}"]`)
     if (!button) return
     event.preventDefault()
-    // T is hidden until the push check (refreshPushState) says this device is subscribed: a T pressed while
-    // that check still runs, often half a second on the first open, waits for it instead of being lost.
-    if (button.hidden && button.dataset.action === 'notify-test') {
-      if (testWaiting) return   // one test per wait, however often T is pressed
-      testWaiting = true
-      const id = menuId
-      pushState.then(() => {
-        testWaiting = false
-        if (menu.open && menuId === id && !options.hidden && !button.hidden && !button.disabled) button.click()
-      })
-      return
-    }
     if (!button.disabled && !button.hidden) button.click()
   })
 
@@ -949,8 +986,6 @@
       perform(menuId, 'close_group', { confirmed: true, windows: groupToClose })
     } else if (action === 'notify') {
       togglePush()
-    } else if (action === 'notify-test') {
-      pushRequest('/push/test', {}).then(data => flash(data.sent ? 'Test notification sent' : (data.reason || data.error || 'Not sent')))
     } else {
       perform(menuId, action)
     }
@@ -1250,7 +1285,7 @@
             stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
         window.unread && !window.active ? 'Finished a turn since you last looked' : ''].filter(Boolean).join('\n')
       const sibling = bar.children[index]
-      if (sibling !== button) bar.insertBefore(button, sibling || status)
+      if (sibling !== button) bar.insertBefore(button, sibling || tabsEnd)
     })
     // The logo tab is the Tower: the new-tab menu offers it only when that tab was closed.
     newForm.querySelector('[data-agent="tower"]').hidden = windows.some(window => window.home)
@@ -1284,6 +1319,8 @@
       button.classList.toggle('phone-tab-colored', !tab.group && !tab.home && tab.group_color != null)
       button.classList.toggle('phone-tab-group-root', root)
       button.classList.toggle('phone-tab-group-end', Boolean(tab.group) && lastShown.get(tab.group) === tab.id)
+      // The cron tabs the bar shows (the one you are on, the ones you reopened) hang under the ⏰ tab, as a group.
+      button.classList.toggle('phone-tab-cron-open', Boolean(tab.cron) && !tab.group && !foldedAway(tab))
       button.hidden = foldedAway(tab)
       if (tab.group_parent && names.has(tab.group_parent) && !button.title.includes('Delegated by'))
         button.title = [button.title, 'Delegated by ' + names.get(tab.group_parent)].filter(Boolean).join('\n')
@@ -1410,19 +1447,21 @@
       const nextWindows = await response.json()
       if (!switching && !menu.open && !drag && started === revision) {
         render(nextWindows)
-        status.textContent = ''
       }
+      missedRefreshes = 0
+      showConnection()
       loadSessions()
     } catch {
-      if (!switching && !menu.open && !drag && started === revision) status.textContent = 'Windows unavailable'
+      missedRefreshes += 1
+      showConnection()
     }
   }
 
   // Tower control's "Sessions without a tab" resumes a session the same way the Resume list does.
   document.addEventListener('phone-tabs:resume', event => {
-    const { tool, id } = event.detail ?? {}
+    const { tool, id, cron } = event.detail ?? {}
     const active = windows.find(window => window.active) ?? windows[0]
-    if (active && tool && id) perform(active.id, 'resume', { tool, id })
+    if (active && tool && id) perform(active.id, 'resume', cron ? { tool, id, cron } : { tool, id })
   })
 
   async function perform(id, action, fields = {}) {
@@ -1447,7 +1486,7 @@
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not update the tab')
       render(data)
-      status.textContent = ''
+      clearStatusOf('error')
       const switched = action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')
       if (switched && menu.open) focusTerminalOnClose = true
       if (menu.open) menu.close()
@@ -1457,7 +1496,7 @@
       setKeyboardWindow(windows.find(window => window.active))
       const message = error instanceof Error ? error.message : 'Could not update the tab'
       if (menu.open) feedback.textContent = message
-      else status.textContent = message
+      else setStatus(message, 'error')
     } finally {
       switching = false
     }
@@ -1644,6 +1683,255 @@
     menu.addEventListener('close', stopSpeech)
   }
 
+  // Voice in the running session: Control + Option + V (Ctrl + Alt + V), or 🎤 in the toolbar. Hold the keys to talk
+  // and let go to stop, or tap them (or 🎤) to keep listening until you tap again. The words collect in a box you can
+  // edit; Enter or saying "send" after a pause types them into this tab's agent and presses Enter (window_bar.py
+  // voice_input: only Claude, Codex or OpenCode panes, never a shell). Said on its own, with the box empty:
+  // "stop" interrupts the agent, "yes" / "no" answer Claude's permission question, "next tab" / "previous tab",
+  // "switch to <tab name>", "new tab <prompt>". "cancel" clears the box, or closes it when empty.
+  const sessionMic = document.createElement('button')
+  sessionMic.type = 'button'
+  sessionMic.className = 'phone-terminal-mic'
+  sessionMic.textContent = '🎤'
+  sessionMic.title = 'Speak to this tab (Control + Option + V)'
+  sessionMic.setAttribute('aria-label', 'Speak to this tab')
+  sessionMic.setAttribute('aria-pressed', 'false')
+  sessionMic.hidden = !Recognition
+  statusRow.insertBefore(sessionMic, status)
+  toolbar.insertBefore(statusRow, keyboard)
+  const voicePanel = document.createElement('div')
+  voicePanel.className = 'voice-panel'
+  voicePanel.hidden = true
+  voicePanel.setAttribute('role', 'dialog')
+  voicePanel.setAttribute('aria-label', 'Speak to this tab')
+  voicePanel.innerHTML = `
+    <p class="voice-panel-target"></p>
+    <textarea rows="2" maxlength="4000" placeholder="Speak, or type"></textarea>
+    <p class="voice-panel-hint" aria-live="polite"></p>
+    <div class="voice-panel-buttons">
+      <button type="button" data-voice="mic" aria-pressed="false">🎤</button>
+      <button type="button" data-voice="cancel">Cancel <kbd>Esc</kbd></button>
+      <button type="button" data-voice="send" class="voice-panel-send">Send <kbd>Enter</kbd></button>
+    </div>`
+  document.body.append(voicePanel)
+  const voiceBox = voicePanel.querySelector('textarea')
+  const voiceHint = voicePanel.querySelector('.voice-panel-hint')
+  const voiceTarget = voicePanel.querySelector('.voice-panel-target')
+  const voiceMicButton = voicePanel.querySelector('[data-voice="mic"]')
+  const VOICE_HOLD_MS = 400
+  const VOICE_IDLE_MS = 30000   // tap mode turns the microphone off after this long without words
+  const voiceHelp = 'Pause, then say "send". Alone: "stop", "yes", "no", "next tab", "switch to …", "new tab …", "cancel".'
+  // `voice`: the microphone session while it is on. committed: the box's text without the words still being heard.
+  let voice
+  let voiceCommitted = ''
+  let voiceKeyDown   // {at, started} while Control + Option + V is held
+  const normalise = phrase => phrase.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim()
+  const voiceWindow = () => windows.find(window => window.active)
+  const voiceOffView = () => document.body.classList.contains('chrome-mode') || document.body.classList.contains('web-mode')
+
+  function showVoice(interim = '') {
+    voiceBox.value = voiceCommitted + (interim ? (voiceCommitted && !/\s$/.test(voiceCommitted) ? ' ' : '') + interim : '')
+    voiceBox.scrollTop = voiceBox.scrollHeight
+    const on = Boolean(voice)
+    voicePanel.classList.toggle('is-listening', on)
+    sessionMic.setAttribute('aria-pressed', String(on))
+    voiceMicButton.setAttribute('aria-pressed', String(on))
+    voiceMicButton.title = on ? 'Stop listening' : 'Listen again'
+    const target = voiceWindow()
+    voiceTarget.textContent = `${on ? '🎤 Listening' : 'To'} · ${target?.name ?? 'this tab'}`
+    if (on) setStatus(`Listening → ${target?.name ?? 'this tab'}`, 'listening')
+    else clearStatusOf('listening')
+  }
+  function append(words) {
+    voiceCommitted += (voiceCommitted && !/\s$/.test(voiceCommitted) ? ' ' : '') + words
+  }
+  function stopListening() {
+    if (!voice) return
+    const session = voice
+    voice = undefined
+    session.wanted = false
+    window.clearTimeout(session.idle)
+    session.recognition.stop()   // its last words still arrive (onresult)
+    showVoice()
+  }
+  function closeVoice() {
+    if (voice) { voice.wanted = false; voice.recognition.abort(); window.clearTimeout(voice.idle); voice = undefined }
+    voiceCommitted = ''
+    voiceHint.textContent = ''
+    voicePanel.hidden = true
+    showVoice()
+    focusTerminal()
+  }
+  function startListening() {
+    if (!Recognition) { flashStatus('Speech input needs Chrome or Safari'); return false }
+    if (voiceOffView()) { flashStatus('Voice goes to a terminal tab: switch to one first'); return false }
+    if (voice) return true
+    voicePanel.hidden = false
+    voiceCommitted = voiceBox.value
+    voiceHint.textContent = voiceHelp
+    const recognition = new Recognition()
+    recognition.lang = navigator.language || 'en-US'
+    recognition.continuous = true
+    recognition.interimResults = true
+    const session = { recognition, wanted: true, lastFinal: '', idle: 0, heard: false }
+    const keepAlive = () => {
+      window.clearTimeout(session.idle)
+      session.idle = window.setTimeout(() => { if (voice === session) { stopListening(); voiceHint.textContent = 'Stopped listening.' } },
+                                       VOICE_IDLE_MS)
+    }
+    recognition.onresult = event => {
+      if (voicePanel.hidden) return
+      keepAlive()
+      let interim = ''
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const phrase = event.results[i][0].transcript.trim().replace(/\s+/g, ' ')
+        if (!phrase) continue
+        if (!event.results[i].isFinal) { interim += (interim ? ' ' : '') + phrase; continue }
+        // Android Chrome repeats the previous final phrase at the start of the next one: keep only the new part.
+        const last = session.lastFinal
+        const fresh = last && phrase.toLowerCase().startsWith(last.toLowerCase()) ? phrase.slice(last.length).trim() : phrase
+        session.lastFinal = phrase
+        if (fresh) heard(fresh)
+        if (voicePanel.hidden) return   // a command closed the box
+      }
+      showVoice(interim)
+    }
+    recognition.onerror = event => {
+      if (speechErrors[event.error]) { voiceHint.textContent = speechErrors[event.error]; session.wanted = false }
+    }
+    recognition.onend = () => {
+      // Chrome ends a session after a silence even in continuous mode: start again while still wanted.
+      if (session.wanted && voice === session) {
+        try { recognition.start(); return } catch {}
+      }
+      if (voice === session) { voice = undefined; showVoice() }
+    }
+    try {
+      recognition.start()
+    } catch {
+      voiceHint.textContent = 'Speech input could not start.'
+      return false
+    }
+    voice = session
+    keepAlive()
+    showVoice()
+    if (!touchScreen.matches) voiceBox.focus({ preventScroll: true })
+    navigator.vibrate?.(15)
+    return true
+  }
+  // One phrase the recognizer has settled on (said between pauses).
+  function heard(phrase) {
+    const said = normalise(phrase)
+    const empty = !voiceCommitted.trim()
+    if (/^(send|send it|submit)$/.test(said)) { sendVoice(); return }
+    if (/^(cancel|clear|scratch that)$/.test(said)) {
+      if (empty) closeVoice()
+      else { voiceCommitted = ''; showVoice() }
+      return
+    }
+    if (empty) {
+      if (/^(stop|interrupt|escape)$/.test(said)) { voiceCommand('interrupt', 'Stopped'); return }
+      if (/^(yes|allow|approve|yes please)$/.test(said)) { voiceCommand('allow', 'Allowed'); return }
+      if (/^(no|deny|reject)$/.test(said)) { voiceCommand('deny', 'Denied'); return }
+      if (/^(next tab|previous tab|last tab)$/.test(said)) { stepTab(said.startsWith('next') ? 1 : -1); return }
+      const to = said.match(/^(?:switch|go) to (?:the )?(.+?)(?: tab)?$/)
+      if (to) { switchToTab(to[1]); return }
+      const fresh = phrase.match(/^\s*new tab\b[\s,.:;-]*(.*)$/i)
+      if (fresh) { newTabFromVoice(fresh[1].trim()); return }
+    }
+    append(phrase)
+  }
+  async function voiceRequest(fields) {
+    const target = voiceWindow()
+    if (!target) throw new Error('No tab to send to')
+    const response = await fetch('/tmux-windows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...(session ? { session } : {}) }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
+    render(data)
+  }
+  async function sendVoice() {
+    const text = voiceBox.value.trim()
+    if (!text) { voiceHint.textContent = 'Nothing to send yet.'; return }
+    try {
+      await voiceRequest({ voice: 'send', text })
+      closeVoice()
+      flashStatus(`✓ Sent to ${voiceWindow()?.name ?? 'this tab'}`, 'ok')
+    } catch (error) {
+      voiceCommitted = voiceBox.value
+      voiceHint.textContent = error.message
+    }
+  }
+  async function voiceCommand(kind, done) {
+    try {
+      await voiceRequest({ voice: kind })
+      closeVoice()
+      flashStatus('✓ ' + done, 'ok')
+    } catch (error) {
+      voiceHint.textContent = error.message
+    }
+  }
+  function stepTab(step) {
+    const active = voiceWindow()
+    if (!windows.length) return
+    const from = Math.max(0, windows.indexOf(active))
+    perform(windows[(from + step + windows.length) % windows.length].id, 'select')
+    window.setTimeout(showVoice, 300)
+  }
+  function switchToTab(name) {
+    const wanted = normalise(name)
+    const named = windows.map(window => [window, normalise(window.name ?? '')])
+    const found = named.find(([, tab]) => tab === wanted) ?? named.find(([, tab]) => tab.startsWith(wanted))
+      ?? named.find(([, tab]) => tab.includes(wanted))
+      ?? named.find(([, tab]) => wanted.split(' ').every(word => tab.includes(word)))
+    if (!found) { voiceHint.textContent = `No tab called "${name}".`; return }
+    perform(found[0].id, 'select')
+    window.setTimeout(showVoice, 300)
+  }
+  function newTabFromVoice(prompt) {
+    const active = voiceWindow()
+    if (!active) return
+    closeVoice()
+    perform(active.id, 'new', { agent: 'claude', ...(prompt ? { prompt } : {}) })
+  }
+
+  sessionMic.addEventListener('click', () => {
+    if (voice) stopListening()
+    else startListening()
+  })
+  voiceMicButton.addEventListener('click', () => {
+    if (voice) stopListening()
+    else startListening()
+  })
+  voicePanel.querySelector('[data-voice="cancel"]').addEventListener('click', closeVoice)
+  voicePanel.querySelector('[data-voice="send"]').addEventListener('click', sendVoice)
+  voiceBox.addEventListener('input', () => { voiceCommitted = voiceBox.value })
+  voiceBox.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendVoice() }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeVoice() }
+  })
+  // Control + Option + V: a short tap toggles listening; held longer, letting go stops it and leaves the text to send.
+  window.addEventListener('keydown', event => {
+    if (event.code !== 'KeyV' || !event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.repeat || voiceKeyDown) return
+    if (voice) { stopListening(); return }   // a tap while listening stops
+    voiceKeyDown = { at: performance.now(), started: startListening() }
+  }, true)
+  window.addEventListener('keyup', event => {
+    if (!voiceKeyDown || !['KeyV', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'].includes(event.code)) return
+    const held = performance.now() - voiceKeyDown.at >= VOICE_HOLD_MS
+    voiceKeyDown = undefined
+    if (held && voice) {
+      stopListening()
+      voiceBox.focus({ preventScroll: true })
+    }
+  }, true)
+
   // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
   // so the agent starts with it (Claude Code and Codex read an image from its path).
   newName.addEventListener('paste', async event => {
@@ -1683,25 +1971,25 @@
     if (!image) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    status.textContent = 'Uploading image…'
+    setStatus('Uploading image…', 'busy')
     try {
       const response = await fetch('/paste-image' + sessionQuery(), {
         method: 'POST', headers: { 'Content-Type': image.type }, body: image,
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not paste the image')
-      status.textContent = ''
+      clearStatusOf('busy')
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : 'Could not paste the image'
+      setStatus(error instanceof Error ? error.message : 'Could not paste the image', 'error')
     }
   }, { capture: true })
 
   // Copies made inside the terminal (tmux mouse selection, Claude Code's selection) arrive as
   // OSC 52 escape sequences, which ttyd's xterm.js ignores. Put them on the browser clipboard.
   let pendingCopy
-  function flashStatus(text) {
-    status.textContent = text
-    window.setTimeout(() => { if (status.textContent === text) status.textContent = '' }, 1500)
+  function flashStatus(text, kind = 'info') {
+    if (statusRow.dataset.kind === 'error' || statusRow.dataset.kind === 'listening') return   // don't hide those
+    setStatus(text, kind)
   }
   let gestureCopyAt = 0
   async function writeClipboard(text) {
@@ -1917,7 +2205,7 @@
       openMenu(active.id)
       if (!menu.open) return
       focusTerminalOnClose = true   // opened from the keyboard, so Esc goes back to typing
-      if (!arg) return              // the whole menu: its letter keys (R, N, S, B, U, X) pick an item
+      if (!arg) return              // the whole menu: its letter keys (R, N, U, X, L) pick an item
       const button = options.querySelector(`[data-action="${arg}"]`)
       if (button.disabled) menu.close()
       else button.click()
@@ -1943,8 +2231,7 @@
   const swReady = pushSupported ? navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)
     .catch(error => { console.warn('service worker', error); return null }) : Promise.resolve(null)
   function flash(text) {
-    status.textContent = text
-    window.setTimeout(() => { if (status.textContent === text) status.textContent = '' }, 4000)
+    setStatus(text, 'info', 4000)
   }
   async function pushRequest(path, body) {
     try {
@@ -1960,10 +2247,9 @@
   let pushKey = null        // the Tower's key, fetched when the menu opens so a tap can subscribe straight away
   let pushOn = false
   let pushChecked = false   // this page has re-registered its subscription with the Tower once
-  let pushState = Promise.resolve()   // the queue of showPushState() runs; a T pressed before it ends waits for it
-  let testWaiting = false             // a T is waiting for pushState
+  let pushState = Promise.resolve()   // the queue of showPushState() runs
   function refreshPushState() {
-    // One check at a time, so a T waits for every check started before it, the device's re-registration included.
+    // One check at a time.
     pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
     return pushState
   }
@@ -1991,7 +2277,6 @@
   }
   async function showPushState() {
     const button = menu.querySelector('[data-action="notify"]')
-    const test = menu.querySelector('[data-action="notify-test"]')
     const label = button.querySelector('span')
     if (!pushSupported) {
       button.disabled = true
@@ -2000,7 +2285,6 @@
       if (isIOS && window.isSecureContext) {
         label.textContent = '🔕 Notifications: add this page to the Home Screen first'
       }
-      test.hidden = test.disabled = true
       return
     }
     const registration = await swReady
@@ -2018,7 +2302,6 @@
     pushOn = Boolean(subscription) && Notification.permission === 'granted'
     button.disabled = false
     label.textContent = pushOn ? '🔕 Turn off notifications on this device' : '🔔 Turn on notifications on this device'
-    test.hidden = test.disabled = !pushOn
   }
   function togglePush() {
     if (pushOn) return turnOffPush()
@@ -2054,14 +2337,29 @@
   // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
   refreshPushState()
   // A tapped notification opens its agent's tab: #window=@id in the address, or a question from the service worker.
-  let pendingWindow = (decodeURIComponent(location.hash).match(/^#window=(@[0-9]+)$/) || [])[1] || null
+  // &panel=questions (a push from ask_user) opens the tab's questions panel too, also one the user had closed.
+  const tapped = new URLSearchParams(location.hash.slice(1))
+  let pendingWindow = /^@[0-9]+$/.test(tapped.get('window') || '') ? tapped.get('window') : null
+  let pendingPanel = null   // { window, until }: open that tab's questions panel once the bar knows its questions
+  if (pendingWindow && tapped.get('panel') === 'questions') pendingPanel = { window: pendingWindow, until: Date.now() + 20000 }
   if (pendingWindow) history.replaceState(null, '', location.pathname + location.search)
   function openPendingWindow() {
-    if (!pendingWindow || switching) return
-    const id = pendingWindow
-    if (windows.some(window => window.id === id)) {
-      pendingWindow = null
-      if (!windows.find(window => window.id === id).active) perform(id, 'select')
+    if (switching) return
+    if (pendingWindow) {
+      const id = pendingWindow
+      if (windows.some(window => window.id === id)) {
+        pendingWindow = null
+        if (!windows.find(window => window.id === id).active) perform(id, 'select')
+      }
+    }
+    if (pendingPanel && !pendingWindow) {
+      const target = windows.find(window => window.id === pendingPanel.window)
+      if (!target || Date.now() > pendingPanel.until) pendingPanel = null
+      // The questions may reach the bar a poll after the push: wait for them (at most 20 s), then open the panel.
+      else if (target.questions && window.questionsPanel) {
+        pendingPanel = null
+        window.questionsPanel.open(target)
+      }
     }
   }
   window.setInterval(openPendingWindow, 300)
@@ -2074,6 +2372,7 @@
       event.ports[0]?.postMessage(mine)
       if (mine) {
         pendingWindow = event.data.window
+        pendingPanel = event.data.panel === 'questions' ? { window: event.data.window, until: Date.now() + 20000 } : null
         openPendingWindow()
       }
     })
@@ -2154,9 +2453,9 @@
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not close the pane')
       render(data)
-      status.textContent = ''
+      clearStatusOf('error')
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : 'Could not close the pane'
+      setStatus(error instanceof Error ? error.message : 'Could not close the pane', 'error')
     }
     focusTerminal()
     refreshPaneClose()

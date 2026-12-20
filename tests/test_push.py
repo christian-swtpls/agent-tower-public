@@ -532,3 +532,44 @@ def test_a_subagents_prompt_answered_in_the_tui_clears_the_session(conn, cfg):
     assert conn.execute("SELECT count(*) FROM notifications WHERE session_key='s1' AND kind='permission'"
                         " AND resolved_at IS NULL").fetchone()[0] == 0
     assert push._moved_on(conn, "s1", 1010)
+
+
+# ---------------------------------------------------------------- questions (ask_user)
+
+
+def test_question_push_opens_the_questions_panel_without_buttons(conn, cfg, monkeypatch):
+    from agent_tower import questions
+    key, auth, sub = browser()
+    push.subscribe(conn, sub)
+    monkeypatch.setattr(push, "tab_of", lambda c, k: {"session": "main", "window": "@12", "name": "deploy tab"})
+    svc = Service()
+    assert "no longer open" in push.question_push(conn, cfg.home, "s1", "1 question", post=svc, now=1000)["reason"]
+    questions.ask(conn, "s1", [{"title": "Alert", "question": "Who gets the alert?"}], now=1000)
+    assert push.question_push(conn, cfg.home, "s1", "1 question for you · Alert: Who?", post=svc, now=1000)["ok"]
+    msg = sent_message(svc, key, auth)
+    assert msg["title"] == "deploy tab" and msg["body"] == "1 question for you · Alert: Who?"
+    assert msg["panel"] == "questions" and msg["actions"] == []
+    assert msg["url"] == "/?arg=main#window=@12&panel=questions" and msg["tag"] == "s1:question"
+    # the usual limits: one per session and kind a minute, and the same text not again for 10 minutes
+    assert "less than 60s" in push.question_push(conn, cfg.home, "s1", "other", post=svc, now=1030)["reason"]
+    assert "same message" in push.question_push(conn, cfg.home, "s1", "1 question for you · Alert: Who?",
+                                                post=svc, now=1200)["reason"]
+    # kept on the questions notification, not as a separate ping
+    rows = conn.execute("SELECT kind, push FROM notifications WHERE session_key='s1'").fetchall()
+    assert [(r["kind"], r["push"]) for r in rows] == [("questions", rows[0]["push"])]
+
+
+def test_other_pushes_carry_no_panel(conn, cfg, monkeypatch):
+    key, auth, sub = browser()
+    push.subscribe(conn, sub)
+    monkeypatch.setattr(push, "tab_of", lambda c, k: {"session": "main", "window": "@12", "name": "agent"})
+    svc = Service()
+    push.notify(conn, cfg.home, "x", session_key="s1", post=svc)
+    assert "panel" not in sent_message(svc, key, auth)
+
+
+def test_after_questions_pushes_from_a_detached_worker(monkeypatch):
+    calls = []
+    monkeypatch.setattr(push, "spawn", lambda *a: calls.append(a))
+    push.after_questions("s1", "x" * 500)
+    assert calls == [("question", "s1", "x" * push.BODY_LIMIT)]

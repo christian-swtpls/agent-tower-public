@@ -8,6 +8,7 @@ page, tower-seed, the Tower dashboard and hooks) can run from a "live" copy in t
     tower-update             the ref in TOWER_REF, or the one used last time
     tower-update latest      the newest release tag (vX.Y.Z)
     tower-update --status    which code runs now
+    tower-update --plan      what an update would bring, switching nothing (JSON; Tower control shows it)
     tower-update --rollback  back to the code in the image
     tower-update --follow latest|<ref>|off   what --auto follows (default latest; TOWER_REF, if set, wins)
     tower-update --auto      switch to the followed ref if it moved (at most hourly; tower-seed --update runs it)
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import json
 import os
 import shutil
 import signal
@@ -30,6 +32,7 @@ import subprocess
 import re
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 HOME = Path.home()
@@ -40,6 +43,7 @@ REF_FILE = BASE / "live-ref"
 FOLLOW_FILE = HOME / ".config" / "agent-tower" / "tower-follow"   # latest (the default), a tag or branch, or off
 AUTO_STAMP = BASE / "auto-checked"
 AUTO_EVERY_S = 55 * 60
+PLAN_FILE = BASE / "update-plan.json"   # the last --plan, for Tower control
 RELEASE = re.compile(r"v\d+\.\d+\.\d+")
 IMAGE = Path(os.environ.get("TOWER_IMAGE_ROOT", "/opt/agent-tower"))
 IMAGE_BROWSER = Path(os.environ.get("TOWER_IMAGE_BROWSER", "/opt/browser-tmux"))
@@ -367,10 +371,163 @@ def follow(ref: str) -> int:
     return 0
 
 
+# ---- --plan: what an update would bring, without switching ------------------------------------------------------
+# Paths whose changes reach a running tower through tower-update; everything else in IMAGE_ONLY needs a new image.
+LIVE_PATHS = ("browser", "src", "skills", *(f"docker/{name}" for name in DOCKER_FILES))
+IMAGE_ONLY = ("pyproject.toml", "uv.lock", "docker")   # docker/ minus DOCKER_FILES, filtered below
+SKIP_NOTE = re.compile(r"^(Merge (remote-tracking )?branch |Merge .* into )")
+
+
+def image_ref() -> tuple[str, str]:
+    """(the running image's version, e.g. v0.7.47, its commit) from the image's COMMIT file."""
+    ident = image_id()
+    m = re.match(r"^(.*?)-([0-9a-f]{7,40})$", ident)
+    return (m.group(1), m.group(2)) if m else (ident, "")
+
+
+def commit_of(ref: str) -> str:
+    return git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False) if ref else ""
+
+
+def notes(old: str, new: str, *paths: str) -> list[dict]:
+    """The changes from old to new that touch paths, newest first: one line each, the PR's title for a merge."""
+    if not old or not new:
+        return []
+    out = git("log", "--first-parent", "--format=%H%x02%ct%x02%s%x02%b%x03", f"{old}..{new}", "--", *paths,
+              check=False)
+    rows = []
+    for record in out.split("\x03"):   # not \x1e/\x1f: str.strip() eats those
+        parts = record.strip("\n").split("\x02")
+        if len(parts) < 4:
+            continue
+        sha, at, subject, body = parts
+        if subject.startswith("Merge pull request"):   # the PR's title is the first line of the body
+            title = next((line.strip() for line in body.splitlines() if line.strip()), subject)
+            pr = re.search(r"#(\d+)", subject)
+            subject = f"{title} (#{pr.group(1)})" if pr and f"#{pr.group(1)}" not in title else title
+        if SKIP_NOTE.match(subject) or "[no release]" in subject:
+            continue
+        rows.append({"sha": sha[:7], "at": int(at), "subject": subject})
+    return rows
+
+
+def changed_files(old: str, new: str, *paths: str) -> list[str]:
+    if not old or not new:
+        return []
+    return [f for f in git("diff", "--name-only", old, new, "--", *paths, check=False).splitlines() if f]
+
+
+def is_ancestor(old: str, new: str) -> bool:
+    return subprocess.run(("git", "-C", str(CODE), "merge-base", "--is-ancestor", old, new),
+                          capture_output=True).returncode == 0
+
+
+def file_at(ref: str, rel: str) -> bytes | None:
+    r = subprocess.run(("git", "-C", str(CODE), "show", f"{ref}:{rel}"), capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def blocking_at(ref: str) -> list[str]:
+    """Like image_mismatches, for any ref of the checkout without checking it out."""
+    blocked = []
+    for rel in BLOCKING:
+        new, ours = file_at(ref, rel), image_file(rel)
+        if rel == "docker/image-level":
+            level = int(new.decode().strip()) if new else 1
+            if level > image_level(ours):
+                blocked.append(rel)
+        elif (new is not None) != ours.exists() or (new is not None and new != ours.read_bytes()):
+            blocked.append(rel)
+    return blocked
+
+
+def image_published(tag: str, timeout: float = 5) -> bool | None:
+    """Whether CI has pushed the image for tag yet (ghcr.io, anonymous pull token); None if unknown."""
+    name = image_for_checkout().rsplit(":", 1)[0]
+    host, _, repo = name.partition("/")
+    if host != "ghcr.io":
+        return None
+    try:
+        with urllib.request.urlopen(f"https://ghcr.io/token?scope=repository:{repo}:pull", timeout=timeout) as r:
+            token = json.load(r)["token"]
+        request = urllib.request.Request(f"https://ghcr.io/v2/{repo}/manifests/{tag}", method="HEAD", headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"})
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return r.status == 200
+    except urllib.error.HTTPError as error:
+        return False if error.code == 404 else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def plan(check_image: bool = True) -> dict:
+    """What runs, what a code update to the newest release brings (sessions survive), and what waits for a new
+    image (recreating the container ends sessions): with one line per change. Switches nothing."""
+    result: dict = {"checked_at": int(time.time())}
+    try:
+        fetch()
+    except RuntimeError as error:
+        result["error"] = str(error)   # go on with what was fetched before
+    img_version, img_commit = image_ref()
+    img_commit = commit_of(img_commit) or commit_of(f"refs/tags/{img_version}")
+    run_commit = running_commit() if LIVE.is_dir() else img_commit
+    version = (LIVE / "version").read_text().strip() if (LIVE / "version").exists() else img_version
+    ref = followed()
+    result["running"] = {
+        "version": version, "commit": run_commit[:7], "live": LIVE.is_dir(),
+        "ref": REF_FILE.read_text().strip() if LIVE.is_dir() and REF_FILE.exists() else None,
+        "follows": ref or (f"TOWER_REF={os.environ['TOWER_REF']}" if os.environ.get("TOWER_REF") else None),
+        "follows_releases": ref == "latest", "image": img_version, "image_commit": img_commit[:7],
+        "image_level": image_level(image_file("docker/image-level"))}
+    try:
+        newest = latest_release()
+    except RuntimeError as error:
+        result.setdefault("error", str(error))
+        return result
+    new_commit = commit_of(f"refs/tags/{newest}")
+    blocked = blocking_at(new_commit)
+    code_notes = notes(run_commit, new_commit, *LIVE_PATHS)
+    behind = bool(run_commit and new_commit and run_commit != new_commit and not is_ancestor(new_commit, run_commit))
+    # Commits the tower runs that the release lacks (a branch): updating to the release takes them away.
+    extra = int(git("rev-list", "--count", "--cherry-pick", "--right-only", f"{new_commit}...{run_commit}",
+                    check=False) or 0) \
+        if run_commit and new_commit else 0
+    result["code"] = {"newest": newest, "commit": new_commit[:7], "behind": behind, "changes": code_notes,
+                      "blocked_by": blocked, "not_in_release": extra}
+    # The image: what a newer one brings that tower-update can't. Its files, which commits changed them, and
+    # whether it is required (a BLOCKING file: tower-update refuses newest and every later release) or optional.
+    files = [f for f in changed_files(img_commit, new_commit, *IMAGE_ONLY)
+             if not (f.startswith("docker/") and f.removeprefix("docker/") in DOCKER_FILES)
+             and f != "docker/tower.env.example"]
+    waiting = []
+    for f in files:
+        required = f in blocked
+        waiting.append({"path": f, "required": required, "changes": notes(img_commit, new_commit, f)})
+    image_behind = bool(img_commit and new_commit and img_commit != new_commit and files)
+    result["image"] = {"current": img_version, "newest": newest, "behind": image_behind, "required": bool(blocked),
+                       "files": waiting,
+                       "published": image_published(newest) if image_behind and check_image else None,
+                       "image": f"{image_for_checkout().rsplit(':', 1)[0]}:{newest}"}
+    return result
+
+
+def write_plan() -> int:
+    """Print the plan as JSON and keep it in PLAN_FILE; the Tower card reads that file."""
+    data = plan()
+    PLAN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PLAN_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(PLAN_FILE)
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tower-update", description=__doc__.split("\n\n")[0])
     parser.add_argument("ref", nargs="?", help="tag or branch of agent-tower (default: TOWER_REF, or the last one)")
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--plan", action="store_true", help="what an update would bring, as JSON; switches nothing")
     parser.add_argument("--rollback", action="store_true")
     parser.add_argument("--drop-stale", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--follow", metavar="REF", help="what --auto follows: latest (default), a tag or branch, off")
@@ -382,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
         return auto()
     if args.status:
         return status()
+    if args.plan:
+        return write_plan()
     if args.rollback:
         set_follow("off")   # a rollback is deliberate: the hourly --auto must not undo it
         log("automatic updates off; `tower-update latest` turns them on again")

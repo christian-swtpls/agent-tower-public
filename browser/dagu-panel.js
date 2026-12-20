@@ -70,7 +70,9 @@
   }
   // ✕ puts the panel away for the runs it had: a new one opens it again.
   const open = () => runs(tab).some(f => !closed.has(f.id))
-  const side = window.sidePanel.add({ panel, chip, ready: open, chipText: () => brief(tab), covers() {} })
+  // A hidden chip comes back for a new run, or when one waits for the user or fails; not for each step done.
+  const chipKey = () => runs(tab).map(f => `${f.id}${f.state === 'waiting' ? 'w' : RED.includes(f.state) ? 'r' : ''}`).join()
+  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), chipKey, covers() {} })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {
@@ -347,7 +349,12 @@
     if (!body) return
     const there = [...body.children].map(row => row.dataset.rowId ?? '')   // a bar comes a little before or after we hear of the start
     const left = next.filter(n => !there.some(id => id.endsWith(n.id)))
-    const key = JSON.stringify(left)
+    // How long the rest takes: last time's whole run less what this one has worked, in whole minutes so it is redrawn
+    // once a minute and not every tick. Not the sum of the rows' last times: the items run side by side.
+    const ahead = past.run === seen.run && past.total ? past.total - spent : null
+    const eta = ahead == null ? '' : ahead <= 0 ? ' · longer than last time'
+      : ahead < 60000 ? ' · less than a minute left' : ` · about ${Math.round(ahead / 60000)} min left`
+    const key = JSON.stringify([left, eta])
     let block = body.parentElement.querySelector(':scope > .tower-next')
     if (block?.dataset.key === key) return
     block?.remove()
@@ -355,7 +362,7 @@
     const el = (tag, className, textContent) => Object.assign(page.createElement(tag), { className, textContent })
     block = el('div', 'tower-next', '')
     block.dataset.key = key
-    block.append(el('p', '', `Still to come: ${left.length}`), ...left.map(n => {
+    block.append(el('p', '', `Still to come: ${left.length}${eta}`), ...left.map(n => {
       const row = el('div', n.under ? 'tower-item' : '', '')
       row.append(el('span', '', n.name), el('span', n.asks ? 'tower-asks' : '', n.asks ? 'asks you' : n.last == null ? '' : `last ${took(n.last)}`))
       row.firstChild.title = n.name

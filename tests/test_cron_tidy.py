@@ -14,8 +14,8 @@ class Tmux:
     def __init__(self):
         self.panes, self.killed = {}, []
 
-    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE):
-        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{name}", screen]
+    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand=""):
+        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{name}", screen]
 
     def __call__(self, *args):
         if args[0] == "list-panes":
@@ -42,10 +42,10 @@ def hook(conn, sid, pane, event, ts, **fields):
                       {"pid": 1, "tmux_pane": pane}, ts)
 
 
-def run(cfg, conn, tmux, n, at=T0, report="ok", says="No new mails.", **tab):
-    """A finished run: started at `at`, done a minute later."""
+def run(cfg, conn, tmux, n, at=T0, report="ok", says="No new mails.", mode=None, **tab):
+    """A finished run: started at `at`, done a minute later. `mode`: the job's mode as the run recorded it."""
     sid, pane = f"sid-{n}", f"%{n}"
-    cron.record_run(cfg.home, "hourly", at, session=sid, result="started")
+    cron.record_run(cfg.home, "hourly", at, session=sid, result="started", **({"mode": mode} if mode else {}))
     hook(conn, sid, pane, "SessionStart", at, source="startup")
     hook(conn, sid, pane, "UserPromptSubmit", at + 1, prompt=PROMPT)
     if report:
@@ -65,6 +65,56 @@ def test_a_clean_run_closes_ten_minutes_after_it_finished(cfg, conn, tmux):
     assert tidy(cfg, tmux, T0 + 60 + 599) == []
     assert tidy(cfg, tmux, T0 + 60 + 600) == ["%1"]
     assert "hourly  closed its tab @1: reported ok" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_a_fresh_session_run_closes_once_it_reported_ok(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="open")
+    assert tidy(cfg, tmux, T0 + 61) == ["%1"]
+    assert "hourly  closed its tab @1: reported ok" in (cfg.home / cron.LOG_FILE).read_text()
+
+
+def test_a_tab_you_reopened_from_tower_control_is_never_closed(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="open")
+    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t⏰", "\t1\t⏰")   # @cron_by_hand
+    assert tidy(cfg, tmux, T0 + 61) == [] and tidy(cfg, tmux, T0 + 2 * 86400) == []
+
+
+def test_a_run_without_a_recorded_mode_takes_the_jobs_mode(cfg, conn, tmux):
+    cron.add_job("hourly", "0 * * * *", "look for work", mode="open", folder=str(cfg.home))
+    run(cfg, conn, tmux, 1)
+    assert tidy(cfg, tmux, T0 + 61) == ["%1"]
+
+
+def test_a_resume_job_still_waits_ten_minutes(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="resume")
+    assert tidy(cfg, tmux, T0 + 61) == []
+    assert tidy(cfg, tmux, T0 + 60 + 600) == ["%1"]
+
+
+@pytest.mark.parametrize("kw", [{"report": "warn"}, {"report": "fail"}, {"report": None},
+                                {"says": "Found it.\n\nShould I deploy it?"}])
+def test_a_fresh_session_run_that_is_not_ok_keeps_its_tab(cfg, conn, tmux, kw):
+    run(cfg, conn, tmux, 1, mode="open", **kw)
+    assert tidy(cfg, tmux, T0 + 3600) == []
+
+
+@pytest.mark.parametrize("tab", [{"viewers": 1}, {"needs_you": "paste the code"}, {"screen": "❯ half a sentence\n"}])
+def test_a_fresh_session_run_that_needs_input_keeps_its_tab(cfg, conn, tmux, tab):
+    run(cfg, conn, tmux, 1, mode="open", **tab)
+    assert tidy(cfg, tmux, T0 + 3600) == []
+
+
+def test_a_run_pushed_out_of_the_kept_runs_is_still_found(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="open")
+    for n in range(2, cron.RUNS_KEPT + 1):
+        cron.record_run(cfg.home, "hourly", T0 + n, session=f"other-{n}", result="started", mode="open")
+    assert tidy(cfg, tmux, T0 + 61) == ["%1"]
+
+
+def test_the_tab_of_a_removed_jobs_run_closes_too(cfg, conn, tmux):
+    run(cfg, conn, tmux, 1, mode="open")
+    cron.drop_history(cfg.home, "hourly")
+    assert tidy(cfg, tmux, T0 + 61) == ["%1"]
 
 
 @pytest.mark.parametrize("kw", [{"report": "warn"}, {"report": "fail"}, {"report": None},
