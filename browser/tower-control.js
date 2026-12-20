@@ -790,7 +790,7 @@
       .replace(new RegExp(`(^|\\s)${name}(?!\\w)`, 'i'), '$1').replace(/\s{2,}/g, ' ').trim()
     return out || label
   }
-  function rowActions(job, item) {
+  function rowActions(job, item, { links = true } = {}) {
     const all = item.actions ?? []
     // Every open focuson can be closed by the user: "✓ Done" (they handled it themselves), whatever the patrol offers.
     const resolve = item.state === 'open' && item.id ? h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act tc-act-resolve',
@@ -810,9 +810,9 @@
     const source = item.url ? item : all.find(a => a.url && a.kind !== 'link')
     // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
     const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
-    if (!open.length && !done.length && !source) return resolve
+    if (!open.length && !done.length && (!source || !links)) return resolve
     return h('span', { class: 'tc-row-acts' },
-      source ? extLink(source.url, sourceWord(source)) : null,
+      links && source ? extLink(source.url, sourceWord(source)) : null,
       done.map(a => {
         const d = decisionOf(job, item, a)
         const r = d?.result
@@ -904,6 +904,8 @@
     const jobs = data?.jobs ?? []
     const rows = []
     const muted = []
+    const cards = []
+    let doneToday = 0
     let counted = 0   // the badges count the open focusons, not muted
     const row = (job, key, mutedBy, dot, word, msg, link, below, counts = true) => {
       const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') + (below?.length ? ' tc-need-drafts' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
@@ -922,30 +924,89 @@
       // Focusons only: what a patrol raised for the user. Its health (warn, fail), its own actions and its tab are on
       // its line in Patrols.
       const shown = (job.focusons ?? []).filter(f => f.state === 'open' || f.state === 'muted')
-      // A focuson: open (yours), working (the agent's: a spinner), done (its evidence, for an hour), muted (folded).
-      for (const f of shown) {
-        const muted = jobMute || (f.state === 'muted' ? { ...f.muted } : null)
-        const word = f.state === 'working' ? 'working' : f.state === 'done' ? 'done' : f.new ? 'new' : 'open'
-        row(job, f.id, muted, f.state === 'done' ? 'ok' : f.state === 'working' ? 'running' : 'warn', word, f.what,
-          [f.state === 'done' ? evidence(job, f) : rowActions(job, f),
-            h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')],
-          muted || f.state !== 'open' ? null : [f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
-            ...draftBlocks(job, f, 'need')], f.state === 'open')
+      // Muted ones fold into a compact list; the rest are cards (open, working, done for a moment after it lands).
+      for (const f of shown.filter(f => jobMute || f.state === 'muted')) {
+        row(job, f.id, jobMute || { ...f.muted }, 'warn', f.new ? 'new' : 'open', f.what,
+          [rowActions(job, f), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')])
+      }
+      if (jobMute) continue
+      for (const f of shown.filter(f => f.state === 'open')) { cards.push([job, f]); counted++ }
+      for (const f of job.focusons ?? []) {
+        if (f.state === 'working') cards.push([job, f])
+        else if (f.state === 'done' && f.shown) {
+          if (Date.now() / 1000 - (f.done_at ?? 0) < DONE_CARD_S) { cards.push([job, f]); landing(f) } else doneToday++
+        }
       }
     }
     if (countOnly) return counted
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
-    const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
-      h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
-        onclick: () => { showMuted = !showMuted; draw() } }, `🔕 ${muted.length} muted · ${showMuted ? 'hide' : 'show'}`),
+    cards.sort(([, a], [, b]) => cardRank(a) - cardRank(b))
+    const foot = muted.length || doneToday ? h('div', { class: 'tc-muted-foot' },
+      muted.length ? h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
+        onclick: () => { showMuted = !showMuted; draw() } }, `🔕 ${muted.length} muted · ${showMuted ? 'hide' : 'show'}`) : null,
+      doneToday ? h('span', { class: 'tc-muted' }, `${muted.length ? ' · ' : ''}✓ ${doneToday} done this hour (under its patrol)`) : null,
       showMuted ? h('ul', { class: 'tc-need-list' }, muted) : null) : null
-    return h('section', { class: 'tc-needs' + (rows.length ? '' : ' tc-needs-none') },
+    return h('section', { class: 'tc-needs' + (cards.length ? '' : ' tc-needs-none') },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
         counted ? h('span', { class: 'tc-badge' }, String(counted)) : null,
-        h('span', { class: 'tc-muted' }, rows.length ? 'what your patrols raised for you'
+        h('span', { class: 'tc-muted' }, cards.length ? 'what your patrols raised for you'
           : muted.length ? 'nothing else waits on you' : 'nothing waits on you')),
-      rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null, foot)
+      cards.length ? h('div', { class: 'tc-cards' }, cards.map(([job, f]) => focusonCard(job, f))) : null, foot)
   }
+
+  // ---- focuson cards --------------------------------------------------------------------------------------------
+  // One card per focuson: header (patrol · subject · age · NEW · deadline), what (big), why (one muted line), body
+  // (the draft, when there is one), action bar (the patrol's actions, ✓ Done, 🔕, ⋯), footer (its links).
+  // Working: the bar says what runs; done: green with its evidence, for DONE_CARD_S, then it folds under its patrol.
+  const DONE_CARD_S = 10
+  const landed = new Set()
+  function landing(f) {   // redraw once its moment is over, so it folds away
+    if (landed.has(f.id + f.done_at)) return
+    landed.add(f.id + f.done_at)
+    window.setTimeout(draw, (DONE_CARD_S - (Date.now() / 1000 - f.done_at)) * 1000 + 200)
+  }
+  // Deadline first, then new, then oldest; working and done after what is the user's move.
+  const cardRank = f => (f.state === 'open' ? 0 : 3e12) + (f.by ? f.by : 1e12 + (f.new ? 0 : 1e11) + (f.raised_at ?? 0))
+  function focusonCard(job, f) {
+    const subject = nameOf(f)
+    const age = f.raised_at ? ago(f.raised_at) : ''
+    const late = f.by && f.by * 1000 - Date.now() < 24 * 3600 * 1000
+    const own = (job.job_actions ?? []).filter(a => a.kind === 'link' && a.url && a.state !== 'expired')
+    const links = [f.url ? extLink(f.url, linkWord(f.url)) : null, ...own.map(a => extLink(a.url, a.label.replace(/\s*↗$/, '') + ' ↗'))]
+      .filter(Boolean)
+    const chosen = (f.actions ?? []).find(a => a.state === 'chosen')
+    const d = chosen ? decisionOf(job, f, chosen) : null
+    const session = d?.session || f.result?.session
+    let bar
+    if (f.state === 'working') {
+      bar = h('div', { class: 'tc-card-bar' }, h('span', { class: 'tc-spin', 'aria-hidden': 'true' }),
+        h('span', {}, ' ' + (chosen ? shortLabel(chosen.label, subject) : 'Working') + '…'),
+        openTabOf(job) ? goLink(openTabOf(job), 'see the run') : null)
+    } else if (f.state === 'done') {
+      bar = h('div', { class: 'tc-card-bar' }, evidence(job, f))
+    } else {
+      bar = h('div', { class: 'tc-card-bar' }, rowActions(job, f, { links: false }), h('span', { class: 'tc-grow' }),
+        muteControl(job, f.id),
+        h('button', { type: 'button', class: 'tc-menu-btn', title: 'The patrol: Something else…, Follow up…, its runs',
+          'aria-label': 'Open the patrol', onclick: () => showJob(job.name) }, '⋯'))
+    }
+    return h('article', { class: 'tc-card tc-card-' + f.state + (f.error ? ' tc-card-failed' : '') + (f.new ? ' tc-card-new' : '') },
+      h('header', { class: 'tc-card-head' },
+        h('button', { type: 'button', class: 'tc-link tc-card-patrol', onclick: () => showJob(job.name) }, job.name),
+        subject ? h('span', { class: 'tc-card-subject' }, ' · ' + subject) : null,
+        h('span', { class: 'tc-grow' }),
+        f.by ? h('span', { class: 'tc-card-by' + (late ? ' tc-card-late' : '') }, 'by ' + short(f.by * 1000)) : null,
+        f.new ? h('span', { class: 'tc-now-badge' }, 'NEW') : null,
+        age ? h('span', { class: 'tc-muted' }, age) : null),
+      h('p', { class: 'tc-card-what' }, f.what),
+      f.why ? h('p', { class: 'tc-card-why' }, f.why) : null,
+      f.state === 'open' && f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
+      f.state === 'open' ? draftBlocks(job, f, 'need') : null,
+      bar,
+      links.length && f.state !== 'done' ? h('footer', { class: 'tc-card-links' }, links) : null)
+  }
+  const linkWord = url => /slack\.com/.test(url) ? 'thread ↗' : /github\.com\/.*\/pull\//.test(url) ? 'PR ↗'
+    : /console\.aws/.test(url) ? 'console ↗' : 'open ↗'
 
   function cronSection() {
     const jobs = data?.jobs ?? []
