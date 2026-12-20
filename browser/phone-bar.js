@@ -38,6 +38,9 @@
   const model = window => (window.models ?? []).filter(name => !name.startsWith('🌐')).map(name => name.replace(/^Claude /, '').replace(/ \| (\d+K)$/, '')).join(' · ')
   const state = window => window.long_wait ? 'long-wait' : window.needs_input ? 'needs' : window.state === 'working' ? 'working'
     : window.unread ? 'unread' : 'idle'
+  // A tab's colour (its own, or its group's), as on the strip: 0 violet, 1 pink, 2 cyan, 3 orange, 4 green.
+  const colorOf = window => window.group_color ?? window.color
+  const colorClass = window => Number.isInteger(colorOf(window)) ? ` pb-color pb-color-${colorOf(window)}` : ''
   const STATE_WORDS = { 'long-wait': 'Waiting on you a long time', needs: 'Needs you', working: 'Working', unread: 'Finished a turn', idle: 'Idle' }
   function go(id) {
     tabButton(id)?.click()
@@ -68,14 +71,17 @@
       currentName.textContent = '🌐 Chrome'
       currentSub.textContent = 'Tap for sessions'
       currentDot.dataset.state = ''
+      current.className = 'pb-current'
     } else if (active && !active.home) {
       currentName.textContent = `${active.index} ${active.name}`
       currentSub.textContent = [model(active), active.doing || (active.needs_input ? active.line : '')].filter(Boolean).join(' · ') || STATE_WORDS[state(active)]
       currentDot.dataset.state = state(active)
+      current.className = 'pb-current' + colorClass(active)
     } else {
       currentName.textContent = 'Tower home'
       currentSub.textContent = 'Tap for sessions'
       currentDot.dataset.state = ''
+      current.className = 'pb-current'
     }
     current.setAttribute('aria-label', `${currentName.textContent}. ${currentSub.textContent}. Show all sessions`)
     const all = sessions()
@@ -130,7 +136,7 @@
       const response = await fetch(`/tmux-windows?${sessionQuery}${sessionQuery ? '&' : ''}peek=1`, { cache: 'no-store' })
       if (response.ok) peeks = await response.json()
     } catch {}
-    if (grid.open) renderGrid()
+    if (grid.open && !drag) renderGrid()
   }
   function openGrid() {
     renderGrid()
@@ -142,22 +148,124 @@
   grid.addEventListener('close', () => window.clearInterval(peekTimer))
   grid.addEventListener('click', event => { if (event.target === grid) grid.close() })
   const pick = id => { grid.close(); go(id) }
-  // Long-press a card: that tab's own menu (rename, colour, close…), as on the strip.
-  function holdForMenu(card, id) {
-    let timer = 0
-    card.addEventListener('pointerdown', () => {
-      timer = window.setTimeout(() => {
-        timer = -1
-        grid.close()
-        tabButton(id)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-      }, 550)
+  // The tab menu opened from a card brings the grid back when it closes (a tab closed, renamed, recoloured, or
+  // nothing done), unless what was picked leads somewhere else: a new tab, the page view, questions, a workflow.
+  const tabMenu = document.querySelector('dialog.phone-tab-menu')
+  const LEAVES_GRID = new Set(['web-view', 'questions', 'dagu', 'close-learnings'])
+  let menuFromGrid = false
+  let leftGrid = false
+  tabMenu?.addEventListener('click', event => {
+    const action = event.target.closest('[data-action]')?.dataset.action
+    if (menuFromGrid && LEAVES_GRID.has(action)) leftGrid = true
+  })
+  tabMenu?.querySelector('.phone-tab-new')?.addEventListener('submit', () => { if (menuFromGrid) leftGrid = true })
+  tabMenu?.addEventListener('close', () => {
+    if (!menuFromGrid) return
+    const back = !leftGrid && narrow.matches
+    menuFromGrid = false
+    leftGrid = false
+    if (back) window.setTimeout(openGrid, 0)   // after the menu's own close handler has moved focus
+  })
+  function openTabMenu(id, closing = false) {
+    grid.close()
+    menuFromGrid = true
+    tabButton(id)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    if (closing) tabMenu?.querySelector('.phone-tab-options [data-action="close"]')?.click()
+  }
+  // Hold a card to lift it, then drag it to move the tab (as on the strip); hold without moving for its menu.
+  let drag = null
+  function holdCard(card, id) {
+    let lift = 0
+    let menuTimer = 0
+    let start = null
+    const reset = () => {
+      window.clearTimeout(lift)
+      window.clearTimeout(menuTimer)
+      start = null
+    }
+    card.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.target.closest('.pb-card-x')) return
+      start = { x: event.clientX, y: event.clientY, id: event.pointerId }
+      lift = window.setTimeout(() => {
+        drag = { id, card, pointer: start.id, x: start.x, y: start.y, moved: false, target: null, after: false }
+        card.classList.add('pb-lifted')
+        try { card.setPointerCapture(start.id) } catch {}
+        navigator.vibrate?.(10)
+      }, 280)
+      menuTimer = window.setTimeout(() => {
+        if (drag?.moved) return
+        endDrag(false)
+        card.dataset.held = '1'
+        openTabMenu(id)
+      }, 650)
     })
-    const cancel = () => { if (timer > 0) window.clearTimeout(timer) }
-    for (const type of ['pointerup', 'pointerleave', 'pointercancel']) card.addEventListener(type, cancel)
+    card.addEventListener('pointermove', event => {
+      if (!drag && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) reset()   // a scroll
+      if (!drag || drag.card !== card || event.pointerId !== drag.pointer) return
+      const dx = event.clientX - drag.x
+      const dy = event.clientY - drag.y
+      if (!drag.moved && Math.hypot(dx, dy) < 8) return
+      drag.moved = true
+      window.clearTimeout(menuTimer)
+      card.style.transform = `translate(${dx}px, ${dy}px) scale(1.04)`
+      card.style.pointerEvents = 'none'
+      const under = document.elementFromPoint(event.clientX, event.clientY)?.closest('.pb-card')
+      card.style.pointerEvents = ''
+      for (const other of grid.querySelectorAll('.pb-drop-before, .pb-drop-after')) other.classList.remove('pb-drop-before', 'pb-drop-after')
+      drag.target = under && under !== card ? under : null
+      if (drag.target) {
+        const box = drag.target.getBoundingClientRect()
+        drag.after = event.clientX > box.left + box.width / 2
+        drag.target.classList.add(drag.after ? 'pb-drop-after' : 'pb-drop-before')
+      }
+    })
+    const finish = event => {
+      reset()
+      if (drag?.card === card && event.pointerId === drag.pointer) endDrag(event.type === 'pointerup')
+    }
+    card.addEventListener('pointerup', finish)
+    card.addEventListener('pointercancel', finish)
     card.addEventListener('click', event => {
-      if (timer === -1) { timer = 0; event.preventDefault(); return }
+      if (card.dataset.held || card.dataset.dragged) {
+        delete card.dataset.held
+        delete card.dataset.dragged
+        event.preventDefault()
+        return
+      }
+      if (event.target.closest('.pb-card-x')) { openTabMenu(id, true); return }
       pick(id)
     })
+  }
+  // While a card is lifted the page must not scroll under the finger.
+  grid.addEventListener('touchmove', event => { if (drag) event.preventDefault() }, { passive: false })
+  async function endDrag(drop) {
+    const current = drag
+    drag = null
+    if (!current) return
+    current.card.classList.remove('pb-lifted')
+    current.card.style.transform = ''
+    for (const other of grid.querySelectorAll('.pb-drop-before, .pb-drop-after')) other.classList.remove('pb-drop-before', 'pb-drop-after')
+    if (current.moved) current.card.dataset.dragged = '1'
+    if (!drop || !current.moved || !current.target) return
+    // Where it lands, as the server wants it: the tab it goes before (null: the end).
+    const ids = windows.map(window => window.id)
+    const targetId = current.target.dataset.window
+    const order = ids.filter(id => id !== current.id)
+    const at = order.indexOf(targetId) + (current.after ? 1 : 0)
+    const before = order[at] ?? null
+    if (before === ids[ids.indexOf(current.id) + 1]) return   // dropped where it was
+    order.splice(at, 0, current.id)
+    windows = order.map(id => windows.find(window => window.id === id))   // show it at once; the next refresh confirms
+    renderGrid()
+    try {
+      const response = await fetch('/tmux-windows', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ window: current.id, action: 'reorder', before, ...(session ? { session } : {}) }),
+      })
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not move the tab')
+    } catch (error) {
+      window.towerStatus?.set(error.message, 'error')
+    }
   }
   function renderGrid() {
     const all = sessions()
@@ -179,13 +287,15 @@
         h('pre', {}, (peeks[window.id] ?? []).slice(-4).join('\n')),
         h('button', { type: 'button', class: 'pb-go', onclick: () => pick(window.id) }, 'Open')))] : []
     const cards = all.map(window => {
-      const card = h('button', { type: 'button', class: `pb-card pb-state-${state(window)}`, 'aria-current': window.active ? 'page' : null,
+      const card = h('button', { type: 'button', class: `pb-card pb-state-${state(window)}${colorClass(window)}`, 'aria-current': window.active ? 'page' : null,
         'aria-label': `${window.index} ${window.name}, ${STATE_WORDS[state(window)]}` },
         h('span', { class: 'pb-card-head' }, h('span', { class: 'pb-dot', 'data-state': state(window), 'aria-hidden': 'true' }),
-          h('span', { class: 'pb-card-name' }, `${window.index} ${window.name}`)),
+          h('span', { class: 'pb-card-name' }, `${window.index} ${window.name}`),
+          h('span', { class: 'pb-card-x', role: 'button', tabindex: '-1', 'aria-label': `Close ${window.index} ${window.name}`, title: 'Close…' }, '✕')),
         h('span', { class: 'pb-card-peek', 'aria-hidden': 'true' }, (peeks[window.id] ?? []).join('\n')),
         h('span', { class: 'pb-card-foot' }, model(window) || (window.shell ? 'shell' : '')))
-      holdForMenu(card, window.id)
+      card.dataset.window = window.id
+      holdCard(card, window.id)
       return card
     })
     const plus = strip.querySelector('.phone-tab-plus')
@@ -359,7 +469,7 @@
     windows = event.detail ?? []
     renderBar()
     checkBanner()
-    if (grid.open) renderGrid()
+    if (grid.open && !drag) renderGrid()
   })
   new MutationObserver(renderBar).observe(document.body, { attributeFilter: ['class'] })
 })()
