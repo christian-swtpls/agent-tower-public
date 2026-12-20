@@ -1005,7 +1005,9 @@
       h('span', { class: 'tc-job-name' }, job.name, job.muted ? h('span', { class: 'tc-job-muted', title: 'Muted ' + muteWords(job.muted) }, ' 🔕') : null),
       h('span', { class: 'tc-job-status tc-report-' + (now.dot === 'failed' ? 'fail' : now.dot) }, now.word),
       h('span', { class: 'tc-job-msg', title: rowText(job, now) },
-        job.open_actions ? h('span', { class: 'tc-job-acts' }, `${job.open_actions} action${job.open_actions === 1 ? '' : 's'} · `) : null,
+        // What waits on the user, as Waiting on you counts it: open focusons; a muted patrol says so instead.
+        job.muted ? h('span', { class: 'tc-muted' }, `muted ${muteWords(job.muted)} · `)
+          : job.waiting ? h('span', { class: 'tc-job-acts' }, `${job.waiting} waiting on you · `) : null,
         rowText(job, now),
         target ? h('span', { class: 'tc-job-tab' }, ' · ', goLink(target, 'tab open → go')) : null),
       h('span', { class: 'tc-job-when', title: job.when }, job.when_text,
