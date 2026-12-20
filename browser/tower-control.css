@@ -543,3 +543,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-fline-result { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #8b949e; }
 .tc-fline-result::before { content: '→ '; }
 .tc-fline .tc-link, .tc-fline a { flex: none; font-size: 12px; }
+/* a subscription bar that is not live: grey, never amber or red */
+.tc-meter-stale > span { background: #5a616d !important; }
+.tc-meter-row-stale .tc-meter-name, .tc-meter-row-stale .tc-meter-pct { color: #7d8590; }
+.tc-sub-stale .tc-sub-head b, .tc-sub-stale .tc-sub-head { color: #7d8590; }

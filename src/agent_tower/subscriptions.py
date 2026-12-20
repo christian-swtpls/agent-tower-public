@@ -190,6 +190,15 @@ def _window(minutes) -> str:
     return f"{m // 1440} d" if m >= 1440 and m % 1440 == 0 else f"{m // 60} h" if m >= 60 else f"{m} min"
 
 
+def codex_plan_label(plan: str | None) -> str | None:
+    """'self_serve_business_prolite' -> 'Business', 'plus' -> 'Plus': the words a person would use."""
+    words = [w for w in str(plan or "").lower().replace("-", "_").split("_") if w]
+    for known in ("enterprise", "business", "team", "pro", "plus", "free", "edu"):
+        if known in words:
+            return known.title()
+    return " ".join(words).title() or None
+
+
 def codex(home: Path = HOME) -> dict:
     signed_in = _codex_signed_in(home)
     found = _codex_latest(home)
@@ -213,16 +222,41 @@ def codex(home: Path = HOME) -> dict:
             if lim:
                 limits.append(lim)
     detail = None if limits else "usage shows after the next Codex turn"
-    return {"name": "codex", "plan": (plan or "").title() or None, "signed_in": signed_in or bool(found),
+    return {"name": "codex", "plan": codex_plan_label(plan), "signed_in": signed_in or bool(found),
             "limits": limits, "updated_at": at, "detail": detail}
 
 
 # ------------------------------------------------------------------ all ----
 
+STALE_ANY_S = 24 * 3600   # a reading older than this says nothing about now, whatever its window
+
+
+def _window_s(window: str) -> float | None:
+    """'5 h' -> 18000, '7 d' -> 604800, '30 min' -> 1800."""
+    try:
+        n, unit = str(window).split()
+        return float(n) * {"min": 60, "h": 3600, "d": 86400}[unit]
+    except (ValueError, KeyError):
+        return None
+
+
+def staleness(lim: dict, read_at: float | None, now: float) -> str | None:
+    """Why a bar is not live: "reset" (its window reset since the reading: the number is from before), "old" (read
+    longer ago than its window, or than STALE_ANY_S), else None."""
+    if lim.get("resets_at") and lim["resets_at"] < now:
+        return "reset"
+    if read_at:
+        age = now - read_at
+        span = _window_s(lim.get("window", ""))
+        if age > STALE_ANY_S or (span and span < STALE_ANY_S and age > span):
+            return "old"
+    return None
+
+
 def level(sub: dict, now: float) -> str:
     if not sub["signed_in"]:
         return "info"
-    live = [lim for lim in sub["limits"] if not (lim["resets_at"] and lim["resets_at"] < now)]
+    live = [lim for lim in sub["limits"] if not staleness(lim, sub.get("updated_at"), now)]
     return "warn" if any(lim["used_pct"] >= WARN_PCT for lim in live) else "ok"
 
 
@@ -235,8 +269,8 @@ def collect(home: Path = HOME, base: Path = BASE, now: float | None = None) -> l
         except Exception as e:   # noqa: BLE001  one broken part must not hide the other
             sub = {"name": name, "plan": None, "signed_in": False, "limits": [], "updated_at": None,
                    "detail": f"{type(e).__name__}: {e}"[:200]}
-        for lim in sub["limits"]:   # a window that has reset since the reading is back to 0
-            lim["stale"] = bool(lim["resets_at"] and lim["resets_at"] < now)
+        for lim in sub["limits"]:
+            lim["stale"] = staleness(lim, sub.get("updated_at"), now)
         sub["level"] = level(sub, now)
         out.append(sub)
     return out
@@ -248,8 +282,11 @@ def summary(sub: dict, now: float | None = None) -> str:
     now = now or time.time()
     parts = [sub["plan"]] if sub.get("plan") else []
     for lim in sub["limits"]:
-        if lim.get("stale"):
+        if lim.get("stale") == "reset":
             parts.append(f"{lim['name']} reset")
+            continue
+        if lim.get("stale"):
+            parts.append(f"{lim['name']} {lim['used_pct']:.0f}% (not live)")
             continue
         text = f"{lim['name']} {lim['used_pct']:.0f}%"
         if lim["resets_at"]:

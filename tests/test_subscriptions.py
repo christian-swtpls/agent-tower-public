@@ -50,7 +50,7 @@ def test_warn_level_and_reset_windows(tmp_path):
                                                       "seven_day": {"used_percentage": 30}}}, base, now=NOW - 7200)
     claude = subscriptions.collect(home, base, NOW)[0]
     assert claude["level"] == "ok"                      # the 91 % window has reset since
-    assert claude["limits"][0]["stale"] is True
+    assert claude["limits"][0]["stale"] == "reset"
     assert subscriptions.summary(claude, NOW) == "Max 5x (team) · 5h reset · week 30%"
     subscriptions.save_claude_limits({"rate_limits": {"seven_day": {"used_percentage": 80}}}, base, now=NOW)
     assert subscriptions.collect(home, base, NOW)[0]["level"] == "warn"
@@ -102,3 +102,24 @@ def test_statusline_command_prints_and_never_fails(monkeypatch, capsys, tmp_path
     monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
     cli.main(["statusline"])
     assert capsys.readouterr().out == "\n"
+
+
+def test_a_reading_older_than_its_window_is_not_live_and_never_warns(tmp_path):
+    home, base = tmp_path / "home", tmp_path / "base"
+    _creds(home)
+    subscriptions.save_claude_limits({"rate_limits": {"five_hour": {"used_percentage": 91, "resets_at": NOW + 3600},
+                                                      "seven_day": {"used_percentage": 85, "resets_at": NOW + 86400}}},
+                                     base, now=NOW - 6 * 3600)   # read 6 h ago: past the 5 h window, not the week
+    claude = subscriptions.collect(home, base, NOW)[0]
+    assert [lim["stale"] for lim in claude["limits"]] == ["old", None]
+    assert claude["level"] == "warn"   # the week bar is still live and at 85 %
+    subscriptions.save_claude_limits({"rate_limits": {"seven_day": {"used_percentage": 85, "resets_at": NOW + 86400}}},
+                                     base, now=NOW - 3 * 86400)   # 3 days old: nothing is live
+    claude = subscriptions.collect(home, base, NOW)[0]
+    assert claude["limits"][0]["stale"] == "old" and claude["level"] == "ok"
+    assert "week 85% (not live)" in subscriptions.summary(claude, NOW)
+
+
+def test_codex_plan_names_read_like_a_person_would_say_them():
+    assert subscriptions.codex_plan_label("self_serve_business_prolite") == "Business"
+    assert subscriptions.codex_plan_label("plus") == "Plus" and subscriptions.codex_plan_label(None) is None
