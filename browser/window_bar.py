@@ -855,6 +855,63 @@ def learnings_available():
     return LEARNINGS_SKILL.is_file()
 
 
+# Voice in a running session (window-bar.html, Ctrl+Option+V or 🎤): what was said goes to the tab's active pane, only
+# when an agent runs there, so dictation never runs as a shell command. The same patterns as agent_tower.push, which
+# this script can't import.
+VOICE_ACTIONS = ("send", "allow", "deny", "interrupt")
+VOICE_MAX = 4000
+PERMISSION_OPEN = re.compile(r"Do you want to")   # Claude's permission dialog
+PERMISSION_YES = re.compile(r"❯\s*1\.\s*Yes\b")   # ... with the cursor on its first option, "1. Yes"
+BUSY = re.compile(r"esc to interrupt", re.IGNORECASE)
+VOICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def voice_input(address, payload):
+    """Act on what was said in the tab at `address`: type `text` and press Enter (send), answer Claude's permission
+    question (allow: Enter on its "1. Yes", deny: Esc) or stop the running turn (interrupt: Esc).
+    Returns why it was refused, or None when done. Checks what the screen shows first, so a key never lands in a
+    dialog it wasn't meant for."""
+    kind = payload.get("voice")
+    if kind not in VOICE_ACTIONS:
+        return "Unknown voice command."
+    text = payload.get("text")
+    if kind == "send":
+        if not isinstance(text, str):
+            return "Nothing was said."
+        text = " ".join(VOICE_CONTROL.sub(" ", text).split())   # one line: a newline would send early
+        if not text:
+            return "Nothing was said."
+        if len(text) > VOICE_MAX:
+            return f"That is too long to send (over {VOICE_MAX} characters)."
+    row = run_tmux("display", "-p", "-t", address, "#{pane_id}\t#{pane_current_command}").strip()
+    pane, _, command = row.partition("\t")
+    if not PANE_ID.fullmatch(pane):
+        return "That tab is no longer available."
+    agent = agent_behind(pane, command)
+    if agent not in AGENTS:
+        return "Voice goes only to a Claude, Codex or OpenCode pane; this one runs " + (command or "nothing") + "."
+    screen = run_tmux("capture-pane", "-p", "-t", pane)
+    question = agent == "claude" and PERMISSION_OPEN.search(screen)
+    if kind == "send":
+        if question:
+            return "A permission question is open: say yes or no first."
+        run_tmux("send-keys", "-t", pane, "-l", text)
+        time.sleep(0.4)   # let the agent take the text in (a long one arrives as a paste) before Enter
+        run_tmux("send-keys", "-t", pane, "Enter")
+    elif kind in ("allow", "deny"):
+        if agent != "claude":
+            return "Yes and no answer only Claude's permission questions."
+        if not question or (kind == "allow" and not PERMISSION_YES.search(screen)):
+            return "No permission question is open in this tab." if not question else \
+                "The question's first option isn't selected: answer it in the terminal."
+        run_tmux("send-keys", "-t", pane, "Enter" if kind == "allow" else "Escape")
+    else:
+        if not BUSY.search(screen):
+            return "Nothing is running in this tab."
+        run_tmux("send-keys", "-t", pane, "Escape")
+    return None
+
+
 def claude_pane(session, window):
     """The tab's first pane running Claude, or None."""
     rows = run_tmux("list-panes", "-t", f"={session}:{window}", "-F", "#{pane_id}\t#{pane_current_command}")
@@ -1495,6 +1552,10 @@ def apply_window_action(session, current, payload):
         Thread(target=learn_then_close, args=(session, target, pane), daemon=True).start()
     elif action == "keep-open":
         run_tmux("set-option", "-w", "-u", "-t", address, CLOSING)
+    elif action == "voice":
+        refused = voice_input(address, payload)
+        if refused:
+            return HTTPStatus.CONFLICT, {"error": refused}
     elif action == "close_group":
         # Closes the tabs the confirm listed (`windows`) that are still in this tab's group: a tab that joined the
         # group after the confirm opened stays open.

@@ -234,6 +234,44 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
   cursor: pointer;
 }
 .phone-terminal-keyboard:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+/* Voice in the running session (window-bar.html: Control + Option + V or this button). */
+.phone-terminal-mic {
+  flex: none; min-width: 40px; padding: 0 6px; border: 0; border-left: 1px solid #353a43; border-bottom: 1px solid #353a43;
+  background: none; color: #eaedf2; font: 18px system-ui, sans-serif; cursor: pointer; opacity: .75; touch-action: manipulation;
+}
+.phone-terminal-mic[hidden] { display: none; }
+.phone-terminal-mic:hover, .phone-terminal-mic[aria-pressed="true"] { opacity: 1; }
+.phone-terminal-mic[aria-pressed="true"] { background: #3a2626; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
+.phone-terminal-mic:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+.voice-panel {
+  position: fixed; z-index: 20; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  box-sizing: border-box; width: min(640px, calc(100vw - 24px)); padding: 10px 12px 12px;
+  border: 1px solid #3c424c; border-radius: 12px; background: #181b20; color: #eaedf2; font: 14px system-ui, sans-serif;
+  box-shadow: 0 8px 30px #000a;
+}
+.voice-panel[hidden] { display: none; }
+.voice-panel.is-listening { border-color: #f4afab; }
+.voice-panel p { margin: 0; }
+.voice-panel .voice-panel-target { margin-bottom: 6px; color: #9aa3b0; font-size: 12px; overflow-wrap: anywhere; }
+.voice-panel.is-listening .voice-panel-target { color: #f4afab; }
+.voice-panel textarea {
+  box-sizing: border-box; width: 100%; min-height: 52px; max-height: 30vh; resize: vertical; padding: 8px;
+  border: 1px solid #3c424c; border-radius: 8px; background: #0f1115; color: inherit; font: 15px/1.4 system-ui, sans-serif;
+}
+.voice-panel textarea:focus { outline: none; border-color: #cfed94; }
+.voice-panel .voice-panel-hint { margin-top: 6px; color: #9aa3b0; font-size: 12px; }
+.voice-panel .voice-panel-hint:empty { display: none; }
+.voice-panel .voice-panel-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.voice-panel button {
+  min-height: 36px; padding: 4px 12px; border: 1px solid #3c424c; border-radius: 8px; background: #272c34; color: inherit;
+  font: 14px system-ui, sans-serif; cursor: pointer;
+}
+.voice-panel button[data-voice="mic"] { margin-right: auto; }
+.voice-panel button[data-voice="mic"][aria-pressed="true"] { border-color: #f4afab; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
+.voice-panel .voice-panel-send { border-color: #cfed94; background: #343d2b; }
+.voice-panel kbd { margin-left: 4px; color: #9aa3b0; font: 11px ui-monospace, monospace; }
+@media (hover: none) { .voice-panel kbd { display: none; } }
+@media (prefers-reduced-motion: reduce) { .phone-terminal-mic[aria-pressed="true"], .voice-panel button[data-voice="mic"][aria-pressed="true"] { animation: none; } }
 .phone-tab-menu .phone-tab-resume {
   list-style: none; margin: 0; padding: 0; max-height: min(46vh, 380px); overflow-y: auto;
   border: 1px solid #343842; border-radius: 8px;
@@ -483,7 +521,7 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box; padding-left: var(--side-width); }
 .tabs-side .phone-terminal-toolbar {
   position: fixed; inset: 0 auto 0 0; z-index: 4; box-sizing: border-box; width: var(--side-width);
-  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
+  display: grid; grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
 }
 .tabs-side .phone-terminal-toolbar .phone-session-select { grid-area: 1 / 1 / 2 / -1; max-width: none; margin: 8px 8px 0; }
 .tabs-side .phone-terminal-toolbar .phone-tabs {
@@ -501,6 +539,7 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 }
 .tabs-side .phone-terminal-load span { width: min-content; white-space: normal; text-align: center; line-height: 1.3; }
 .tabs-side .phone-tabs-layout { grid-area: 2 / 2; min-width: 40px; padding: 4px 8px 0 0; }
+.tabs-side .phone-terminal-mic { grid-area: 4 / 1 / 5 / -1; min-height: 40px; border: 0; border-top: 1px solid #353a43; }
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
 .tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
