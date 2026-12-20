@@ -217,12 +217,12 @@
     cronTab.querySelector('.phone-cron-short').textContent = ` ${active}${data ? '/' + jobs.length : ''}`
     cronTab.classList.toggle('phone-tab-needs-input', waiting > 0)
     cronTab.classList.toggle('phone-long-wait', cronTabs.some(t => t.long_wait))
-    const choices = data?.open_actions || 0
+    const choices = data ? waitingCount() : 0   // the same number as "Waiting on you" and the Cron tab's badge
     const badge = cronTab.querySelector('.phone-cron-badge')
     badge.hidden = !choices
     badge.textContent = choices || ''
     cronTab.title = ['Cron', data ? total + (paused ? ` (${paused} paused)` : '') : '', `${active} running now`, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} your input` : '',
-      choices ? `${choices} suggested action${choices === 1 ? '' : 's'} to choose` : '',
+      choices ? `${choices} waiting on you` : '',
       `${cronTabs.length} open tab${cronTabs.length === 1 ? '' : 's'}`].filter(Boolean).join('\n')
     cronTab.setAttribute('aria-label', cronTab.title.replaceAll('\n', ', '))
   }
@@ -336,7 +336,7 @@
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
       class: t.id === 'cron' && data && (data.failed || data.problems?.length) ? 'tc-nav-alert' : '',
     }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
-      t.id === 'cron' && data?.open_actions ? h('span', { class: 'tc-badge', title: 'Suggested actions to choose' }, data.open_actions) : null)))
+      t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
       system: systemSection }[tab]()
     const keep = view.scrollTop
@@ -891,7 +891,8 @@
     markLogo()
     draw()
   }
-  function needsYouSection() {
+  function waitingCount() { return needsYouSection(true) }   // one number for every badge: the rows of "Waiting on you"
+  function needsYouSection(countOnly = false) {
     const jobs = data?.jobs ?? []
     const rows = []
     const muted = []
@@ -930,6 +931,7 @@
       row(job, null, job?.muted ? { ...job.muted, job: true } : null, 'warn', job ? 'needs input' : { name, text: 'needs input' },
         t.line || 'its tab waits for you', goToTab('go to tab', t.id))
     }
+    if (countOnly) return rows.length
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
     const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
       h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
