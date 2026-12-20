@@ -113,8 +113,8 @@ def test_add_remove_pause_round_trip(tmp_path):
     assert cron.add_job("hi", "30 8 * * *", "replaced", path=path)["ok"]   # same name: replaced
     jobs, problems = cron.load_jobs(path)
     assert problems == [] and [(j.name, j.when, j.prompt) for j in jobs] == [
-        ("err", "0 */4 * * *", "look"), ("hi", "30 8 * * *", "replaced")]
-    assert cron.pause_job("err", path=path)["ok"] and cron.load_jobs(path)[0][0].paused
+        ("hi", "30 8 * * *", "replaced"), ("err", "0 */4 * * *", "look")]   # replaced where it stood
+    assert cron.pause_job("err", path=path)["ok"] and cron.load_jobs(path)[0][1].paused
     assert cron.pause_job("err", False, path=path)["ok"] and not cron.load_jobs(path)[0][0].paused
     assert cron.remove_job("hi", path=path)["ok"] and not cron.remove_job("hi", path=path)["ok"]
     assert [j.name for j in cron.load_jobs(path)[0]] == ["err"]
@@ -242,7 +242,7 @@ def test_resume_types_into_the_open_tab_once_idle(cfg, monkeypatch):
     assert "\n" not in delivered[0][1]
     assert not [c for c in tmux.calls if c[0] == "new-window"]
     assert cron.read_state(cfg.home)["hi"]["pending"] is False
-    assert cron.read_state(cfg.home)["hi"]["runs"] == [{"at": 2000.0, "session": SID, "result": what}]
+    assert cron.read_state(cfg.home)["hi"]["runs"] == [{"at": 2000.0, "session": SID, "result": what, "mode": "resume"}]
 
 
 def test_resume_waiting_for_idle_blocks_the_next_run(cfg, monkeypatch):
@@ -429,7 +429,10 @@ def test_home_pane_shows_scheduled_only_with_jobs(cfg, tmp_path, monkeypatch):
                                        ("0 */4 * * *", "every 4 h at :00"), ("30 9 * * mon,wed", "Mon, Wed at 09:30"),
                                        ("0 8,18 * * *", "daily at 08:00, 18:00"), ("0 10 * * 6,7", "weekends at 10:00"),
                                        ("0 0 1 * *", "monthly on day 1 at 00:00"), ("5 * * * *", "hourly at :05"),
-                                       ("0 0 1 1 *", "0 0 1 1 *")])
+                                       ("0 0 1 1 *", "at 00:00, 1 Jan"),
+                                       ("*/10 7-20 17-20 12 *", "every 10 min, 07–20 h, 17–20 Dec"),
+                                       ("*/5 9-17 * * 1-5", "every 5 min, 09–17 h, Mon, Tue, Wed, Thu, Fri"),
+                                       ("0 9 1,15 * *", "at 09:00, day 1, 15"), ("1-5 * * * *", "1-5 * * * *")])
 def test_schedules_read_as_words(expr, text):
     assert cron.when_text(cron.parse(expr)) == text
 
@@ -689,7 +692,8 @@ def test_the_last_runs_are_kept_with_their_session_and_report(cfg, tmp_path, mon
         cron.report(cfg.home, "hi", "ok", f"run {i}")
     [listed] = cron.listing(cfg.home, FakeTmux(), now=99999.0)["jobs"]
     runs = listed["runs"]
-    assert len(runs) == cron.RUNS_KEPT and [r["report"]["message"] for r in runs[:2]] == ["run 11", "run 10"]
+    assert len(runs) == cron.RUNS_KEPT and [r["report"]["message"] for r in runs[:2]] == [
+        f"run {cron.RUNS_KEPT + 1}", f"run {cron.RUNS_KEPT}"]
     assert len({r["session"] for r in runs}) == cron.RUNS_KEPT   # a session of its own for every run
     cron.update_state(cfg.home, "hi", runs=["junk", {"at": "x"}, {"at": 5.0}])
     assert cron.listing(cfg.home, FakeTmux())["jobs"][0]["runs"] == [{"at": 5.0, "report": None}]
@@ -801,3 +805,63 @@ def test_an_unreadable_state_file_is_copied_aside_before_it_is_written(cfg):
     [broken] = list(cfg.home.glob(cron.STATE_FILE + ".broken-*"))
     assert "precious" in broken.read_text()
     assert cron.read_state(cfg.home)["hi"]["last_run"] == 1.0
+
+
+def test_runs_with_the_same_status_in_a_row_are_one_group():
+    def r(at, status=None, message="", result="started"):
+        return {"at": at, "result": result, **({"report": {"status": status, "message": message, "at": at}} if status else {})}
+    runs = [r(10, "ok", "nothing new"), r(9, "ok", "nothing older"), r(8, "warn", "mail bounced"),
+            r(7, "ok", "x"), r(6, "ok", "y"), r(5, "ok", "z"), r(4), r(3, result="failed (scheduled): no folder"),
+            r(2, result="failed (by hand): no folder")]
+    groups = cron.group_runs(runs)
+    assert [(g["status"], g["count"], g["first"], g["last"], g["message"]) for g in groups] == [
+        ("ok", 2, 9, 10, "nothing new"), ("warn", 1, 8, 8, "mail bounced"), ("ok", 3, 5, 7, "x"),
+        ("none", 1, 4, 4, "started"), ("failed", 2, 2, 3, "failed (scheduled): no folder")]
+    assert [run["at"] for run in groups[2]["runs"]] == [7, 6, 5]
+    assert cron.group_runs([]) == []
+
+
+def test_the_listing_groups_a_jobs_runs(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "*/10 * * * *", "x", folder=str(tmp_path))
+    for i in range(12):
+        cron.Runner(cfg.home, cfg.db, FakeTmux()).run(job(folder=str(tmp_path)), now=1000.0 * (i + 1))
+        cron.report(cfg.home, "hi", "fail" if i == 5 else "ok", f"run {i}")
+    [listed] = cron.listing(cfg.home, FakeTmux(), now=99999.0)["jobs"]
+    assert [(g["status"], g["count"], g["message"]) for g in listed["run_groups"]] == [
+        ("ok", 6, "run 11"), ("fail", 1, "run 5"), ("ok", 5, "run 4")]
+
+
+def test_the_digest_is_kept_listed_and_handed_to_the_next_run(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    tmux = FakeTmux()
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
+    first = prompt_of(tmux)
+    assert 'digest="<the current state for the user' in first and "The digest the user sees now" not in first
+    digest = "1 offer waits on you\nWaiting on you:\n- NEW Cristina offers 900 for the piano"
+    out = cron.report(cfg.home, "hi", "warn", "1 offer", now=1100.0, digest=digest)
+    session = cron.read_state(cfg.home)["hi"]["runs"][-1]["session"]
+    assert out["digest"] == {"text": digest, "at": 1100.0, "session": session}
+    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=2000.0)
+    second = prompt_of(tmux)
+    assert "The digest the user sees now" in second and "- NEW Cristina offers 900 for the piano" in second
+    # a report without a digest keeps the old one; the listing carries it
+    cron.report(cfg.home, "hi", "ok", "nothing new", now=2100.0)
+    listed = cron.listing(cfg.home, FakeTmux(), now=2200.0)["jobs"][0]
+    assert listed["digest"]["text"] == digest
+    # a long digest is clipped, an empty one clears it
+    assert len(cron.set_digest(cfg.home, "hi", "x" * 5000)["text"]) == cron.DIGEST_MAX
+    assert cron.set_digest(cfg.home, "hi", "  ") is None
+    assert "digest" not in cron.listing(cfg.home, FakeTmux(), now=2300.0)["jobs"][0]
+
+
+def test_a_follow_up_may_update_the_digest_and_a_removed_job_archives_it(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path))
+    assert "the digest only if the current state changed" in cron.followup_report("hi")
+    cron.set_digest(cfg.home, "hi", "All quiet", now=10.0)
+    cron.remove_job("hi", home=cfg.home)
+    assert "digest" not in cron.read_state(cfg.home).get("hi", {})
+    archived = (cfg.home / cron.REMOVED_FILE).read_text()
+    assert "All quiet" in archived

@@ -371,17 +371,29 @@ def cli(cfg, args) -> int:
     return 0 if deliver(conn, set_id) else 1
 
 
+def push_text(asked: list[dict], total: int) -> str:
+    """The push's body: how many questions are open, and the first new one."""
+    q = asked[0]
+    first = q["question"] if q["title"] == _line(q["question"], LIMITS["title"]) else f"{q['title']}: {q['question']}"
+    return _line(f"{_count(total)} · {first}", 140)
+
+
 def ask_for(conn, key: str, questions, *, replace: bool = False, push=None) -> dict:
-    """ask(), for a session whose user can see them: checks its tab, and pings if the session has an `input` rule."""
+    """ask(), for a session whose user can see them: checks its tab, and pushes the questions it did not show before
+    (a `question` push; withdrawing, or replacing them with the same ones, pushes nothing)."""
     if questions and pane_of(conn, key) is None:
         return {"ok": False, "error": "this session has no tab in the browser terminal that takes answers, so the panel "
                                       "can't reach you: ask in your reply (or with AskUserQuestion) instead"}
+    before = open_set(conn, key)
+    shown = {q["question"] for q in before["questions"]} if before else set()
     result = ask(conn, key, questions, replace=replace)
-    if result.get("added") and push is not None:
-        try:
-            push.after_report(conn, key, "input", "Needs you: " + _count(result["open_questions"]))
-        except Exception:
-            log.exception("push failed for %s", key)
+    if result.get("id") and push is not None:
+        new = [q for q in load(conn, result["id"])["questions"] if q["question"] not in shown]
+        if new:
+            try:
+                push.after_questions(key, push_text(new, result["open_questions"]))
+            except Exception:
+                log.exception("push failed for %s", key)
     if result.get("id"):
         result["next"] = ("The user sees them beside this terminal. Carry on with work that doesn't depend on the "
                           f"answers, or end your turn. They arrive as the user's message starting [answers #{result['id']}].")

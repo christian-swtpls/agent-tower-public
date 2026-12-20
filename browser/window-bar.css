@@ -95,7 +95,28 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 .phone-tabs button[aria-current].phone-long-wait .phone-tab-dot { background: #c62828; }
 .phone-terminal-toolbar .phone-tabs-offscreen.phone-long-wait { background: #ff5c57; color: #2a0c0b; }
 .phone-terminal-toolbar .phone-session-select.phone-long-wait { border-color: #ff5c57; }
-.phone-tabs-status { align-self: center; color: #f2aea5; font: 13px system-ui, sans-serif; white-space: nowrap; }
+.phone-status-row {
+  flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 40vw; padding: 0 8px;
+  border-left: 1px solid #353a43; border-bottom: 1px solid #353a43; font: 12px/1.35 system-ui, sans-serif; color: #aab1bb;
+}
+.phone-status-row:not(.has-message):not(.is-reconnecting) { max-width: none; }
+.phone-tabs-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-tabs-status:empty { display: none; }
+.phone-status-row[data-kind="ok"] .phone-tabs-status { color: #b8d98f; }
+.phone-status-row[data-kind="error"] { background: #33292a; }
+.phone-status-row[data-kind="error"] .phone-tabs-status { color: #f3a29a; }
+.phone-status-row[data-kind="listening"] .phone-tabs-status { color: #f4afab; }
+.phone-status-dot { display: none; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f5d547; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
+.phone-status-row.is-reconnecting .phone-status-dot { display: block; }
+.phone-status-row.is-reconnecting:not(.has-message) .phone-tabs-status::before { content: "Reconnecting…"; color: #f5d547; }
+.phone-status-row.is-reconnecting:not(.has-message) .phone-tabs-status { display: inline; }
+.phone-status-close {
+  display: none; flex: none; width: 24px; height: 24px; padding: 0; border: 1px solid #6a4545; border-radius: 5px;
+  background: #3a2a2a; color: #f3a29a; font: 12px system-ui, sans-serif; cursor: pointer;
+}
+.phone-status-row[data-kind="error"] .phone-status-close { display: block; }
+.phone-status-close:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .phone-status-dot { animation: none; } }
 .phone-tabs button { touch-action: pan-x; user-select: none; -webkit-touch-callout: none; }
 .phone-tab-menu {
   box-sizing: border-box;
@@ -234,6 +255,44 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
   cursor: pointer;
 }
 .phone-terminal-keyboard:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+/* Voice in the running session (window-bar.html: Control + Option + V or this button). */
+.phone-terminal-mic {
+  flex: none; min-width: 32px; min-height: 32px; padding: 0 4px; border: 0; border-radius: 6px;
+  background: none; color: #eaedf2; font: 18px system-ui, sans-serif; cursor: pointer; opacity: .75; touch-action: manipulation;
+}
+.phone-terminal-mic[hidden] { display: none; }
+.phone-terminal-mic:hover, .phone-terminal-mic[aria-pressed="true"] { opacity: 1; }
+.phone-terminal-mic[aria-pressed="true"] { background: #3a2626; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
+.phone-terminal-mic:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
+.voice-panel {
+  position: fixed; z-index: 20; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  box-sizing: border-box; width: min(640px, calc(100vw - 24px)); padding: 10px 12px 12px;
+  border: 1px solid #3c424c; border-radius: 12px; background: #181b20; color: #eaedf2; font: 14px system-ui, sans-serif;
+  box-shadow: 0 8px 30px #000a;
+}
+.voice-panel[hidden] { display: none; }
+.voice-panel.is-listening { border-color: #f4afab; }
+.voice-panel p { margin: 0; }
+.voice-panel .voice-panel-target { margin-bottom: 6px; color: #9aa3b0; font-size: 12px; overflow-wrap: anywhere; }
+.voice-panel.is-listening .voice-panel-target { color: #f4afab; }
+.voice-panel textarea {
+  box-sizing: border-box; width: 100%; min-height: 52px; max-height: 30vh; resize: vertical; padding: 8px;
+  border: 1px solid #3c424c; border-radius: 8px; background: #0f1115; color: inherit; font: 15px/1.4 system-ui, sans-serif;
+}
+.voice-panel textarea:focus { outline: none; border-color: #cfed94; }
+.voice-panel .voice-panel-hint { margin-top: 6px; color: #9aa3b0; font-size: 12px; }
+.voice-panel .voice-panel-hint:empty { display: none; }
+.voice-panel .voice-panel-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.voice-panel button {
+  min-height: 36px; padding: 4px 12px; border: 1px solid #3c424c; border-radius: 8px; background: #272c34; color: inherit;
+  font: 14px system-ui, sans-serif; cursor: pointer;
+}
+.voice-panel button[data-voice="mic"] { margin-right: auto; }
+.voice-panel button[data-voice="mic"][aria-pressed="true"] { border-color: #f4afab; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
+.voice-panel .voice-panel-send { border-color: #cfed94; background: #343d2b; }
+.voice-panel kbd { margin-left: 4px; color: #9aa3b0; font: 11px ui-monospace, monospace; }
+@media (hover: none) { .voice-panel kbd { display: none; } }
+@media (prefers-reduced-motion: reduce) { .phone-terminal-mic[aria-pressed="true"], .voice-panel button[data-voice="mic"][aria-pressed="true"] { animation: none; } }
 .phone-tab-menu .phone-tab-resume {
   list-style: none; margin: 0; padding: 0; max-height: min(46vh, 380px); overflow-y: auto;
   border: 1px solid #343842; border-radius: 8px;
@@ -349,8 +408,14 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
    comes last in the page but second in the bar (order). --tab-cover paints the bar's colour around a pinned tab, so a
    scrolled tab never shows in the gaps. */
 .phone-tabs { container-type: inline-size; --home-width: 48px; }
-.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; order: -2; }
-.phone-tabs button.phone-cron-tab { order: -1; }
+.phone-tabs button.phone-tab-home { box-sizing: border-box; width: var(--home-width); justify-content: center; order: -3; }
+.phone-tabs button.phone-cron-tab { order: -2; }
+/* The cron tab you are on (the others fold into the ⏰ tab): right after the ⏰ tab, hanging on its line. */
+.phone-tabs button.phone-tab-cron-open { order: -1; position: relative; border-color: color-mix(in srgb, #f5d37a 35%, #3c424c); }
+.phone-tabs button.phone-tab-cron-open[aria-current] { border-color: #cfed94; }
+.phone-tabs button.phone-tab-cron-open::before {
+  content: ""; position: absolute; left: 6px; right: 6px; bottom: -4px; height: 3px; border-radius: 2px; background: #f5d37a; pointer-events: none;
+}
 .phone-cron-tab .phone-cron-label { display: none; }
 .phone-tabs button:is(.phone-tab-home, .phone-cron-tab) {
   position: sticky; left: 0; z-index: 2;   /* 0 = after the bar's own padding */
@@ -477,7 +542,7 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box; padding-left: var(--side-width); }
 .tabs-side .phone-terminal-toolbar {
   position: fixed; inset: 0 auto 0 0; z-index: 4; box-sizing: border-box; width: var(--side-width);
-  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
+  display: grid; grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
 }
 .tabs-side .phone-terminal-toolbar .phone-session-select { grid-area: 1 / 1 / 2 / -1; max-width: none; margin: 8px 8px 0; }
 .tabs-side .phone-terminal-toolbar .phone-tabs {
@@ -495,6 +560,12 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 }
 .tabs-side .phone-terminal-load span { width: min-content; white-space: normal; text-align: center; line-height: 1.3; }
 .tabs-side .phone-tabs-layout { grid-area: 2 / 2; min-width: 40px; padding: 4px 8px 0 0; }
+.tabs-side .phone-status-row {
+  grid-area: 4 / 1 / 5 / -1; max-width: none; min-height: 40px; box-sizing: border-box; padding: 4px 10px;
+  border: 0; border-top: 1px solid #353a43;
+}
+.tabs-side .phone-status-row:not(.has-message):not(.is-reconnecting) { justify-content: center; }
+.tabs-side .phone-tabs-status { white-space: normal; overflow-wrap: anywhere; flex: 1; }
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
 .tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
@@ -530,3 +601,8 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tab-plus .phone-tab-plus-label { display: inline; }
 /* tmux keeps the history, so the terminal's own scrollbar never has anything to scroll: a white bar for nothing. */
 .xterm .xterm-viewport { scrollbar-width: none; }
+
+/* At the left: the open cron tab is indented under the ⏰ tab on a line, like a group's other tabs. */
+.tabs-side .phone-tabs button.phone-tab-cron-open { width: calc(100% - 16px); margin-left: 16px; }
+.tabs-side .phone-tabs button.phone-tab-cron-open::before { inset: -7px auto 50% -10px; width: 2px; height: auto; border-radius: 0 0 2px 2px; }
+.phone-status-row:not(.has-message):not(.is-reconnecting):has(.phone-terminal-mic[hidden]) { display: none; }

@@ -170,11 +170,20 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cron", help="scheduled jobs that open or resume agent tabs (no action: run the scheduler "
                                     "alone; the Tower home pane runs it otherwise)")
     p.add_argument("action", nargs="?", choices=("list", "add", "save", "rm", "pause", "unpause", "run", "queue", "next",
-                                                    "peek", "notes"),
+                                                    "peek", "notes", "report", "choose", "followup", "mute", "deliver", "decision"),
                    help="save: a job as JSON on stdin (old_name renames); next EXPR: its next runs; "
                         "peek NAME: its session's screen or last turns; notes NAME: print its handover notes, or "
-                        "set them from stdin (empty clears)")
+                        "set them from stdin (empty clears); report NAME --status …: a run's outcome; "
+                        "choose NAME: a click on a suggested action, as JSON on stdin; mute NAME: {key, minutes, change} on stdin; decision NAME N: show one")
     p.add_argument("name", nargs="?")
+    p.add_argument("extra", nargs="?", help="deliver, decision: the decision's number")
+    p.add_argument("--status", help="report: ok, warn or fail")
+    p.add_argument("--message", help="report: one line")
+    p.add_argument("--summary", help="report: a few lines on what the run did and found")
+    p.add_argument("--digest", help="report: the current state for the user (first line a headline)")
+    p.add_argument("--url", help="report: a link to what the run made or changed (a Slack thread, a PR)")
+    p.add_argument("--actions", help="report: suggested actions as a JSON list (see the cron_jobs tool)")
+    p.add_argument("--notes", help="report: the handover notes for the next run")
     p.add_argument("--when", help="cron expression in local time: minute hour day-of-month month day-of-week")
     p.add_argument("--prompt")
     p.add_argument("--mode", choices=("open", "resume"), help="open: a fresh session every run (default); "
@@ -192,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--minutes", type=int, default=15, help="how long to wait")
     p = sub.add_parser("push", help="Web Push plumbing for the browser terminal")
     p.add_argument("action", choices=("key", "subscribe", "unsubscribe", "devices", "test", "log", "check", "fire",
-                                       "button", "type"))
+                                       "button", "type", "cron", "question"))
     p.add_argument("args", nargs="*")
     p.add_argument("--label")
     args = ap.parse_args(argv)
@@ -542,10 +551,14 @@ def cmd_push(cfg, args) -> int:
             push_id = int(tap.get("id"))
         except (TypeError, ValueError):
             return out({"ok": False, "text": "Not a notification button."})
-        return out(push.press(conn, push_id, str(tap.get("action") or "")))
+        return out(push.press(conn, push_id, str(tap.get("action") or ""), home=cfg.home))
+    if args.action == "cron":    # detached, from a cron report with actions: <job> <report at>
+        return out(push.cron_push(conn, cfg.home, a[0], float(a[1])))
     if args.action == "type":    # detached, from a say: button: <pane> <text>
         from . import tabs
         return 0 if tabs.type_when_idle(a[0], a[1], timeout=3600) else 1
+    if args.action == "question":   # detached, from ask_user: <key> <body>
+        return out(push.question_push(conn, cfg.home, a[0], a[1] if len(a) > 1 else ""))
     if args.action == "fire":    # detached, from an MCP report: <key> <kind> <detail>
         return out(push.fire(conn, cfg.home, a[0], a[1], a[2] if len(a) > 2 else None))
     return 2

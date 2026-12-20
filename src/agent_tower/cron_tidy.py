@@ -5,11 +5,14 @@ is also what the browser terminal lists as cron tabs, so a tab reopened after a 
 what the hooks recorded, not from the job's prompt. Nothing is lost with the tab: the report stays with the job, and
 the session can be read (Peek) and resumed.
 
-  clean run       reported ok and its last message asks nothing: closed CLEAN_S after it finished
-  any other run   warn, fail, no report, or a question at the end: closed READ_S after the user looked at it,
+  clean run       reported ok and its last message asks nothing: a fresh-session (`open`) run's tab closes at the
+                  next tidy (the session can be reopened from the job's runs), a `resume` job's tab CLEAN_S after it
+                  finished
+  any other run   warn, fail, no report, a question at the end, or suggested actions nobody chose yet (a choice is
+                  typed into this tab while it is open): closed READ_S after the user looked at it,
                   else UNREAD_S after it finished, and at once when KEEP_PER_JOB newer ones of that job are open
 
-Never closed: a tab somebody looks at, one with more than one pane, one whose agent works, has background work, waits
+Never closed: a tab you reopened from Tower control (@cron_by_hand), a tab somebody looks at, one with more than one pane, one whose agent works, has background work, waits
 for the user (permission, question, waiting_for, @needs_you) or has text in its input box, and one where the user typed
 a prompt after the run's own: that is the user's conversation now.
 """
@@ -33,16 +36,20 @@ READ_S = 3600
 UNREAD_S = 24 * 3600
 KEEP_PER_JOB = 3
 RUN_PROMPT = "(Scheduled run of cron job "   # cron.with_report_hint's last line: this prompt came from cron
+ACTION_PROMPT = "[action #"                  # cron.decision_message: the user's click, typed in by cron
+FOLLOWUP_PROMPT = "[follow-up #"             # cron.decision_message: the user's follow-up, typed in by cron
 
 
 def cron_panes(tmux: cron.Tmux) -> list[dict]:
     """The panes of cron tabs that nobody looks at, only of tabs with a single pane."""
     rows = tmux("list-panes", "-a", "-F", "#{window_id}\t#{window_panes}\t#{window_active_clients}\t#{pane_id}\t"
-                                          "#{@needs_you}\t#{window_name}").splitlines()
+                                          "#{@needs_you}\t#{@cron_by_hand}\t#{window_name}").splitlines()
     out = {}
     for row in rows:   # a window shows once per tmux session of the group (one per open browser page)
-        window, panes, viewers, pane, needs_you, name = (row.split("\t", 5) + [""] * 6)[:6]
-        if name.lstrip().startswith(cron.CLOCK) and panes == "1" and viewers == "0" and not needs_you.strip():
+        window, panes, viewers, pane, needs_you, by_hand, name = (row.split("\t", 6) + [""] * 7)[:7]
+        # A tab you reopened from Tower control (@cron_by_hand) is yours: it stays until you close it.
+        if name.lstrip().startswith(cron.CLOCK) and panes == "1" and viewers == "0" and not needs_you.strip() \
+                and by_hand.strip() != "1":
             out[pane] = {"window": window, "pane": pane, "name": name}
     return list(out.values())
 
@@ -56,19 +63,24 @@ def taken_over(conn: sqlite3.Connection, key: str) -> bool:
         except (TypeError, ValueError, AttributeError):
             return True
         if prompt and not prompt.startswith(SYNTHETIC_PROMPT_PREFIXES):
-            return RUN_PROMPT not in prompt
+            return RUN_PROMPT not in prompt and not prompt.startswith((ACTION_PROMPT, FOLLOWUP_PROMPT,
+                                                                       cron.FOLLOWUP_HEAD))
     return True   # no prompt seen: not known to be a cron run
 
 
-def run_of(state: dict, session: str) -> tuple[str | None, dict]:
-    """The job and the newest recorded run of a session (a job keeps its last cron.RUNS_KEPT runs)."""
-    found = [(cron._num(run.get("at")), job, run) for job, st in state.items() if isinstance(st, dict)
-             for run in cron.clean_runs(st.get("runs")) if run.get("session") == session]
+def run_of(state: dict, session: str, removed: dict | None = None) -> tuple[str | None, dict]:
+    """The job and the newest recorded run of a session (a job keeps its last cron.RUNS_KEPT runs; `removed`: the runs
+    of removed jobs, cron.removed_runs)."""
+    runs = [(job, st.get("runs")) for job, st in state.items() if isinstance(st, dict)]
+    runs += list((removed or {}).items())
+    found = [(cron._num(run.get("at")), job, run) for job, job_runs in runs
+             for run in cron.clean_runs(job_runs) if run.get("session") == session]
     _, job, run = max(found, key=lambda f: f[0], default=(0, None, {}))
     return job, run
 
 
-def finished_run(conn: sqlite3.Connection, pane: str, state: dict) -> dict | None:
+def finished_run(conn: sqlite3.Connection, pane: str, state: dict, removed: dict | None = None,
+                 modes: dict | None = None) -> dict | None:
     """The finished run in a pane, or None while it works, waits for the user, or is the user's own by now."""
     row = conn.execute("SELECT * FROM agents WHERE tmux_pane=? AND kind='session' AND parent_key IS NULL"
                        " AND ended_at IS NULL ORDER BY last_activity_at DESC LIMIT 1", (pane,)).fetchone()
@@ -77,15 +89,17 @@ def finished_run(conn: sqlite3.Connection, pane: str, state: dict) -> dict | Non
     key = row["key"]
     if inbox.by_session(conn, [key]).get(key, {}).get("open") or taken_over(conn, key):
         return None
-    job, run = run_of(state, row["session_id"])
+    job, run = run_of(state, row["session_id"], removed)
     report = cron.clean_report(run.get("report"))
     turn = inbox.latest(conn, key, ("turn_done",))
+    waits = bool(cron.open_actions(report))   # its suggested actions wait for the user: a click is typed in here
     if turn and turn["created_at"] < cron._num(run.get("at")):
         turn = None   # of an earlier run in the same session; this one was cut off (a restart)
     return {"pid": row["pid"], "job": job, "status": report["status"] if report else None,
+            "mode": run.get("mode") or (modes or {}).get(job),
             "finished": turn["created_at"] if turn else row["last_activity_at"],
             "read": turn["read_at"] if turn else None,
-            "asks": not turn or _asks(str(turn["body"] or ""), row["last_message"])}
+            "asks": waits or not turn or _asks(str(turn["body"] or ""), row["last_message"])}
 
 
 def _asks(gist: str, message: str | None) -> bool:
@@ -97,6 +111,8 @@ def due(run: dict, newer: int, now: float) -> str | None:
     """Why the tab of a finished run closes now, or None. `newer`: open tabs of later runs of the same job that are
     not clean either."""
     if run["status"] == "ok" and not run["asks"]:
+        if run.get("mode") == "open":
+            return "reported ok"
         return "reported ok" if now - run["finished"] >= CLEAN_S else None
     if run["read"] and now - run["read"] >= READ_S:
         return "you looked at it"
@@ -116,11 +132,13 @@ def tidy(home: Path, db_path: Path, tmux: cron.Tmux, now: float,
     state = cron.read_state(home)
     busy = {st.get("pane") for name, st in state.items() if isinstance(st, dict) and st.get("pane")
             and any(p["pane"] == st["pane"] for p in panes) and cron.still_working(st, tmux, now)}
+    removed = cron.removed_runs(home)
+    modes = {job.name: job.mode for job in cron.load_jobs()[0]}
     runs = []
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)) as conn:
         conn.row_factory = sqlite3.Row
         for pane in panes:
-            run = None if pane["pane"] in busy else finished_run(conn, pane["pane"], state)
+            run = None if pane["pane"] in busy else finished_run(conn, pane["pane"], state, removed, modes)
             # Pane ids start again after a restart, so the recorded pane alone could be another tab's.
             if run and in_pane(run["pid"], pane["pane"], tmux):
                 runs.append({**pane, **run, "job": run["job"] or pane["name"]})

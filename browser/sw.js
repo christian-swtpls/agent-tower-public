@@ -1,5 +1,7 @@
 // Service worker of the browser terminal: shows Agent Tower's push notifications and opens the agent's tab on tap.
-// The payload is JSON from agent_tower/push.py: {title, body, url, tag, window, session, actions}.
+// The payload is JSON from agent_tower/push.py: {title, body, url, tag, window, session, actions, cron, panel}.
+// panel: a panel the tab opens on tap as well ('questions', from ask_user); the url carries it too (#…&panel=).
+// cron: a cron job whose run suggested actions; a tap on the body opens its card in Tower control.
 // actions: [{action, title}] buttons (Chrome on Android and macOS show them; Safari ignores them).
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
@@ -19,7 +21,8 @@ self.addEventListener('push', event => {
     icon: '/icon-192.png',      // PNG: Android draws SVG notification icons as a blank square
     badge: '/icon-badge.png',   // white on transparent: Android's status bar uses only the alpha
     actions: Array.isArray(data.actions) ? data.actions.slice(0, 2) : [],
-    data: { url: data.url || '/', window: data.window || null, session: data.session || null, id: data.id || null },
+    data: { url: data.url || '/', window: data.window || null, session: data.session || null, id: data.id || null,
+            cron: data.cron || null, panel: data.panel || null },
   }).then(() => report(`push ${data.tag || ''} shown with ${(data.actions || []).length} buttons, device allows `
                          + `${Notification.maxActions ?? '?'} (permission ${Notification.permission})`),
           error => report(`push ${data.tag || ''} NOT shown: ${error}`)))
@@ -36,7 +39,7 @@ function ask(page, message) {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close()
-  const { url, window: windowId, session, id } = event.notification.data || {}
+  const { url, window: windowId, session, id, cron, panel } = event.notification.data || {}
   // A button acts in the background (the tower does the rest): it never opens or focuses a page. If the tower
   // says no (the prompt was answered meanwhile, say), a short notification says why.
   if (event.action) {
@@ -59,6 +62,16 @@ self.addEventListener('notificationclick', event => {
     })())
     return
   }
+  if (cron) {   // Tower control's card of the job: an open terminal page shows it, else a new page opens there
+    event.waitUntil((async () => {
+      const pages = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+        .filter(page => new URL(page.url).pathname === '/')
+      const answers = await Promise.all(pages.map(page => ask(page, { type: 'tower-open-cron', job: cron })))
+      const page = pages.find((p, i) => answers[i])
+      return page ? page.focus() : self.clients.openWindow(url || '/')
+    })())
+    return
+  }
   if ((url || '').startsWith('/push/')) {   // a page of its own (confirm.html), not a tab of the terminal
     event.waitUntil(self.clients.openWindow(url))
     return
@@ -70,7 +83,7 @@ self.addEventListener('notificationclick', event => {
     const terminals = pages.filter(page => new URL(page.url).pathname === '/')
       .sort((a, b) => (new URL(b.url).searchParams.get('arg') === session) - (new URL(a.url).searchParams.get('arg') === session))
     // All at once: openWindow is only allowed for a short while after the tap.
-    const answers = await Promise.all(terminals.map(page => ask(page, { type: 'tower-open-window', window: windowId, session })))
+    const answers = await Promise.all(terminals.map(page => ask(page, { type: 'tower-open-window', window: windowId, session, panel })))
     const showing = terminals.find((page, i) => answers[i])
     // No page shows that tab (or the notification has none): reuse an open page of the same tmux session (a page
     // without ?arg= shows the default one) rather than opening a new one. Pages of other sessions are left alone.

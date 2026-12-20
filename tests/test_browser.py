@@ -843,8 +843,8 @@ def test_sandbox_tab_shows_its_box_while_the_container_runs(monkeypatch):
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args:
-                        "@1\t0\t1\t1\tAgent\tdocker\t\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\t\tdone box\n"
-                        "@3\t2\t0\t1\t\tdocker\t\t\t\tother\n")
+                        "@1\t0\t1\t1\tAgent\tdocker\t\t\t\t\tagent\n@2\t1\t0\t1\tAgent\tbash\t\t\t\t\tdone box\n"
+                        "@3\t2\t0\t1\t\tdocker\t\t\t\t\tother\n")
     assert [window["models"] for window in window_bar.windows("s")] == [["📦 Agent"], [], []]
 
 
@@ -1164,8 +1164,10 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
 
 
-def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
+def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: None)
     status, body = window_bar.start_update()
     assert status == HTTPStatus.SERVICE_UNAVAILABLE and "image" in body["error"]   # a host install has none
@@ -1175,14 +1177,14 @@ def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
     script.chmod(0o755)
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: str(script))
     status, body = window_bar.start_update()
-    assert status == HTTPStatus.ACCEPTED and body["running"] and body["ref"] == "master"
+    assert status == HTTPStatus.ACCEPTED and body["running"]
     assert window_bar.start_update()[0] == HTTPStatus.CONFLICT          # no second run while one goes
     for _ in range(50):
         if not window_bar.update_state()["running"]:
             break
         time.sleep(0.1)
     state = window_bar.update_state()
-    assert not state["running"] and state["log"][-1] == "[tower-update] now on master (abc1234)"
+    assert not state["running"] and state["log"][-1] == "[tower-update] now on latest (abc1234)"
 
 
 def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(tmux, monkeypatch, tmp_path):
@@ -1243,10 +1245,10 @@ def test_jupyter_mcp_is_pointed_at_the_new_tab_but_a_foreign_jupyter_server_is_k
 
 
 def test_only_apps_paths_count_as_web_tabs(monkeypatch):
-    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\t3\tnb\n"
-            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\t9\tx\n"
-            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\t\tssh\n"
-            "@4\t3\t0\t1\t\tbash\t\t\t\tplain\n")
+    rows = ("@1\t0\t1\t1\t\tbash\t/apps/8899/lab?token=ab\t\t3\t\tnb\n"
+            "@2\t1\t0\t1\t\tbash\thttps://evil.example/\t\t9\t\tx\n"
+            "@3\t2\t0\t1\t\tbash\t/apps/22/\t\t\t\tssh\n"
+            "@4\t3\t0\t1\t\tbash\t\t\t\t\tplain\n")
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1263,7 +1265,7 @@ def test_only_apps_paths_count_as_web_tabs(monkeypatch):
 
 def test_only_tabs_the_scheduler_named_count_as_cron_tabs(monkeypatch):
     # ⏰ names are left out of the bar; your own tab that a job typed into (@cron) has no ⏰ and stays.
-    rows = "@1\t0\t1\t1\t\tclaude\t\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\t\tmy work ⏰\n"
+    rows = "@1\t0\t1\t1\t\tclaude\t\t\t\t\t⏰ inbox\n@2\t1\t0\t1\t\tclaude\t\t\t\t\tmy work ⏰\n"
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows if args[0] == "list-windows" else "")
     monkeypatch.setattr(window_bar, "attention", lambda: ({}, None))
     monkeypatch.setattr(window_bar, "window_models", lambda session: {})
@@ -1354,3 +1356,150 @@ def test_a_running_bash_command_or_background_shell_marks_the_tab(monkeypatch):
         "%1": base | {"key": "a", "shell": False}, "%2": base | {"key": "b", "shell": True}})
     assert window_bar.tab_state("s", "@1")["shell"] is True
     assert window_bar.tab_state("s", "@2")["shell"] is False
+
+
+def test_close_with_learnings_needs_the_skill_and_a_claude_pane(tmux, monkeypatch, tmp_path):
+    monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(window_bar, "LEARNINGS_SKILL", tmp_path / "missing.md")
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.CONFLICT
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("x")
+    monkeypatch.setattr(window_bar, "LEARNINGS_SKILL", skill)
+    monkeypatch.setattr(window_bar, "claude_pane", lambda session, window: None)
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.CONFLICT
+    monkeypatch.setattr(window_bar, "claude_pane", lambda session, window: "%5")
+    assert window_bar.apply_window_action("s", [WINDOWS[1]], {"action": "close-learnings", "window": "@2"})[0] \
+        == HTTPStatus.CONFLICT   # the last tab stays
+    assert act({"action": "close-learnings", "window": "@2"})[0] == HTTPStatus.OK
+    assert ("set-option", "-w", "-t", "=s:@2", "@close_after_learnings", "1") in tmux
+    assert act({"action": "keep-open", "window": "@2"})[0] == HTTPStatus.OK
+    assert ("set-option", "-w", "-u", "-t", "=s:@2", "@close_after_learnings") in tmux
+
+
+def _learn_run(monkeypatch, screens, questions, marked=lambda: True):
+    """Drive learn_then_close with a scripted idle/questions sequence; returns the closed tabs."""
+    monkeypatch.setattr(window_bar, "type_when_idle", lambda pane, command, wanted, timeout: command == "/learnings")
+    steps = iter(screens)
+    monkeypatch.setattr(window_bar, "agent_is_idle", lambda pane: next(steps, True))
+    asks = iter(questions)
+    monkeypatch.setattr(window_bar, "tab_state", lambda session, window: {"questions": next(asks, None)})
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {}))
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *a: "1\n" if marked() else "\n")
+    monkeypatch.setattr(window_bar, "LEARN_SETTLE", 0)
+    monkeypatch.setattr(window_bar.time, "sleep", lambda s: None)
+    closed = []
+    monkeypatch.setattr(window_bar, "close_tab", lambda session, window: closed.append(window))
+    window_bar.learn_then_close("s", "@2", "%5", timeout=5)
+    return closed
+
+
+def test_learn_then_close_waits_for_the_turn_and_open_questions(monkeypatch):
+    # busy, busy, then idle with questions open twice, then idle and answered: closes
+    closed = _learn_run(monkeypatch, [False, False, True, True, True, True], [{"count": 2}, {"count": 2}, None, None])
+    assert closed == ["@2"]
+
+
+def test_learn_then_close_stops_when_keep_open_unsets_the_mark(monkeypatch):
+    assert _learn_run(monkeypatch, [False, True, True], [None, None], marked=lambda: False) == []
+
+
+@pytest.fixture
+def voice_pane(monkeypatch):
+    """A tab whose active pane runs `command` and shows `screen`; tmux commands are recorded."""
+    state = dict(command="claude", screen="❯ \n")
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        if args[0] == "display":
+            return f"%5\t{state['command']}\n"
+        if args[0] == "capture-pane":
+            return state["screen"]
+        return ""
+    monkeypatch.setattr(window_bar, "run_tmux", fake)
+    monkeypatch.setattr(window_bar, "windows", lambda session: WINDOWS)
+    monkeypatch.setattr(window_bar, "agent_behind", lambda pane, command: command)
+    monkeypatch.setattr(window_bar.time, "sleep", lambda seconds: None)
+    state["calls"] = calls
+    return state
+
+
+def keys(calls):
+    return [args[3:] for args in calls if args[0] == "send-keys"]
+
+
+def say(payload):
+    return act({"action": "voice", "window": "@2", **payload})
+
+
+def test_voice_send_types_one_line_into_the_agent_then_enter(voice_pane):
+    assert say({"voice": "send", "text": " run the\ntests\x1b[2J "})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("-l", "run the tests [2J"), ("Enter",)]
+
+
+@pytest.mark.parametrize("payload", [{"voice": "send", "text": "   "}, {"voice": "send"}, {"voice": "dance"},
+                                     {"voice": "send", "text": "x" * 4001}])
+def test_voice_rejects_empty_long_or_unknown(voice_pane, payload):
+    assert say(payload)[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_never_types_into_a_shell(voice_pane):
+    voice_pane["command"] = "bash"
+    status, body = say({"voice": "send", "text": "rm -rf build"})
+    assert status == HTTPStatus.CONFLICT and "bash" in body["error"]
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_text_waits_while_a_permission_question_is_open(voice_pane):
+    voice_pane["screen"] = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    assert say({"voice": "send", "text": "hello"})[0] == HTTPStatus.CONFLICT
+    assert say({"voice": "allow"})[0] == HTTPStatus.OK
+    assert say({"voice": "deny"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Enter",), ("Escape",)]
+
+
+def test_voice_yes_needs_an_open_question_with_yes_selected(voice_pane):
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "Do you want to proceed?\n  1. Yes\n❯ 2. No\n"
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["command"] = "codex"
+    assert say({"voice": "deny"})[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "✻ Thinking… (esc to interrupt)\n"
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Escape",)]
+
+
+def test_update_button_runs_releases_only(monkeypatch, tmp_path):
+    """Tower control's Update button: latest or a release tag, never a branch (that pins the tower to it)."""
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    assert window_bar.start_update("master")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.start_update("v0.7.90; rm -rf ~")[0] == HTTPStatus.BAD_REQUEST
+    status, state = window_bar.start_update("latest")
+    assert status == HTTPStatus.ACCEPTED and ["tower-update", "latest"] in spawned
+    # No plan yet: one is made in the background, and the page shows "Checking…".
+    assert ["tower-update", "--plan"] in spawned and state["checking"] and state["plan"] is None
+
+
+def test_update_plan_is_reused_until_stale(monkeypatch, tmp_path):
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    (tmp_path / "update-plan.json").write_text(json.dumps({"checked_at": time.time(), "code": {"newest": "v1.0.0"}}))
+    state = window_bar.update_state()
+    assert state["plan"]["code"]["newest"] == "v1.0.0" and not state["checking"] and spawned == []
+    window_bar.update_state(refresh=True)
+    assert spawned == [["tower-update", "--plan"]]
