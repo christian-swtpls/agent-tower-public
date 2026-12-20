@@ -2146,7 +2146,12 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
                          and before.get(f["id"]) != "open")
         if given is not None or own:   # the patrol's own actions: replaced by the report that gives focusons or them
             st["job_actions"] = [{**a, "offered": entry["at"]} for a in own]
-        st["report"] = entry
+        # Evidence alone (a choice carried out, nothing else said) is the choice's result, not the patrol's news:
+        # the headline of where things stand stays.
+        evidence_only = running and given is None and not own and "summary" not in entry and "headline" not in entry
+        old = st.get("report") if isinstance(st.get("report"), dict) else None
+        if not (evidence_only and old):
+            st["report"] = entry
         _write_state(home, state)
     record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])

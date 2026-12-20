@@ -784,6 +784,8 @@ def test_the_evidence_of_a_choice_makes_its_focuson_done(cfg, jobs):
     a = view(cfg, 1500.0)["alessio"]
     assert a["state"] == "done" and a["result"]["summary"] == "Alessio draft staged" and "link" not in a["result"]
     assert a["result"]["session"] == SID   # no link: the session that did it is the fallback
+    headline = cron.read_state(cfg.home)["hi"]["report"]
+    assert headline["message"] != "Alessio draft staged"   # evidence alone leaves the patrol's headline as it was
 
 
 def test_a_failed_choice_opens_its_focuson_again_with_the_error(cfg, jobs):
