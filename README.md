@@ -367,6 +367,9 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   beside the terminal: pick, type, skip or leave it to the agent. The answers are typed into the session as your next
   message (`[answers #12] 1. Deploy window: tonight · …`) once it is idle. The agent is not blocked meanwhile. For
   Claude, Codex and opencode sessions in a tab. Codex needs the Tower's hooks approved once (it asks at its start).
+  Each `ask_user` with new questions also sends one push (kind `question`, no rule needed: the tab's name, how many
+  are open and the first new one); tapping it opens that tab with its questions panel open, also if you had closed it.
+  Withdrawing them or asking the same ones again pushes nothing.
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
@@ -376,7 +379,7 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   `agent-tower push check` so a slow push service can't hold up a session.
 - **Anything else** (a metric threshold, a merged PR) the agent watches itself and sends with `notify_user` /
   `agent-tower notify "<message>"`.
-- Tapping a notification opens that agent's tab. Pushes are rate-limited per session (one per kind per minute, no
+- Tapping a notification opens that agent's tab (a `question` push also its questions panel). Pushes are rate-limited per session (one per kind per minute, no
   repeated text within 10 minutes, 30 an hour overall). `agent-tower push devices`, `push test` and `push log` help
   with debugging. The VAPID key is `<home>/vapid.pem` and devices are kept in the database. Payloads are encrypted end
   to end (RFC 8291), so the push service only sees ciphertext.

@@ -2045,14 +2045,29 @@
   // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
   refreshPushState()
   // A tapped notification opens its agent's tab: #window=@id in the address, or a question from the service worker.
-  let pendingWindow = (decodeURIComponent(location.hash).match(/^#window=(@[0-9]+)$/) || [])[1] || null
+  // &panel=questions (a push from ask_user) opens the tab's questions panel too, also one the user had closed.
+  const tapped = new URLSearchParams(location.hash.slice(1))
+  let pendingWindow = /^@[0-9]+$/.test(tapped.get('window') || '') ? tapped.get('window') : null
+  let pendingPanel = null   // { window, until }: open that tab's questions panel once the bar knows its questions
+  if (pendingWindow && tapped.get('panel') === 'questions') pendingPanel = { window: pendingWindow, until: Date.now() + 20000 }
   if (pendingWindow) history.replaceState(null, '', location.pathname + location.search)
   function openPendingWindow() {
-    if (!pendingWindow || switching) return
-    const id = pendingWindow
-    if (windows.some(window => window.id === id)) {
-      pendingWindow = null
-      if (!windows.find(window => window.id === id).active) perform(id, 'select')
+    if (switching) return
+    if (pendingWindow) {
+      const id = pendingWindow
+      if (windows.some(window => window.id === id)) {
+        pendingWindow = null
+        if (!windows.find(window => window.id === id).active) perform(id, 'select')
+      }
+    }
+    if (pendingPanel && !pendingWindow) {
+      const target = windows.find(window => window.id === pendingPanel.window)
+      if (!target || Date.now() > pendingPanel.until) pendingPanel = null
+      // The questions may reach the bar a poll after the push: wait for them (at most 20 s), then open the panel.
+      else if (target.questions && window.questionsPanel) {
+        pendingPanel = null
+        window.questionsPanel.open(target)
+      }
     }
   }
   window.setInterval(openPendingWindow, 300)
@@ -2065,6 +2080,7 @@
       event.ports[0]?.postMessage(mine)
       if (mine) {
         pendingWindow = event.data.window
+        pendingPanel = event.data.panel === 'questions' ? { window: event.data.window, until: Date.now() + 20000 } : null
         openPendingWindow()
       }
     })

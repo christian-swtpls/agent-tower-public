@@ -415,3 +415,32 @@ def test_a_codex_behind_node_is_an_agent_for_the_tab_the_browser_bar_and_cron_jo
             os.killpg(os.getpgid(pid), 9)
             os.waitpid(pid, 0)
             os.close(fd)
+
+
+class Pushes:
+    """Stands in for agent_tower.push: records the question pushes ask_for starts."""
+    def __init__(self):
+        self.sent = []
+
+    def after_questions(self, key, body):
+        self.sent.append((key, body))
+
+
+def test_ask_user_pushes_only_questions_it_did_not_show_before(conn, pane):
+    pushes = Pushes()
+    assert questions.ask_for(conn, "s1", [DEPLOY, ALERT], push=pushes)["ok"]
+    assert pushes.sent == [("s1", "2 questions for you · Deploy: When should it go out?")]
+    questions.ask_for(conn, "s1", [DEPLOY, ALERT], replace=True, push=pushes)   # the same set again
+    questions.ask_for(conn, "s1", [ALERT], push=pushes)                         # already open
+    assert len(pushes.sent) == 1
+    questions.ask_for(conn, "s1", [CHECKS], push=pushes)                        # one more: the push names it
+    assert pushes.sent[-1] == ("s1", "3 questions for you · Checks: Which checks?")
+    questions.ask_for(conn, "s1", [], replace=True, push=pushes)                # withdrawn
+    assert len(pushes.sent) == 2
+
+
+def test_the_push_text_is_short_and_skips_a_title_made_from_the_question(conn, pane):
+    pushes = Pushes()
+    questions.ask_for(conn, "s1", ["Ship it? " + "very " * 100 + "long"], push=pushes)
+    body = pushes.sent[0][1]
+    assert body.startswith("1 question for you · Ship it? very") and len(body) <= 140 and body.endswith("…")
