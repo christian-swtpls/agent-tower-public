@@ -511,3 +511,5 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-card-bar .tc-row-gist { flex-basis: 100%; font-size: 12px; color: #8b949e; }
 .tc-card-links { display: flex; gap: 12px; font-size: 12px; }
 .tc-muted-foot .tc-muted { font-size: 12px; }
+.tc-card .tc-row-gist { display: none; }   /* the button's tooltip says what the agent will do */
+.tc-card-bar .tc-row-acts { flex: 0 1 auto; }
