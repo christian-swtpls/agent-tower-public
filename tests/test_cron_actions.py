@@ -776,7 +776,7 @@ def test_work_on_it_opens_a_session_takes_it_off_the_board_and_its_report_makes_
     typed = []
     def fake(*args):
         if args[0] == "new-window":
-            assert "-d" not in args and "⏰ 🎯 Jason" in args
+            assert "-d" not in args and "⏰ Jason" in args
             return "@9\t%9"
         typed.append(args)
         return ""

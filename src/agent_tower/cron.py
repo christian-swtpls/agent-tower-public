@@ -2622,9 +2622,6 @@ def pane_outdated(pane: str, tmux: Tmux = run_tmux) -> bool:
         return False
 
 
-WORK_TAB = "🎯"   # in front of the tab of a work session (Work on it)
-
-
 def work_brief(name: str, st: dict, f: dict, n: int) -> str:
     """The first prompt of a work session: the focuson, what the patrol knows, the actions on offer, and how to end."""
     rep = st.get("report") if isinstance(st.get("report"), dict) else {}
@@ -2677,7 +2674,7 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
     if not Path(folder).is_dir():
         folder = str(Path.home())
     subject = re.sub(r"^(Reply to|Send your reply to|Answer)\s+", "", f.get("what", "").split(":")[0].strip()) or name
-    tab = tab_name(f"{WORK_TAB} {subject}")   # "⏰ 🎯 Oleksii": in the patrols' group in the bar
+    tab = tab_name(subject)   # "⏰ Oleksii": in the patrols' group in the bar, one emoji only
     session = str(uuid.uuid4())
     command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
                f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")
