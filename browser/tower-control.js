@@ -782,7 +782,7 @@
   const decisionOf = (job, item, a) => (job.decisions ?? []).find(d => focusonOf(d) === (item?.id ?? '') && d.label === a.label
     && d.kind !== 'nudge')
   const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const nameOf = item => item?.what ? item.what.split(':')[0].replace(/^(Reply to|Send your reply to|Answer)\s+/i, '').trim() : 
+  const nameOf = item => item?.what ? item.what.split(':')[0].replace(/^(Reply to|Send your reply to|Answer)\s+/i, '').trim() : ''
   function shortLabel(label, key) {
     if (!key) return label
     const name = escapeRe(key)
