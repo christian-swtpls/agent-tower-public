@@ -7,6 +7,7 @@
 - [State: what is happening](#state-what-is-happening): `cron-state.json`
 - [Focuson states](#focuson-states): open, muted, working, done, closed
 - [Evidence](#evidence): what a do action must return
+- [Built-in actions](#built-in-actions): ✓ Done and 🎯 Work on it, on every open focuson, and the handover
 - [Rules](#rules): the principles the code follows
 
 ## Definitions
@@ -116,6 +117,27 @@ Every `do` action returns evidence, as the report of the run that carried it out
 
 No link: the focuson links to the session that did the work. Failed: the focuson opens again with the error, and
 the action is a Retry.
+
+## Built-in actions
+
+Every open focuson has two actions of its own, whatever the patrol's config says.
+
+| Action | Click | Then |
+|---|---|---|
+| ✓ Done | the user handled it themselves | done ("You marked it done"); it comes back only if its `what` changes |
+| 🎯 Work on it | a new tab (🎯 + subject) with a fresh Claude in the patrol's folder; its first prompt is a brief: the focuson, its offered actions and draft, the patrol's summary and notes | working (`working_by: session`): off Waiting on you, under its patrol as "in session · go to tab"; patrol runs leave it alone |
+
+A work session ends in one of three ways:
+
+- It reports `cron_jobs(action="report", name, decision=N, status, message, url, preview, summary)`: evidence, and
+  the focuson is done (`fail`: open again with the reason). Its `summary` is the **handover**: what was done, what is
+  open or awaited, what to watch. It is stored on the evidence, not as the patrol's summary, and the patrol's next run
+  reads it with the decision ("took it on in a session — result: … — its handover: …").
+- Its tab closes without a report: the focuson opens again, with "worked on in a session, not finished" and a link to
+  that session (checked each minute by the scheduler).
+- The user clicks ✓ Done.
+
+A report that is only evidence leaves the patrol's headline, summary and run log alone.
 
 ## Rules
 1. A job surfaces only focusons. Health is one line per job (the run's status and headline); the rest is notes.

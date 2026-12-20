@@ -1515,7 +1515,9 @@ def _decision_line(d: dict) -> str:
         f"asked to rewrite the draft of {d.get('label')!r} ({d.get('text', '')}); offer the action again with the new " \
         "draft=, stage nothing" if d.get("kind") == NUDGE else \
         "marked it done (handled it themselves: raise it again only if something new happens)" \
-        if d.get("kind") == "resolve" else f"chose {d.get('label')!r} ({d.get('kind')})"
+        if d.get("kind") == "resolve" else \
+        "took it on in a session of their own (while it is open, leave it to them)" if d.get("kind") == SESSION else \
+        f"chose {d.get('label')!r} ({d.get('kind')})"
     line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}" + (
         f" on focuson {json.dumps(d.get('focuson', d.get('item')))} ({d.get('what', d.get('item_title', ''))})"
         if d.get("focuson", d.get("item")) else "")
@@ -1528,6 +1530,13 @@ def _decision_line(d: dict) -> str:
                                                          if d.get("kind") != NUDGE else ""))
     if d.get("yields") and not d.get("result"):
         line += f" — it yields a {d['yields']}: report url= a link where the user can inspect it"
+    r = d.get("result") if isinstance(d.get("result"), dict) else {}
+    if r:   # how it ended, and what the session that did it hands over
+        line += f" — result ({r.get('status', 'ok')}): {r.get('summary') or r.get('message') or ''}"
+        if r.get("link") or r.get("url"):
+            line += f" <{r.get('link') or r.get('url')}>"
+        if r.get("handover"):
+            line += f" — its handover: {r['handover']}"
     return line
 
 
@@ -1537,7 +1546,7 @@ def decisions_text(st: dict, now: float | None = None, leave_out: tuple = ()) ->
     numbers of decisions the prompt gives elsewhere (a follow-up run's task)."""
     decisions = [d for d in clean_decisions(st.get("decisions")) if d["n"] not in leave_out]
     parts = []
-    pending = [d for d in decisions if d.get("status") in ("pending", "queued")]
+    pending = [d for d in decisions if d.get("status") in ("pending", "queued") and d.get("kind") != SESSION]
     if pending:
         lines = []
         for d in pending:
@@ -1966,6 +1975,10 @@ class Scheduler:
         """Close the tabs of finished runs (cron_tidy.py), once a minute. Never stops the scheduler."""
         from .cron_tidy import tidy
         try:
+            tidy_work_sessions(self.runner.home, self.runner.tmux)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            log.exception("cron: checking work sessions failed")
+        try:
             tidy(self.runner.home, self.runner.db_path, self.runner.tmux, now)
         except (subprocess.SubprocessError, OSError, sqlite3.Error):
             log.exception("cron: closing finished tabs failed")
@@ -2122,19 +2135,26 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         # The choice this report carries out gets it as its evidence: the one it names (`decision`), else the
         # oldest running click on a focuson, else the oldest running one (a follow-up). Older than RUNNING_KEPT_S:
         # never carried out, not this one.
-        running = [d for d in clean_decisions(st.get("decisions")) if d.get("kind") == "do" and not d.get("result")
-                   and d.get("status") in ("pending", "typing", "sent", "queued", "handed")
+        running = [d for d in clean_decisions(st.get("decisions")) if d.get("kind") in ("do", SESSION)
+                   and not d.get("result") and d.get("status") in ("pending", "typing", "sent", "queued", "handed")
                    and entry["at"] - RUNNING_KEPT_S < _num(d.get("at")) <= entry["at"]]
         named = [d for d in running if str(d["n"]) == str(decision).lstrip("#")] if decision not in (None, "") else []
-        running = named or [d for d in running if d.get("focuson")] or running
+        # A work session's choice gets only the report that names it: the patrol's own runs go on beside it.
+        running = named or [d for d in running if d.get("focuson") and d.get("kind") != SESSION] \
+            or [d for d in running if d.get("kind") != SESSION]
         if running:
             first = min(running, key=lambda d: _num(d.get("at")))
             evidence = {"status": "fail" if status == "fail" else "ok", "summary": text, "at": entry["at"]}
+            if first.get("kind") == SESSION and named:   # its summary is its handover to the patrol, not the patrol's
+                if entry.get("summary"):
+                    evidence["handover"] = entry.pop("summary")
+                if first.get("session"):
+                    evidence["session"] = first["session"]
             if url:
                 evidence["link"] = url
             if preview and str(preview).strip():
                 evidence["preview"] = clean_draft(preview)
-            if runs and runs[-1].get("session"):
+            if runs and runs[-1].get("session") and "session" not in evidence:
                 evidence["session"] = runs[-1]["session"]   # the fallback link: the session that did it
             first.update(result=evidence, status="done")
             _settle(st, first, evidence, entry["at"])
@@ -2153,7 +2173,8 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         if not (evidence_only and old):
             st["report"] = entry
         _write_state(home, state)
-    record_run(home, name, report=entry)
+    if not evidence_only:   # a choice's evidence is not the outcome of the patrol's run
+        record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
     out = {"ok": True, "name": name, "report": entry, "opened": opened}
     if given is not None:
@@ -2223,6 +2244,7 @@ def _find_report(st: dict, run_at: float) -> tuple[dict | None, list[dict]]:
 
 
 RESOLVE = "resolve"   # the built-in "✓ Done" of every open focuson
+SESSION = "session"   # the built-in "Work on it": the user takes it on in a session of its own
 
 
 def _item_id(fid) -> str:
@@ -2263,6 +2285,22 @@ def choose(home: Path, name: str, item, action_id: str, text: str | None = None,
                 "kind": "resolve", "at": now, "by": by, "status": "done"}])[-DECISIONS_KEPT:]
             _write_state(home, state)
             return {"ok": True, "text": "Marked done.", "decision": {"n": n}}
+        if action_id == SESSION:   # built in on every focuson: a tab of its own, where the user works on it
+            it = next((f for f in live_focusons(st) if f["id"] == item_id), None)
+            if it is None or item_id == JOB_ITEM:
+                return {"ok": False, "gone": True, "text": "That focuson is gone."}
+            if focuson_state(it, now) not in ("open", "muted"):
+                return {"ok": False, "gone": True, "text": "Someone is already on it, or it is done."}
+            it.update(state="working", working_at=now, working_by="session")
+            it.pop("error", None)
+            n = int(_num(st.get("decision_seq"))) + 1
+            st["decision_seq"] = n
+            st["decisions"] = (clean_decisions(st.get("decisions")) + [{
+                "n": n, "focuson": it["id"], "what": it.get("what", ""), "action": SESSION, "label": "Work on it",
+                "kind": SESSION, "at": now, "by": by, "status": "pending"}])[-DECISIONS_KEPT:]
+            _write_state(home, state)
+            (spawn or _spawn)("worksession", name, str(n))
+            return {"ok": True, "text": "Opening a session for it…", "decision": {"n": n}}
         if action_id == OTHER:
             if not text:
                 return {"ok": False, "text": "Write what you want done."}
@@ -2582,6 +2620,114 @@ def pane_outdated(pane: str, tmux: Tmux = run_tmux) -> bool:
         return started is not None and started < code_time()
     except (OSError, ValueError):
         return False
+
+
+WORK_TAB = "🎯"   # in front of the tab of a work session (Work on it)
+
+
+def work_brief(name: str, st: dict, f: dict, n: int) -> str:
+    """The first prompt of a work session: the focuson, what the patrol knows, the actions on offer, and how to end."""
+    rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+    notes = clean_notes(st.get("notes"))
+    lines = [f"[work session #{n} · patrol {name}] The user took this on, to work on with you here:",
+             f"  {f.get('what', '')}"]
+    if f.get("why"):
+        lines.append(f"  Why now: {f['why']}")
+    if f.get("url"):
+        lines.append(f"  Where: {f['url']}")
+    if f.get("by"):
+        lines.append(f"  By: {_stamp(_num(f['by']))}")
+    for a in f.get("actions") or []:
+        if a.get("state") != "open":
+            continue
+        line = f"  Offered action: {a.get('label')} ({a.get('kind')})"
+        if a.get("instruction"):
+            line += f" - {a['instruction']}"
+        if a.get("url"):
+            line += f" - {a['url']}"
+        lines.append(line)
+        if a.get("draft"):
+            lines.append("  Its proposed text:\n" + "\n".join("    " + x for x in a["draft"].splitlines()))
+    if rep.get("summary"):
+        lines += ["", "The patrol's latest summary:", rep["summary"]]
+    if notes:
+        lines += ["", "The patrol's handover notes:", notes["text"]]
+    lines += ["", "Start now: read what it is about (the thread, the PR, the log), then tell the user in a few lines "
+              "where it stands and propose the next step. Do nothing outward (send, merge, deploy, post) without their "
+              "go; Slack only as drafts. When it is handled, report it, which takes it off their board: "
+              f'cron_jobs(action="report", name={json.dumps(name)}, decision={n}, status="ok", message="<one line: '
+              'what was done>", url="<where to see it>", preview="<the text, if you wrote one>", summary="<the '
+              'handover for the patrol\'s next run, a few lines: what was done, what is still open or awaited, what to '
+              'watch>"). If it cannot be done, report status="fail" with the reason: it goes back on their board.']
+    return "\n".join(lines)
+
+
+def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> str:
+    """Open the tab of a work session (choose with SESSION): a fresh Claude in the patrol's folder, selected, with the
+    brief as its first prompt. Records its session, pane and window on the decision. Returns how it went."""
+    d = find_decision(home, name, n)
+    if d is None or d.get("kind") != SESSION or d.get("status") != "pending":
+        return "gone"
+    st = read_state(home).get(name, {})
+    f = next((x for x in live_focusons(st) if x["id"] == d.get("focuson")), None)
+    if f is None:
+        return "gone"
+    job = next((j for j in load_jobs()[0] if j.name == name), None)
+    folder = str(Path(job.folder if job and job.folder else "~").expanduser())
+    if not Path(folder).is_dir():
+        folder = str(Path.home())
+    subject = f.get("what", "").split(":")[0].strip() or name
+    tab = re.sub(r"[;\x00-\x1f\x7f]+", " ", f"{WORK_TAB} {subject}")[:TAB_MAX]
+    session = str(uuid.uuid4())
+    command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
+               f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")
+    try:
+        out = tmux("new-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", f"={current_session(tmux)}:",
+                   "-n", tab, "-c", folder).strip()
+        window, _, pane = out.partition("\t")
+        tmux("send-keys", "-t", pane, "-l", command)
+        tmux("send-keys", "-t", pane, "Enter")
+    except (subprocess.SubprocessError, OSError) as e:
+        _set_decision(home, name, n, status="failed", error=str(e))
+        _reopen_after_session(home, name, n, f"the session could not start: {e}")
+        return "failed"
+    _set_decision(home, name, n, status="sent", session=session, pane=pane, window=window, sent_at=time.time())
+    write_log(home, name, f"work session #{n} opened in {window} {pane}")
+    return "sent"
+
+
+def _reopen_after_session(home: Path, name: str, n: int, why: str) -> None:
+    """A work session ended without evidence: its focuson is the user's again, saying so."""
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.get(name)
+        if not isinstance(st, dict):
+            return
+        d = next((x for x in st.get("decisions") or [] if x.get("n") == n), None)
+        if d is None or d.get("result"):
+            return
+        d.update(status="done", result={"status": "fail", "message": why, "at": time.time()})
+        f = next((x for x in st.get("focusons") or [] if x.get("id") == d.get("focuson")), None)
+        if f is not None and f.get("state") == "working" and f.get("working_by") == SESSION:
+            f.update(state="open", note=why, worked_in=d.get("session"))
+            f.pop("working_by", None)
+        _write_state(home, state)
+
+
+def tidy_work_sessions(home: Path, tmux: Tmux = run_tmux) -> list[str]:
+    """Each minute: a work session whose tab is gone without a report puts its focuson back on the board."""
+    done = []
+    for name, st in read_state(home).items():
+        if name.startswith("_") or not isinstance(st, dict):
+            continue
+        for d in clean_decisions(st.get("decisions")):
+            if d.get("kind") != SESSION or d.get("result") or d.get("status") != "sent" or not d.get("pane"):
+                continue
+            if pane_command(d["pane"], tmux) is None:
+                _reopen_after_session(home, name, d["n"], "worked on in a session, not finished")
+                write_log(home, name, f"work session #{d['n']}: its tab closed without a report; open again")
+                done.append(f"{name}#{d['n']}")
+    return done
 
 
 def _spawn(*args: str) -> None:
@@ -2925,7 +3071,7 @@ def cli(cfg, args) -> int:
             ask = None
         out = follow_up(cfg.home, args.name or "", ask.get("text")) if isinstance(ask, dict) else \
             {"ok": False, "text": "not a follow-up"}
-    elif action in ("deliver", "decision"):
+    elif action in ("deliver", "decision", "worksession"):
         try:
             n = int(args.extra or "")
         except ValueError:
@@ -2933,6 +3079,9 @@ def cli(cfg, args) -> int:
             return 2
         if action == "deliver":   # detached, from choose()
             print(deliver(cfg.home, cfg.db, args.name or "", n))
+            return 0
+        if action == "worksession":   # detached, from choose() with "Work on it"
+            print(open_work_session(cfg.home, args.name or "", n))
             return 0
         d = find_decision(cfg.home, args.name or "", n)
         if d is None:

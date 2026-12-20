@@ -762,6 +762,63 @@ def test_every_open_focuson_can_be_marked_done_by_the_user_whatever_its_actions(
     assert view(cfg, 3000.0)["alessio"]["state"] == "open"
 
 
+def test_work_on_it_opens_a_session_takes_it_off_the_board_and_its_report_makes_it_done(cfg, jobs, monkeypatch):
+    raised(cfg, [F("jason", "Jason: cube metrics as marts?", [ACTIONS[0]])], 1000.0)
+    calls, spawn = spawned()
+    out = cron.choose(cfg.home, "hi", "jason", cron.SESSION, now=1100.0, spawn=spawn)
+    assert out["ok"] and calls == [("worksession", "hi", "1")]
+    v = view(cfg, 1100.0)["jason"]
+    assert v["state"] == "working" and v["working_by"] == "session"
+    assert cron.listing(cfg.home, FakeTmux(), now=1100.0)["waiting"] == 0   # off the board
+    assert not cron.choose(cfg.home, "hi", "jason", cron.SESSION, now=1150.0, spawn=spawn)["ok"]   # once
+    tmux = FakeTmux()
+    monkeypatch.setattr(cron, "current_session", lambda tmux: "main")
+    typed = []
+    def fake(*args):
+        if args[0] == "new-window":
+            assert "-d" not in args and any(str(a).startswith("🎯 Jason") for a in args)
+            return "@9\t%9"
+        typed.append(args)
+        return ""
+    assert cron.open_work_session(cfg.home, "hi", 1, fake) == "sent"
+    d = cron.find_decision(cfg.home, "hi", 1)
+    assert d["status"] == "sent" and d["pane"] == "%9" and d["window"] == "@9" and d["session"]
+    command = typed[0][-1]
+    assert command.startswith(f"claude --session-id {d['session']}")
+    brief = cron.work_brief("hi", cron.read_state(cfg.home)["hi"], view(cfg, 1100.0)["jason"], 1)
+    assert "Jason: cube metrics as marts?" in brief and "decision=1" in brief and "Slack only as drafts" in brief
+    assert cron.open_work_session(cfg.home, "hi", 1, fake) == "gone"   # once
+    # a patrol run's report is not the session's evidence
+    cron.report(cfg.home, "hi", "ok", "nothing new", now=1200.0, summary="s")
+    assert view(cfg, 1200.0)["jason"]["state"] == "working"
+    assert "took it on in a session" in cron.decisions_text(cron.read_state(cfg.home)["hi"])
+    assert "it is not carried out yet" not in cron.decisions_text(cron.read_state(cfg.home)["hi"])   # not the run's to do
+    cron.report(cfg.home, "hi", "ok", "Replied to Jason in his thread", now=1300.0, url="https://x/p1", decision=1,
+                summary="Said yes to marts; waiting on him for the access.")
+    j = view(cfg, 1300.0)["jason"]
+    assert j["state"] == "done" and j["result"]["summary"] == "Replied to Jason in his thread"
+    assert j["result"]["handover"] == "Said yes to marts; waiting on him for the access."
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["report"]["message"] == "nothing new" and st["report"]["summary"] == "s"   # the patrol's stay
+    text = cron.decisions_text(st)
+    assert "Replied to Jason in his thread <https://x/p1>" in text and "its handover: Said yes to marts" in text
+
+
+def test_a_work_session_closed_without_a_report_puts_its_focuson_back_on_the_board(cfg, jobs):
+    raised(cfg, [F("jason", "Jason: cube metrics as marts?", [ACTIONS[0]])], 1000.0)
+    cron.choose(cfg.home, "hi", "jason", cron.SESSION, now=1100.0, spawn=lambda *a: None)
+    cron._set_decision(cfg.home, "hi", 1, status="sent", pane="%9", window="@9", session="s-1")
+    tmux = FakeTmux()
+    tmux.panes["%9"] = ("claude", IDLE)
+    assert cron.tidy_work_sessions(cfg.home, tmux) == []   # still open
+    del tmux.panes["%9"]
+    assert cron.tidy_work_sessions(cfg.home, tmux) == ["hi#1"]
+    j = view(cfg, 1200.0)["jason"]
+    assert j["state"] == "open" and j["note"] == "worked on in a session, not finished" and j["worked_in"] == "s-1"
+    assert cron.listing(cfg.home, FakeTmux(), now=1200.0)["waiting"] == 1
+    assert cron.tidy_work_sessions(cfg.home, tmux) == []   # once
+
+
 def test_a_kind_dismiss_is_read_as_drop(cfg, jobs):
     raised(cfg, [F("oleksii", "Oleksii: ping", [{"label": "Not now", "kind": "dismiss"}])], 1000.0)
     assert view(cfg, 1100.0)["oleksii"]["actions"][0]["kind"] == "drop"

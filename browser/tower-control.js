@@ -1014,7 +1014,8 @@
       if (jobMute) continue
       for (const f of shown.filter(f => f.state === 'open')) { cards.push([job, f]); counted++ }
       for (const f of job.focusons ?? []) {
-        if (f.state === 'working') cards.push([job, f])   // done ones are not here: they live under their patrol
+        // Working for a click: a card with its spinner. In a work session: off the board, under its patrol.
+        if (f.state === 'working' && f.working_by !== 'session') cards.push([job, f])
       }
     }
     if (countOnly) return counted
@@ -1045,6 +1046,22 @@
   }
   // Deadline first, then new, then oldest; working and done after what is the user's move.
   const cardRank = f => (f.state === 'open' ? 0 : 3e12) + (f.by ? f.by : 1e12 + (f.new ? 0 : 1e11) + (f.raised_at ?? 0))
+  // "Work on it": a session of its own (cron worksession). While it runs the focuson is working, and its tab is a click
+  // away; closing the tab without a report puts it back on the board.
+  const sessionOf = (job, f) => [...(job.decisions ?? [])].reverse().find(d => d.kind === 'session' && focusonOf(d) === f.id)
+  const sessionTab = d => d?.window && bar.querySelector(`button[data-window="${d.window}"]`)
+  function workButton(job, f) {
+    return h('button', { type: 'button', class: 'tc-btn tc-small tc-act-work', title: 'Open a Claude session for this, with what the patrol knows. It leaves your board while you work on it.',
+      onclick: stop(async () => {
+        await choose(job, f, { id: 'session', label: 'Work on it', kind: 'session' }, { confirm: true })
+        for (let i = 0; i < 20; i++) {   // the tab opens in a moment: go there
+          await new Promise(r => setTimeout(r, 500))
+          const t = sessionTab(sessionOf(job, f))
+          if (t) { leave(); t.click(); return }
+          await refresh?.()
+        }
+      }) }, '🎯 Work on it')
+  }
   const cardsOpen = new Set()   // cards the user opened (job \t focuson id); closed is the compact view
   function focusonCard(job, f) {
     const key = job.name + '\t' + f.id
@@ -1065,7 +1082,10 @@
     const d = chosen ? decisionOf(job, f, chosen) : null
     const session = d?.session || f.result?.session
     let bar
-    if (f.state === 'working') {
+    if (f.state === 'working' && f.working_by === 'session') {
+      const t = sessionTab(sessionOf(job, f))
+      bar = h('div', { class: 'tc-card-bar' }, h('span', {}, '🎯 you are on it in a session'), t ? goLink(t, 'go to tab') : h('span', { class: 'tc-muted' }, '(opening…)'))
+    } else if (f.state === 'working') {
       bar = h('div', { class: 'tc-card-bar' }, h('span', { class: 'tc-spin', 'aria-hidden': 'true' }),
         h('span', {}, ' ' + (chosen ? shortLabel(chosen.label, subject) : 'Working') + '…'),
         openTabOf(job) ? goLink(openTabOf(job), 'see the run') : null)
@@ -1081,13 +1101,14 @@
           shortLabel(first.label, subject) + (first.kind === 'link' ? ' ↗' : '')) : null,
         draft ? h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', onclick: stop(() => { cardsOpen.add(key); draw() }) },
           '✏️ Read reply') : null,
+        workButton(job, f),
         h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act tc-act-resolve',
           title: 'Done: you handled it yourself. It comes back only if something new happens.',
           onclick: stop(() => choose(job, f, { id: 'resolve', label: 'Done', kind: 'resolve' }, { confirm: true })) }, '✓ Done'),
         h('span', { class: 'tc-grow' }),
         h('span', { class: 'tc-card-more tc-muted' }, 'more ▾'))
     } else {
-      bar = h('div', { class: 'tc-card-bar' }, rowActions(job, f, { links: false }), h('span', { class: 'tc-grow' }),
+      bar = h('div', { class: 'tc-card-bar' }, rowActions(job, f, { links: false }), workButton(job, f), h('span', { class: 'tc-grow' }),
         muteControl(job, f.id),
         h('button', { type: 'button', class: 'tc-menu-btn', title: 'The patrol: Something else…, Follow up…, its runs',
           'aria-label': 'Open the patrol', onclick: () => showJob(job.name) }, '⋯'))
@@ -1104,6 +1125,8 @@
       h('p', { class: 'tc-card-what' }, f.what),
       opened && f.why ? h('p', { class: 'tc-card-why' }, f.why) : null,
       f.state === 'open' && f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
+      f.state === 'open' && f.note ? h('p', { class: 'tc-card-why' }, '↺ ' + f.note,
+        f.worked_in ? [' · ', sessionLink(f.worked_in, 'see session', job)] : null) : null,
       opened && f.state === 'open' ? draftBlocks(job, f, 'need') : null,
       bar,
       opened && links.length && f.state !== 'done' ? h('footer', { class: 'tc-card-links' }, links,
@@ -1215,6 +1238,7 @@
         view.querySelector('.tc-needs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }) }, 'act ↑')
       : f.state === 'done' && r.link ? extLink(r.link, 'open ↗')
       : f.state === 'muted' ? h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, f.id, { minutes: 0 })) }, 'unmute')
+      : f.state === 'working' && f.working_by === 'session' && sessionTab(sessionOf(job, f)) ? goLink(sessionTab(sessionOf(job, f)), 'in session · go to tab')
       : null
     return h('li', { class: 'tc-fline tc-fline-' + f.state, title: [f.what, f.why, r.summary].filter(Boolean).join('\n') },
       h('span', { class: 'tc-fline-icon', 'aria-label': f.state }, LINE_ICON[f.state] ?? '·'),

@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "alone; the Tower home pane runs it otherwise)")
     p.add_argument("action", nargs="?", choices=("list", "add", "save", "rm", "pause", "unpause", "run", "queue", "next",
                                                     "peek", "notes", "report", "choose", "followup", "mute", "deliver", "decision",
-                                                    "nudge", "redraft"),
+                                                    "nudge", "redraft", "worksession"),
                    help="save: a job as JSON on stdin (old_name renames); next EXPR: its next runs; "
                         "peek NAME: its session's screen or last turns; notes NAME: print its handover notes, or "
                         "set them from stdin (empty clears); report NAME --status …: a run's outcome; "
