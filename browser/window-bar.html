@@ -2,8 +2,7 @@
   <h2 id="phone-tab-title"></h2>
   <p class="phone-tab-model" hidden></p>
   <div class="phone-tab-options">
-    <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
-    <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
+    <p class="phone-tab-section" data-section="tab">This tab</p>
     <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
     <div class="phone-tab-colors" role="group" aria-labelledby="phone-tab-colors-label">
       <span id="phone-tab-colors-label">Tab colour</span>
@@ -15,16 +14,21 @@
       <button type="button" class="phone-tab-group-4" data-color="4" data-key="5" aria-keyshortcuts="5" aria-label="Green" title="Green (5)" aria-pressed="false"></button>
     </div>
     <button type="button" data-action="new-form" data-key="n" aria-keyshortcuts="N"><span>New tab after this…</span><kbd>N</kbd></button>
-    <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U"><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
+    <button type="button" data-action="unsplit" data-key="u" aria-keyshortcuts="U" hidden><span>Unsplit (pane to its own tab)</span><kbd>U</kbd></button>
     <button type="button" data-action="web-view" data-key="v" aria-keyshortcuts="V" hidden><span>Show terminal</span><kbd>V</kbd></button>
-    <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P"><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
     <button type="button" data-action="ungroup" data-key="o" aria-keyshortcuts="O" hidden><span>Take out of group</span><kbd>O</kbd></button>
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
-    <div class="phone-tab-chrome" hidden></div>
-    <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
-    <button type="button" class="phone-tab-danger" data-action="close-learnings" data-key="l" aria-keyshortcuts="L" hidden><span>Close with learnings</span><kbd>L</kbd></button>
+    <p class="phone-tab-section" data-section="agent" hidden>Its agent</p>
+    <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
+    <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
+    <div class="phone-tab-chrome" hidden></div>
+    <div class="phone-tab-closing">
+      <button type="button" class="phone-tab-danger" data-action="close-learnings" data-key="l" aria-keyshortcuts="L" hidden><span>Close with learnings…</span><kbd>L</kbd></button>
+      <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
+    </div>
+    <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P" hidden><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
     <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
   </div>
   <form class="phone-tab-rename" hidden>
@@ -59,7 +63,8 @@
   </form>
   <div class="phone-tab-confirm" hidden>
     <p>Closing this tab ends its processes if the window is linked only here, and closes the Chrome tabs its agents opened<span class="phone-tab-confirm-chrome"></span>.</p>
-    <button type="button" class="phone-tab-danger" data-action="confirm">Close tab</button>
+    <button type="button" class="phone-tab-danger" data-action="close-learnings" hidden>Close with learnings (it saves what it learned first)</button>
+    <button type="button" class="phone-tab-danger" data-action="confirm">Close now</button>
   </div>
   <div class="phone-tab-confirm phone-tab-confirm-group" hidden>
     <p>Close all <span class="phone-tab-group-count"></span> tabs of this group? Their processes end if a window is linked only here, and the Chrome tabs their agents opened close too.</p>
@@ -68,6 +73,7 @@
   </div>
   <p class="phone-tab-menu-status" role="status"></p>
   <button class="phone-tab-cancel" type="button" data-action="cancel"><span>Cancel</span><kbd>Esc</kbd></button>
+  <p class="phone-tab-esc">Esc or a click outside closes this</p>
 </dialog>
 <dialog class="phone-tab-menu phone-shortcuts" aria-labelledby="phone-shortcuts-title">
   <h2 id="phone-shortcuts-title">Keyboard shortcuts</h2>
@@ -678,10 +684,10 @@
     model.textContent = windows[index].models?.join(' · ') ?? ''
     model.hidden = !model.textContent
     menu.querySelector('[data-action="close"]').disabled = windows.length <= 1
-    menu.querySelector('[data-action="unsplit"]').disabled = windows[index].panes < 2
+    menu.querySelector('[data-action="unsplit"]').hidden = windows[index].panes < 2   // shown only when split
     // Close with learnings: its agent runs /learnings first, then the tab closes; while it waits, it can be stopped.
     const learnable = windows[index].learnings && windows[index].agent && windows.length > 1
-    menu.querySelector('[data-action="close-learnings"]').hidden = !learnable || windows[index].closing
+    for (const b of menu.querySelectorAll('[data-action="close-learnings"]')) b.hidden = !learnable || windows[index].closing
     menu.querySelector('[data-action="keep-open"]').hidden = !windows[index].closing
     // The agent's questions for the user (questions-panel.js): answer the open ones, or ask for them.
     const questionsButton = menu.querySelector('[data-action="questions"]')
@@ -690,6 +696,9 @@
     const daguButton = menu.querySelector('[data-action="dagu"]')
     daguButton.hidden = !windows[index].dagu
     daguButton.querySelector('span').textContent = window.daguPanel?.label(windows[index]) ?? ''
+    // "Its agent": shown when one of its items is
+    menu.querySelector('[data-section="agent"]').hidden = questionsButton.hidden && daguButton.hidden
+      && menu.querySelector('[data-action="keep-open"]').hidden
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
     webButton.hidden = !windows[index].web
@@ -918,6 +927,7 @@
   })
 
   menu.addEventListener('click', event => {
+    if (event.target === menu) { menu.close(); return }   // a click on the backdrop, outside the menu
     const agent = event.target.closest('button')?.dataset.agent
     if (agent) {
       chooseAgent(agent)
@@ -1698,6 +1708,21 @@
   sessionMic.setAttribute('aria-pressed', 'false')
   sessionMic.hidden = !Recognition
   statusRow.insertBefore(sessionMic, status)
+  // Notifications on this device: a bell in the status row (it is about the device, not a tab). Its state and words
+  // come from showPushState, which still fills the menu's (hidden) notify button.
+  const bell = document.createElement('button')
+  bell.type = 'button'
+  bell.className = 'phone-status-bell'
+  bell.addEventListener('click', () => togglePush())
+  statusRow.insertBefore(bell, status)
+  window.syncBell = () => {
+    const words = menu.querySelector('[data-action="notify"] span')?.textContent || ''
+    const on = words.includes('Turn off')
+    bell.textContent = on ? '🔔' : '🔕'
+    bell.title = words.replace(/^\S+\s*/, '')
+    bell.setAttribute('aria-label', bell.title)
+    bell.disabled = menu.querySelector('[data-action="notify"]').disabled
+  }
   toolbar.insertBefore(statusRow, keyboard)
   const voicePanel = document.createElement('div')
   voicePanel.className = 'voice-panel'
@@ -2251,6 +2276,7 @@
   function refreshPushState() {
     // One check at a time.
     pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
+      .then(() => window.syncBell?.())
     return pushState
   }
   async function fetchPushKey() {
