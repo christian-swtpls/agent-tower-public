@@ -270,40 +270,40 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
               prompt: str | None = None, mode: str | None = None, folder: str | None = None,
               session: str | None = None, status: str | None = None, message: str | None = None,
               notes: str | None = None, model: str | None = None, summary: str | None = None,
-              actions: list[dict] | None = None, digest: str | None = None, url: str | None = None,
-              agent_key: str | None = None) -> dict:
+              items: list[dict] | None = None, actions: list[dict] | None = None, digest: str | None = None,
+              url: str | None = None, agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
     action: list | add | remove | pause | unpause | report | notes | redraft.
-    report: at the END of every scheduled run, always with all three parts: name (the job), status ok | warn | fail,
-    message (the short: one line, cut at 200 characters), summary (a few lines on what this run did and found) and
-    notes: the handover for the next run, which starts as a fresh session and gets only these notes (state of things,
-    what was already handled, open items; they replace the old notes, up to 4000 characters), and digest: the current
-    state for the user, shown first on the job's card (first line a headline of ~80 characters, then a few short lines;
-    a line ending in ':' heads a group, '- ' starts an item, '- NEW ' marks a new one; the whole picture, not only this
-    run; it replaces the old digest, which the run's prompt shows).
-    When the user is needed, add actions: suggested next steps shown as buttons (and on the push), at most 4, e.g.
-    [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In chat X reply to Cristina: '…'; then decline
-    the other two", "primary": true}, {"label": "Open the listing", "kind": "link", "url": "https://…"},
-    {"label": "Not now", "kind": "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the
-    exact message; it must work without asking), link: opens url, dismiss: marks it handled; every action may
-    and should carry url: where the user sees its subject (the Slack thread's permalink, the PR), shown as a link; optional "until" (ISO
-    time: too late after it) and "for" (the waiting item it answers: the digest item's name before ':', e.g.
-    "Cristina"; its button then shows on that item's row) and "yields" (what it produces for the user to inspect,
-    e.g. "draft", "PR": whoever carries it out reports url= a link to it; a Slack draft's link is its thread's
-    permalink). A click on do is the user's go for exactly that instruction; it is typed into your
-    session if it is still open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told
-    the user's decisions; never ask again or contradict them. Offer no actions when nothing needs the user.
+    A job watches items (a thread, a metric, a PR); an item may have actions (buttons); a click is a decision.
+    report: at the END of every run: name (the job), status ok | warn | fail (how the run went), message (one line:
+    the headline of where things stand, e.g. "2 threads wait on you, 1 new"), summary (a few lines on what this run did
+    and found), notes (the handover for the next run, a fresh session that gets only these notes; they replace the old
+    ones, up to 4000 characters) and items: the whole current picture, which replaces the old one. Each item:
+    {"id": stable across runs (a thread's permalink or ts, a name: report it again under the same id), "title": one
+    line, who or what first ("Jason: asks about the cube metrics"), "detail"?, "state": "waiting" (the user must act)
+    | "info" | "watch" | "done", "group"? (a heading for info items, e.g. "Coming up"), "url"? (where the user sees it:
+    the Slack thread's permalink), "actions"?: [...]}. An item without actions is just information. Actions, at most 4
+    per item: [{"label": "Reply yes to Cristina", "kind": "do", "instruction": "In chat X reply to Cristina: '…'",
+    "primary": true}, {"label": "Open the listing", "kind": "link", "url": "https://…"}, {"label": "Drop", "kind":
+    "dismiss"}]. kind do: an agent carries out `instruction` (concrete: who, what, the exact message; it must work
+    without asking), link: opens url, dismiss: drops the item (it stays dropped while it is the same). Optional
+    "until" (ISO time: too late after it) and "yields" (what it produces for the user to inspect, e.g. "draft", "PR":
+    whoever carries it out reports url= a link to it). A do action that yields a message carries "draft": the whole
+    text, written now in the user's style, so they read and edit it before choosing; their click stages exactly that
+    text. A click on do is the user's go for exactly that instruction; it is typed into your session if it is still
+    open ("[action #N · job] You chose: …"), else the next run gets it. Every later run is told the items and the
+    user's decisions; never ask again or contradict them. actions= (outside items): only the job's own actions about
+    no single item (a dashboard). url: a link to what this run made or changed (the Slack thread holding a draft, a
+    PR), shown on the choice it carried out. A report without items leaves the items as they are (e.g. a run that only
+    carried out a choice). digest= is the old way (a text) and still works.
+    redraft: when the user asks for a new version of a draft ("[redraft #N · job] … shorter"), answer with
+    actions=[{"item": "<the item's id>", "id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
     add with actions=[{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "instruction":
     "<the fixed part, e.g. stage a Slack draft only, never send>", "hint": "<when to offer it>"}, …]: the job's action
-    types; its runs then report actions as {"type": "draft", "for": "<item>", "instruction": "<only the specifics>"}.
-    url: a link to what this run made or changed (the Slack thread holding a draft, a PR), shown with the report and
-    on the choice it carried out.
-    A do action that yields a message carries "draft": the whole text, written now in the user's style, so they read
-    and edit it in Tower control before choosing; their click stages exactly that text ("[action #N · job] … approved
-    it": read it with `agent-tower cron decision`). redraft: when the user asks for a new version ("[redraft #N · job]
-    … shorter"), answer with actions=[{"id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
-    e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",
-    notes="…", digest="2 cards are stale\nStale:\n- NEW Q1 plan, no update for 9 days\n- Hiring, 4 days"). A run's prompt names its job. The report shows on the job's card in Tower control; warn and fail flag
+    types; its runs then give an item's actions as {"type": "draft", "instruction": "<only the specifics>"}.
+    e.g. cron_jobs(action="report", name="morning board", status="ok", message="2 cards stale", summary="…",
+    notes="…", items=[{"id": "q1-plan", "title": "Q1 plan: no update for 9 days", "state": "waiting", "actions": […]},
+    {"id": "hiring", "title": "Hiring: 4 days", "state": "watch"}]). A run's prompt names its job. warn and fail flag
     the Cron tab until an ok report.
     notes: set a job's handover notes by hand (notes="" clears them), e.g. to seed a new job with what it must know.
     add: name, when (cron in the tower's local time: "minute hour day-of-month month day-of-week", e.g.
@@ -333,8 +333,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         return cron.pause_job(name, action == "pause")
     if action == "report":
         out = cron.report(cfg.home, name, status or "", message or "", notes=notes, summary=summary,
-                          actions=actions, digest=digest, url=url)
-        if out.get("ok") and out["report"].get("actions"):
+                          actions=actions, digest=digest, url=url, items=items)
+        if out.get("ok") and out.get("open_actions"):
             push.spawn("cron", name, repr(out["report"]["at"]))   # the top actions as notification buttons
         return out
     if action == "redraft":
@@ -343,7 +343,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         if not any(j.name == name for j in cron.load_jobs()[0]):
             return {"ok": False, "error": f"no valid job named {name!r}"}
         return {"ok": True, "name": name, "notes": cron.set_notes(cfg.home, name, notes or "")}
-    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report, notes"}
+    return {"ok": False, "error": f"unknown action {action!r}: list, add, remove, pause, unpause, report, notes, "
+                                 "redraft"}
 
 
 def main(*, codex: bool = False) -> None:

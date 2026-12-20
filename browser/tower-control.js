@@ -1,14 +1,15 @@
 // Tower control: the logo (home) tab shows this page instead of a terminal, in sub-tabs.
 //   Overview  what needs you, filled up with recent sessions and their token use, tokens (live sessions, per day, closed
 //             sessions), the tower (code, seed, sign-ins), the next cron runs, sessions without a tab
-//   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): what needs you (warn/fail reports, cron tabs
-//             waiting for input), one line per job with its latest status and its digest's headline (click it:
-//             "Now", the job's digest, beside its actions and "Follow up…", then its runs grouped, cron.group_runs,
+//   Cron      the cron jobs (src/agent_tower/cron.py, through /cron): Waiting on you (the items that wait on the
+//             user, warn/fail reports, cron tabs waiting for input), one line per job with its latest status and
+//             headline (click it: "Now", the job's items with their actions and drafts, beside its own actions and
+//             "Follow up…", then its runs grouped, cron.group_runs,
 //             and the prompt, notes, model and schedule folded), a ⋯ menu (Run now, Pause, Edit, a read-only Peek at its session:
 //             `agent-tower cron peek`), the add/edit form with the next runs as you type, problems in jobs.toml, and
 //             the run log folded into one line. Under a job's line, its latest report's summary (folded) and
-//             suggested actions as buttons, with "Something else…" (cron.choose through /cron action "choose"; the
-//             ⏰ tab and the Cron sub-tab count the open ones), "Follow up…" on every job (a question or command with
+//             own actions as buttons, with "Something else…" (cron.choose through /cron action "choose"; the
+//             ⏰ tab and the Cron sub-tab count the rows of Waiting on you), "Follow up…" on every job (a question or command with
 //             the job as context, typed or dictated: cron.follow_up through /cron action "followup"), and a visible
 //             delete with a two-step confirm.
 //             A push of a run's actions opens the job here (#cron=<job>, or the service worker's tower-open-cron).
@@ -728,7 +729,7 @@
   }
 
   // Waiting on you: runs that reported warn or fail, actions to choose, cron tabs that wait for input, and the digest
-  // items a run listed under "Waiting on you:" (job.waiting). Each row has 🔕: a muted row (or job) folds into a line
+  // items that wait on the user (job.items: the run says so, or one of its actions is open). Each row has 🔕: a muted row (or job) folds into a line
   // at the bottom until its time is up, or until it changes; the server keeps the mutes (cron mute).
   let muteMenu = null    // the row whose 🔕 menu is open: "job\tkey" (key "" = the whole job)
   let showMuted = false
@@ -775,9 +776,12 @@
     onclick: event => event.stopPropagation() }, text)
   // The buttons of the actions that answer a waiting item (item.actions, matched by the Tower): up to two on the row,
   // the rest in a ⋯ menu; a chosen one shows as ✓. The label drops the item's name, which the row already shows.
-  const decisionOfJob = (job, a) => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
-  const attachedIds = job => new Set((job.waiting ?? []).flatMap(i => i.actions ?? []))
+  // A choice on an action: the newest decision on that item with its label (a chosen action the run offers again
+  // keeps its decision, under a new id).
+  const decisionOf = (job, item, a) => (job.decisions ?? []).find(d => (d.item ?? '') === (item?.id ?? '') && d.label === a.label
+    && d.kind !== 'nudge')
   const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const nameOf = item => item?.title ? item.title.split(':')[0].trim() : ''   // "Jason: asks …" -> "Jason"
   function shortLabel(label, key) {
     if (!key) return label
     const name = escapeRe(key)
@@ -786,29 +790,29 @@
     return out || label
   }
   function rowActions(job, item) {
-    const all = (job.report?.actions ?? []).filter(a => (item.actions ?? []).includes(a.id))
-    if (!all.length) return null
+    const all = item.actions ?? []
+    if (!all.length && !item.url) return null
     const c = choosing[job.name] ?? {}
     const open = all.filter(a => a.state === 'open' && !a.draft)   // a draft is staged from its block (draftBlocks)
     const done = all.filter(a => a.state === 'chosen')
-    const id = job.name + '\t' + item.key
+    const id = job.name + '\t' + item.id
     const btn = a => h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
       disabled: Boolean(c.busy), title: a.label + (a.instruction ? '\nAn agent does: ' + a.instruction : a.url ? '\n' + a.url : '\nMarks it handled'),
-      onclick: stop(async () => { await choose(job, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
-      shortLabel(a.label, item.key) + (a.kind === 'link' ? ' ↗' : ''))
+      onclick: stop(async () => { await choose(job, item, a); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
+      shortLabel(a.label, nameOf(item)) + (a.kind === 'link' ? ' ↗' : ''))
     const more = open.slice(2)
-    // Where the item lives (an action's url that is not itself a link button): the Slack thread, the PR.
-    const source = all.find(a => a.url && a.kind !== 'link')
+    // Where the item lives: its url (the Slack thread, the PR), else an action's that is not itself a link button.
+    const source = item.url ? item : all.find(a => a.url && a.kind !== 'link')
     // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
     const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
     if (!open.length && !done.length && !source) return null
     return h('span', { class: 'tc-row-acts' },
       source ? extLink(source.url, sourceWord(source)) : null,
       done.map(a => {
-        const d = decisionOfJob(job, a)
+        const d = decisionOf(job, item, a)
         const r = d?.result
         return h('span', { class: 'tc-row-done', title: 'You chose ' + a.label + (r?.message ? '\n' + r.message : choiceRunning(d) ? '\nRunning in its tab' : '') },
-          choiceMark(job, d), ' ' + shortLabel(a.label, item.key) + (choiceRunning(d) ? ' …' : ''),
+          choiceMark(job, d), ' ' + shortLabel(a.label, nameOf(item)) + (choiceRunning(d) ? ' …' : ''),
           r?.url ? [' · ', extLink(r.url, openWord(d))] : null)
       }),
       open.slice(0, 2).map(btn),
@@ -816,7 +820,7 @@
         h('button', { type: 'button', class: 'tc-menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': String(menuOpen === id),
           'aria-label': 'More actions', onclick: stop(() => { menuOpen = menuOpen === id ? null : id; muteMenu = null; draw() }) }, '⋯'),
         menuOpen === id ? h('span', { class: 'tc-menu-list', role: 'menu' }, more.map(a => h('button', { type: 'button', role: 'menuitem',
-          onclick: stop(() => { menuOpen = null; choose(job, a) }) }, shortLabel(a.label, item.key)))) : null) : null,
+          onclick: stop(() => { menuOpen = null; choose(job, item, a) }) }, shortLabel(a.label, nameOf(item))))) : null) : null,
       gist ? h('span', { class: 'tc-row-gist', title: open[0].instruction }, '→ ' + gist) : null)
   }
   // A draft written by the run (an action's `draft`): the text itself, to read, edit or have rewritten before it is
@@ -824,18 +828,17 @@
   // for a new version (cron nudge), which replaces the text when it comes (cron redraft). Nothing is sent to anyone.
   const NUDGE_CHIPS = [['shorter', 'Shorter'], ['warmer', 'Warmer'], ['direct', 'More direct'], ['no', 'Say no'],
     ['angle', 'Other angle']]
-  const nudgeOf = (job, a) => (job.decisions ?? []).find(d => d.kind === 'nudge' && d.action === a.id && d.run_at === job.report?.at)
-  function draftBlocks(job, ids, place) {
-    return (job.report?.actions ?? []).filter(a => ids.includes(a.id) && a.draft && a.state === 'open')
-      .map(a => draftBlock(job, a, place))
+  const nudgeOf = (job, item, a) => (job.decisions ?? []).find(d => d.kind === 'nudge' && (d.item ?? '') === item.id && d.action === a.id)
+  function draftBlocks(job, item, place) {
+    return (item.actions ?? []).filter(a => a.draft && a.state === 'open').map(a => draftBlock(job, item, a, place))
   }
-  function draftBlock(job, a, place) {
-    const key = job.name + '\t' + a.id
+  function draftBlock(job, item, a, place) {
+    const key = job.name + '\t' + item.id + '\t' + a.id
     const d = drafting[key] ?? {}
     const field = `dr-${place}-${key}`
     const text = d.text ?? a.draft
     const edited = d.text !== undefined && d.text !== a.draft
-    const nudged = nudgeOf(job, a)
+    const nudged = nudgeOf(job, item, a)
     const rewriting = nudged && choiceRunning(nudged) && !nudged.result
     const busy = Boolean(d.busy || (choosing[job.name] ?? {}).busy) || rewriting
     const set = fields => { Object.assign(drafting[key] ??= {}, fields); draw() }
@@ -845,16 +848,16 @@
       : h('div', { class: 'tc-draft-text' + (rewriting ? ' tc-draft-old' : '') }, text)
     const chips = h('span', { class: 'tc-draft-chips' }, NUDGE_CHIPS.map(([k, label]) => h('button', { type: 'button',
       class: 'tc-chip', disabled: busy, title: 'Ask the run for a new version: ' + label.toLowerCase(),
-      onclick: stop(() => sendNudge(job, a, k)) }, label)),
+      onclick: stop(() => sendNudge(job, item, a, k)) }, label)),
       h('button', { type: 'button', class: 'tc-chip', disabled: busy, 'aria-expanded': String(Boolean(d.other)),
         onclick: stop(() => { set({ other: !d.other }); view.querySelector(`[data-field="${CSS.escape(field + '-ask')}"]`)?.focus() }) }, 'Other…'))
     const ask = d.other ? h('form', { class: 'tc-draft-ask', onsubmit: event => { event.preventDefault()
-      const words = (drafting[key]?.ask || '').trim(); if (words) sendNudge(job, a, words) } },
+      const words = (drafting[key]?.ask || '').trim(); if (words) sendNudge(job, item, a, words) } },
       h('input', { 'data-field': field + '-ask', value: d.ask || '', placeholder: 'How should it change? e.g. "mention Friday"',
         autocomplete: 'off', oninput: event => { (drafting[key] ??= {}).ask = event.target.value } }),
       h('button', { type: 'submit', class: 'tc-btn tc-small', disabled: busy }, 'Rewrite')) : null
     return h('div', { class: 'tc-draft', onclick: event => event.stopPropagation() },
-      h('div', { class: 'tc-draft-head' }, h('span', { class: 'tc-draft-title' }, '✏️ Draft' + (a.for ? ' · ' + a.for : '')),
+      h('div', { class: 'tc-draft-head' }, h('span', { class: 'tc-draft-title' }, '✏️ Draft' + (nameOf(item) ? ' · ' + nameOf(item) : '')),
         edited ? h('span', { class: 'tc-muted' }, ' · edited') : null,
         a.drafts?.length ? h('span', { class: 'tc-muted', title: 'Earlier versions:\n\n' + a.drafts.join('\n\n—\n\n') }, ` · v${a.drafts.length + 1}`) : null,
         rewriting ? h('span', { class: 'tc-muted' }, ' · ', h('span', { class: 'tc-spin', 'aria-label': 'rewriting' }), ' rewriting: ' + nudged.text + '…') : null,
@@ -863,7 +866,7 @@
       h('div', { class: 'tc-draft-bar' },
         h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', disabled: busy || !text.trim(),
           title: 'Stage this text as a Slack draft (never sent): ' + (a.instruction || ''),
-          onclick: stop(async () => { await choose(job, a, { draft: text }); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
+          onclick: stop(async () => { await choose(job, item, a, { draft: text }); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
           'Stage in Slack'),
         d.editing ? button('Done', stop(() => set({ editing: false })), 'tc-small')
           : button('Edit', stop(() => { set({ editing: true }); view.querySelector(`[data-field="${CSS.escape(field)}"]`)?.focus() }), 'tc-small'),
@@ -871,14 +874,14 @@
         chips),
       ask, d.note ? h('p', { class: 'tc-muted tc-act-note' }, d.note) : null)
   }
-  async function sendNudge(job, a, how) {
-    const key = job.name + '\t' + a.id
+  async function sendNudge(job, item, a, how) {
+    const key = job.name + '\t' + item.id + '\t' + a.id
     const d = drafting[key] ??= {}
     if (d.busy) return
     Object.assign(d, { busy: true, note: '' })
     draw()
     try {
-      const result = await call({ action: 'nudge', name: job.name, job: { run: job.report.at, action: a.id, text: how } })
+      const result = await call({ action: 'nudge', name: job.name, job: { item: item.id, action: a.id, text: how } })
       data = result
       loadError = ''
       const choice = result.choice || {}
@@ -908,22 +911,21 @@
     for (const job of jobs) {
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
-      const attached = attachedIds(job)
-      // A link alone (a dashboard) waits on nobody: it stays on the job's card.
-      const loose = (job.report?.actions ?? []).filter(a => a.state === 'open' && !attached.has(a.id) && a.kind !== 'link').length
-      if (loose && !job.working) {
-        row(job, null, jobMute, now.status || 'warn', { text: `${loose} action${loose === 1 ? '' : 's'}` },
+      const own = (job.job_actions ?? []).filter(a => a.state === 'open' && a.kind !== 'link').length   // a link waits on nobody
+      const items = (job.items ?? []).filter(i => i.waits)
+      if (own && !job.working) {
+        row(job, null, jobMute, now.status || 'warn', { text: `${own} action${own === 1 ? '' : 's'}` },
           now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
-      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working) {
+      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working && !items.length) {
         const target = openTabOf(job)
         const session = job.run_groups?.[0]?.runs?.[0]?.session
         row(job, null, jobMute, now.status, STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000), now.message,
           target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null)
       }
-      for (const item of job.waiting ?? []) {
-        row(job, item.key, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.text,
+      for (const item of items) {
+        row(job, item.id, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.title,
           [rowActions(job, item), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')],
-          jobMute || item.muted ? null : draftBlocks(job, item.actions ?? [], 'need'))
+          jobMute || item.muted ? null : draftBlocks(job, item, 'need'))
       }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
@@ -1002,51 +1004,52 @@
       class: 'tc-job tc-state-' + now.dot + (job.paused ? ' tc-paused' : '') + (open ? ' tc-job-open' : '') }, line,
       deleting === job.name ? deleteConfirm(job) : null,
       open ? h('div', { class: 'tc-job-body' },
-        h('div', { class: 'tc-now-grid tc-panel' }, digestBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
+        h('div', { class: 'tc-now-grid tc-panel' }, nowBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
         jobDetails(job))
         : reportCard(job),
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
-  // The job line's text: the digest's headline, unless the latest run failed, works or is newer and has no digest.
+  // The job line's text: the headline of where things stand, unless the latest run failed or works.
   function rowText(job, now) {
-    const head = digestLines(job.digest)[0]
+    const head = job.report?.headline || job.report?.message
     if (!head || job.working || now.dot === 'failed') return now.message || ''
     return head
   }
-  function digestLines(digest) {
-    return (digest?.text || '').split('\n').map(line => line.trim()).filter(Boolean)
-  }
-  // "Now": the job's digest (cron_jobs report digest=…): a headline, then groups ("…:") and items ("- …", "- NEW …").
-  function digestBlock(job) {
-    const lines = digestLines(job.digest)
+  // "Now": the job's items (what it watches, cron_jobs report items=…): those waiting on the user first, then the
+  // others under their group (or Watch), each with its actions, draft and 🔕; dropped ones fold into one line.
+  const STATE_GROUPS = { watch: 'Watch', done: 'Done' }
+  function nowBlock(job) {
+    const items = (job.items ?? []).filter(i => !i.closed)
+    const dropped = (job.items ?? []).filter(i => i.closed)
     const head = h('div', { class: 'tc-now-head' }, h('h3', {}, 'Now'),
-      job.digest ? h('span', { class: 'tc-muted' }, 'as of ' + ago(job.digest.at)) : null)
-    if (!lines.length) {
-      return h('div', { class: 'tc-now' }, head,
-        h('p', { class: 'tc-now-title' }, job.report?.message || (job.last_run ? job.result || '' : 'Not run yet.')),
-        h('p', { class: 'tc-muted' }, 'No digest yet: the next run writes one.'))
+      job.report ? h('span', { class: 'tc-muted' }, 'as of ' + ago(job.report.at)) : null)
+    const title = h('p', { class: 'tc-now-title' }, job.report?.headline || job.report?.message || (job.last_run ? job.result || '' : 'Not run yet.'))
+    if (!items.length && !dropped.length) {
+      return h('div', { class: 'tc-now' }, head, title, h('p', { class: 'tc-muted' }, 'Nothing it watches yet: the next run lists it.'))
     }
-    const body = lines.slice(1).map(line => {
-      if (line.startsWith('- ')) {
-        const text = line.slice(2)
-        const fresh = /^NEW\b/.test(text)
-        const plain = fresh ? text.replace(/^NEW\b[:\s-]*/, '') : text
-        const muted = (job.waiting ?? []).find(w => w.text === plain.trim() && w.muted)?.muted
-        const waiting = (job.digest_items ?? job.waiting ?? []).find(w => w.text === plain.trim())   // its actions, any group
-        const key = waiting?.key
-        return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
-          fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
-          waiting ? rowActions(job, waiting) : null,
-          waiting && !muted ? draftBlocks(job, waiting.actions ?? [], 'now') : null,
-          muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
-            h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, key, { minutes: 0 })) }, 'Unmute')) : null)
-      }
-      if (line.endsWith(':')) return h('li', { class: 'tc-now-group' }, line.slice(0, -1))
-      return h('li', { class: 'tc-now-text' }, line)
-    })
-    return h('div', { class: 'tc-now' }, head, h('p', { class: 'tc-now-title' }, lines[0]),
-      body.length ? h('ul', { class: 'tc-now-list' }, body) : null)
+    const groups = new Map()
+    const put = (name, item) => { if (!groups.has(name)) groups.set(name, []); groups.get(name).push(item) }
+    for (const item of items.filter(i => i.waits)) put('Waiting on you', item)
+    for (const item of items.filter(i => !i.waits)) put(item.group || STATE_GROUPS[item.state] || 'Info', item)
+    const body = []
+    for (const [name, list] of groups) {
+      body.push(h('li', { class: 'tc-now-group' }, name))
+      for (const item of list) body.push(itemRow(job, item))
+    }
+    return h('div', { class: 'tc-now' }, head, title, h('ul', { class: 'tc-now-list' }, body),
+      dropped.length ? h('p', { class: 'tc-muted tc-now-dropped', title: dropped.map(i => i.title).join('\n') },
+        `${dropped.length} dropped (hidden while unchanged)`) : null)
+  }
+  function itemRow(job, item) {
+    const muted = item.muted
+    return h('li', { class: 'tc-now-item' + (item.new ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
+      item.new ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, item.title,
+      item.detail ? h('span', { class: 'tc-now-detail' }, ' — ' + item.detail) : null,
+      rowActions(job, item),
+      muted ? null : draftBlocks(job, item, 'now'),
+      muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
+        h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, item.id, { minutes: 0 })) }, 'Unmute')) : null)
   }
 
   // ---- a visible delete on each job: 🗑, then "Delete it? Yes" (as in the edit form) --------------------------
@@ -1072,7 +1075,7 @@
     window.requestAnimationFrame(() => document.getElementById('tc-job-' + encodeURIComponent(name))
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
   }
-  async function choose(job, action, extra = {}) {
+  async function choose(job, item, action, extra = {}) {
     const c = choosing[job.name] ??= {}
     if (action.kind === 'link' && action.url) window.open(action.url, '_blank', 'noopener')
     c.busy = action.id
@@ -1080,16 +1083,16 @@
     draw()
     try {
       const result = await call({ action: 'choose', name: job.name,
-        job: { run: job.report.at, action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm),
+        job: { item: item?.id ?? '', action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm),
           ...(extra.draft !== undefined ? { draft: extra.draft } : {}) } })
       data = result
       loadError = ''
       const choice = result.choice || {}
-      if (choice.stale) c.stale = { action, text: choice.text, extra }
+      if (choice.stale) c.stale = { item, action, text: choice.text, extra }
       else {
         c.stale = null
         c.note = choice.ok ? '' : choice.text || ''   // a choice made shows as "You chose …"; a refusal says why
-        if (choice.ok) { c.other = false; c.text = ''; delete drafting[job.name + '\t' + action.id] }
+        if (choice.ok) { c.other = false; c.text = ''; delete drafting[job.name + '\t' + (item?.id ?? '') + '\t' + action.id] }
       }
     } catch (failure) {
       c.note = String(failure.message || failure)
@@ -1100,15 +1103,14 @@
   }
   function reportCard(job) {
     const rep = job.report
-    if (!rep || !(rep.summary || rep.actions?.length)) return followUp(job)
+    // The job's own actions (about no one item: a dashboard); an item's are on its row in Now and Waiting on you.
+    const own = { id: '', title: '', actions: job.job_actions ?? [] }
+    const actions = own.actions
+    if (!rep || !(rep.summary || actions.length)) return followUp(job)
     const c = choosing[job.name] ?? {}
-    const attached = attachedIds(job)   // shown on their waiting items (Now, Waiting on you), not here
-    const actions = (rep.actions ?? []).filter(a => !attached.has(a.id))
     const open = actions.filter(a => a.state === 'open')
-    const anyOpen = (rep.actions ?? []).some(a => a.state === 'open')   // "Something else…" while any is open
+    const anyOpen = open.length > 0 || (job.items ?? []).some(i => (i.actions ?? []).some(a => a.state === 'open'))   // "Something else…"
     const chosen = actions.filter(a => a.state === 'chosen')
-    // Each choice made on these actions (carried ones may have been chosen on the run's earlier report), newest first.
-    const decisionOf = a => (job.decisions ?? []).find(d => d.action === a.id && d.label === a.label)
     const wrote = (job.decisions ?? []).filter(d => d.run_at === rep.at && d.action === 'other')
     const lastRun = job.last_run || 0
     const firstLine = (rep.summary || '').split('\n')[0]
@@ -1117,34 +1119,34 @@
       h('summary', {}, h('b', {}, 'Summary'), h('span', { class: 'tc-muted' }, ' ' + firstLine)),
       h('pre', {}, rep.summary)) : null
     const label = a => a.kind === 'link' ? a.label + ' ↗' : a.label
-    const drafts = draftBlocks(job, actions.map(a => a.id), 'card')
+    const drafts = draftBlocks(job, own, 'card')
     const buttons = anyOpen ? h('div', { class: 'tc-act-buttons' },
       actions.filter(a => (a.state === 'open' && !a.draft) || a.state === 'expired').map(a => h('button', {
         type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
         disabled: a.state === 'expired' || Boolean(c.busy),
         title: a.state === 'expired' ? 'Too late: expired ' + when(a.until * 1000)
           : a.instruction ? 'An agent does: ' + a.instruction : a.url || 'Marks it handled',
-        onclick: stop(() => choose(job, a)) }, label(a),
+        onclick: stop(() => choose(job, own, a)) }, label(a),
         a.until && a.state === 'open' ? h('span', { class: 'tc-act-until' }, ' · until ' + short(a.until * 1000)) : null,
         a.state === 'expired' ? h('span', { class: 'tc-act-until' }, ' · expired') : null)),
       h('button', { type: 'button', class: 'tc-btn tc-act-other', 'aria-expanded': String(Boolean(c.other)),
         onclick: stop(() => { (choosing[job.name] ??= {}).other = !c.other; draw();
           view.querySelector(`[data-field="other-${CSS.escape(job.name)}"]`)?.focus() }) }, 'Something else…')) : null
     const other = c.other && anyOpen ? h('form', { class: 'tc-act-other-form',
-      onsubmit: event => { event.preventDefault(); const text = (c.text || '').trim(); if (text) choose(job, { id: 'other', kind: 'do', label: 'Something else' }, { text }) } },
+      onsubmit: event => { event.preventDefault(); const text = (c.text || '').trim(); if (text) choose(job, own, { id: 'other', kind: 'do', label: 'Something else' }, { text }) } },
       h('input', { 'data-field': 'other-' + job.name, value: c.text || '', placeholder: 'What should the agent do instead?',
         autocomplete: 'off', oninput: event => { (choosing[job.name] ??= {}).text = event.target.value } }),
       h('button', { type: 'submit', class: 'tc-btn tc-primary tc-small', disabled: Boolean(c.busy) }, 'Send')) : null
     const stale = c.stale ? h('div', { class: 'tc-act-stale', role: 'alert' }, h('span', {}, c.stale.text),
-      button('Yes, do it', stop(() => choose(job, c.stale.action, { ...c.stale.extra, confirm: true })), 'tc-primary tc-small'),
+      button('Yes, do it', stop(() => choose(job, c.stale.item, c.stale.action, { ...c.stale.extra, confirm: true })), 'tc-primary tc-small'),
       button('Cancel', stop(() => { c.stale = null; draw() }), 'tc-small')) : null
     const doneLine = (label, decision, isText) => h('div', { class: 'tc-act-done' }, choiceMark(job, decision),
       isText ? ['You wrote: ', h('i', {}, decision.text)] : ['You chose ', h('b', {}, label)],
       decision ? h('span', { class: 'tc-muted' }, ` · ${ago(decision.at)}` + (decision.by === 'push' ? ' from the notification' : '')) : null,
       choiceOutcome(job, decision))
-    const done = [...chosen.map(a => doneLine(a.label, decisionOf(a))), ...wrote.map(d => doneLine('', d, true))]
+    const done = [...chosen.map(a => doneLine(a.label, decisionOf(job, own, a))), ...wrote.map(d => doneLine('', d, true))]
     const gone = !open.length && !chosen.length && actions.length && !wrote.length
-      ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null
+      ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were put away by a newer report.') : null
     return [h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
       summary, drafts, buttons, other, stale, done, gone,
       c.note ? h('p', { class: 'tc-muted tc-act-note' }, c.note) : null), followUp(job)]

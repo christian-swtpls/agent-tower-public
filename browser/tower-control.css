@@ -476,3 +476,5 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-draft-ask { display: flex; gap: 6px; margin-top: 6px; }
 .tc-draft-ask input { flex: 1; min-width: 0; }
 .tc-now-item .tc-draft { margin-top: 8px; }
+.tc-now-detail { color: #9aa3b0; }
+.tc-now-dropped { margin: 8px 0 0; font-size: 12px; }

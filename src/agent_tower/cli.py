@@ -187,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--actions", help="report: suggested actions as a JSON list (see the cron_jobs tool); redraft: "
                    "[{id, draft}]")
     p.add_argument("--notes", help="report: the handover notes for the next run")
+    p.add_argument("--items", help="report: the current items as a JSON list (see the cron_jobs tool)")
     p.add_argument("--when", help="cron expression in local time: minute hour day-of-month month day-of-week")
     p.add_argument("--prompt")
     p.add_argument("--mode", choices=("open", "resume"), help="open: a fresh session every run (default); "
