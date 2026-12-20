@@ -851,7 +851,7 @@
       ? h('textarea', { class: 'tc-draft-edit', 'data-field': field, value: text, rows: Math.min(12, text.split('\n').length + 1),
         'aria-label': 'Edit the draft', oninput: event => { (drafting[key] ??= {}).text = event.target.value } })
       : h('div', { class: 'tc-draft-text' + (rewriting ? ' tc-draft-old' : '') }, text)
-    const chips = h('span', { class: 'tc-draft-chips' }, NUDGE_CHIPS.map(([k, label]) => h('button', { type: 'button',
+    const chips = h('span', { class: 'tc-draft-chips' }, h('span', { class: 'tc-muted tc-chips-label' }, 'Rewrite:'), NUDGE_CHIPS.map(([k, label]) => h('button', { type: 'button',
       class: 'tc-chip', disabled: busy, title: 'Ask the run for a new version: ' + label.toLowerCase(),
       onclick: stop(() => sendNudge(job, item, a, k)) }, label)),
       h('button', { type: 'button', class: 'tc-chip', disabled: busy, 'aria-expanded': String(Boolean(d.other)),
@@ -862,7 +862,8 @@
         autocomplete: 'off', oninput: event => { (drafting[key] ??= {}).ask = event.target.value } }),
       h('button', { type: 'submit', class: 'tc-btn tc-small', disabled: busy }, 'Rewrite')) : null
     return h('div', { class: 'tc-draft', onclick: event => event.stopPropagation() },
-      h('div', { class: 'tc-draft-head' }, h('span', { class: 'tc-draft-title' }, '✏️ Draft' + (nameOf(item) ? ' · ' + nameOf(item) : '')),
+      h('div', { class: 'tc-draft-head' }, h('span', { class: 'tc-draft-title' }, '✏️ Proposed reply' + (nameOf(item) ? ' to ' + nameOf(item) : '')),
+        h('span', { class: 'tc-muted' }, ' · written by the patrol, nothing is sent'),
         edited ? h('span', { class: 'tc-muted' }, ' · edited') : null,
         a.drafts?.length ? h('span', { class: 'tc-muted', title: 'Earlier versions:\n\n' + a.drafts.join('\n\n—\n\n') }, ` · v${a.drafts.length + 1}`) : null,
         rewriting ? h('span', { class: 'tc-muted' }, ' · ', h('span', { class: 'tc-spin', 'aria-label': 'rewriting' }), ' rewriting: ' + nudged.text + '…') : null,
@@ -872,9 +873,9 @@
         h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', disabled: busy || !text.trim(),
           title: 'Stage this text as a Slack draft (never sent): ' + (a.instruction || ''),
           onclick: stop(async () => { await choose(job, item, a, { draft: text }); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
-          'Stage in Slack'),
+          'Put in Slack as draft'),
         d.editing ? button('Done', stop(() => set({ editing: false })), 'tc-small')
-          : button('Edit', stop(() => { set({ editing: true }); view.querySelector(`[data-field="${CSS.escape(field)}"]`)?.focus() }), 'tc-small'),
+          : button('Edit text', stop(() => { set({ editing: true }); view.querySelector(`[data-field="${CSS.escape(field)}"]`)?.focus() }), 'tc-small'),
         edited ? button('Undo edit', stop(() => set({ text: undefined, editing: false })), 'tc-small') : null,
         chips),
       ask, d.note ? h('p', { class: 'tc-muted tc-act-note' }, d.note) : null)
@@ -1002,7 +1003,7 @@
           onclick: stop(async () => { await choose(job, f, first); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
           shortLabel(first.label, subject) + (first.kind === 'link' ? ' ↗' : '')) : null,
         draft ? h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', onclick: stop(() => { cardsOpen.add(key); draw() }) },
-          '✏️ Read draft') : null,
+          '✏️ Read reply') : null,
         h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act tc-act-resolve',
           title: 'Done: you handled it yourself. It comes back only if something new happens.',
           onclick: stop(() => choose(job, f, { id: 'resolve', label: 'Done', kind: 'resolve' }, { confirm: true })) }, '✓ Done'),
