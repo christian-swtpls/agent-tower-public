@@ -904,7 +904,7 @@
     const jobs = data?.jobs ?? []
     const rows = []
     const muted = []
-    let counted = 0   // the badges count what is the user's move: open focusons, warn/fail, a tab waiting for input
+    let counted = 0   // the badges count the open focusons, not muted
     const row = (job, key, mutedBy, dot, word, msg, link, below, counts = true) => {
       const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') + (below?.length ? ' tc-need-drafts' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
         h('b', {}, job?.name ?? word.name), h('span', { class: 'tc-need-word tc-report-' + (dot === 'failed' ? 'fail' : dot) }, word.text ?? word),
@@ -919,18 +919,9 @@
     for (const job of jobs) {
       const now = latest(job)
       const jobMute = job.muted ? { ...job.muted, job: true } : null
-      const own = (job.job_actions ?? []).filter(a => a.state === 'open' && a.kind !== 'link').length   // a link waits on nobody
-      // Only what is the user's move: open ones (muted ones fold). Working and done ones live under their patrol's line.
+      // Focusons only: what a patrol raised for the user. Its health (warn, fail), its own actions and its tab are on
+      // its line in Patrols.
       const shown = (job.focusons ?? []).filter(f => f.state === 'open' || f.state === 'muted')
-      if (own && !job.working) {
-        row(job, null, jobMute, now.status || 'warn', { text: `${own} action${own === 1 ? '' : 's'}` },
-          now.message, h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'choose'))
-      } else if (['warn', 'fail', 'failed'].includes(now.status) && !job.working && !shown.length) {
-        const target = openTabOf(job)
-        const session = job.run_groups?.[0]?.runs?.[0]?.session
-        row(job, null, jobMute, now.status, STATUS_WORDS[now.status] + ' · ' + short(now.at * 1000), now.message,
-          target ? goLink(target, 'go to tab') : session ? sessionLink(session, 'open session', job) : null)
-      }
       // A focuson: open (yours), working (the agent's: a spinner), done (its evidence, for an hour), muted (folded).
       for (const f of shown) {
         const muted = jobMute || (f.state === 'muted' ? { ...f.muted } : null)
@@ -942,12 +933,6 @@
             ...draftBlocks(job, f, 'need')], f.state === 'open')
       }
     }
-    for (const t of cronTabs.filter(t => t.needs_input)) {
-      const name = t.name.replace(/^⏰\s*/, '')
-      const job = jobs.find(j => j.name === name)
-      row(job, null, job?.muted ? { ...job.muted, job: true } : null, 'warn', job ? 'needs input' : { name, text: 'needs input' },
-        t.line || 'its tab waits for you', goToTab('go to tab', t.id))
-    }
     if (countOnly) return counted
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
     const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
@@ -957,7 +942,7 @@
     return h('section', { class: 'tc-needs' + (rows.length ? '' : ' tc-needs-none') },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
         counted ? h('span', { class: 'tc-badge' }, String(counted)) : null,
-        h('span', { class: 'tc-muted' }, rows.length ? 'warn, fail, actions to choose, or a tab waiting for input'
+        h('span', { class: 'tc-muted' }, rows.length ? 'what your patrols raised for you'
           : muted.length ? 'nothing else waits on you' : 'nothing waits on you')),
       rows.length ? h('ul', { class: 'tc-need-list' }, rows) : null, foot)
   }
