@@ -83,6 +83,7 @@
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
     <dt>S</dt><dd>Switch tmux session</dd>
+    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press 🎤, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
@@ -1639,6 +1640,252 @@
     menu.addEventListener('close', stopSpeech)
   }
 
+  // Voice in the running session: Control + Option + V (Ctrl + Alt + V), or 🎤 in the toolbar. Hold the keys to talk
+  // and let go to stop, or tap them (or 🎤) to keep listening until you tap again. The words collect in a box you can
+  // edit; Enter or saying "send" after a pause types them into this tab's agent and presses Enter (window_bar.py
+  // voice_input: only Claude, Codex or OpenCode panes, never a shell). Said on its own, with the box empty:
+  // "stop" interrupts the agent, "yes" / "no" answer Claude's permission question, "next tab" / "previous tab",
+  // "switch to <tab name>", "new tab <prompt>". "cancel" clears the box, or closes it when empty.
+  const sessionMic = document.createElement('button')
+  sessionMic.type = 'button'
+  sessionMic.className = 'phone-terminal-mic'
+  sessionMic.textContent = '🎤'
+  sessionMic.title = 'Speak to this tab (Control + Option + V)'
+  sessionMic.setAttribute('aria-label', 'Speak to this tab')
+  sessionMic.setAttribute('aria-pressed', 'false')
+  sessionMic.hidden = !Recognition
+  toolbar.insertBefore(sessionMic, keyboard)
+  const voicePanel = document.createElement('div')
+  voicePanel.className = 'voice-panel'
+  voicePanel.hidden = true
+  voicePanel.setAttribute('role', 'dialog')
+  voicePanel.setAttribute('aria-label', 'Speak to this tab')
+  voicePanel.innerHTML = `
+    <p class="voice-panel-target"></p>
+    <textarea rows="2" maxlength="4000" placeholder="Speak, or type"></textarea>
+    <p class="voice-panel-hint" aria-live="polite"></p>
+    <div class="voice-panel-buttons">
+      <button type="button" data-voice="mic" aria-pressed="false">🎤</button>
+      <button type="button" data-voice="cancel">Cancel <kbd>Esc</kbd></button>
+      <button type="button" data-voice="send" class="voice-panel-send">Send <kbd>Enter</kbd></button>
+    </div>`
+  document.body.append(voicePanel)
+  const voiceBox = voicePanel.querySelector('textarea')
+  const voiceHint = voicePanel.querySelector('.voice-panel-hint')
+  const voiceTarget = voicePanel.querySelector('.voice-panel-target')
+  const voiceMicButton = voicePanel.querySelector('[data-voice="mic"]')
+  const VOICE_HOLD_MS = 400
+  const VOICE_IDLE_MS = 30000   // tap mode turns the microphone off after this long without words
+  const voiceHelp = 'Pause, then say "send". Alone: "stop", "yes", "no", "next tab", "switch to …", "new tab …", "cancel".'
+  // `voice`: the microphone session while it is on. committed: the box's text without the words still being heard.
+  let voice
+  let voiceCommitted = ''
+  let voiceKeyDown   // {at, started} while Control + Option + V is held
+  const normalise = phrase => phrase.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim()
+  const voiceWindow = () => windows.find(window => window.active)
+  const voiceOffView = () => document.body.classList.contains('chrome-mode') || document.body.classList.contains('web-mode')
+
+  function showVoice(interim = '') {
+    voiceBox.value = voiceCommitted + (interim ? (voiceCommitted && !/\s$/.test(voiceCommitted) ? ' ' : '') + interim : '')
+    voiceBox.scrollTop = voiceBox.scrollHeight
+    const on = Boolean(voice)
+    voicePanel.classList.toggle('is-listening', on)
+    sessionMic.setAttribute('aria-pressed', String(on))
+    voiceMicButton.setAttribute('aria-pressed', String(on))
+    voiceMicButton.title = on ? 'Stop listening' : 'Listen again'
+    const target = voiceWindow()
+    voiceTarget.textContent = `${on ? '🎤 Listening' : 'To'} · ${target?.name ?? 'this tab'}`
+  }
+  function append(words) {
+    voiceCommitted += (voiceCommitted && !/\s$/.test(voiceCommitted) ? ' ' : '') + words
+  }
+  function stopListening() {
+    if (!voice) return
+    const session = voice
+    voice = undefined
+    session.wanted = false
+    window.clearTimeout(session.idle)
+    session.recognition.stop()   // its last words still arrive (onresult)
+    showVoice()
+  }
+  function closeVoice() {
+    if (voice) { voice.wanted = false; voice.recognition.abort(); window.clearTimeout(voice.idle); voice = undefined }
+    voiceCommitted = ''
+    voiceHint.textContent = ''
+    voicePanel.hidden = true
+    showVoice()
+    focusTerminal()
+  }
+  function startListening() {
+    if (!Recognition) { flashStatus('Speech input needs Chrome or Safari'); return false }
+    if (voiceOffView()) { flashStatus('Voice goes to a terminal tab: switch to one first'); return false }
+    if (voice) return true
+    voicePanel.hidden = false
+    voiceCommitted = voiceBox.value
+    voiceHint.textContent = voiceHelp
+    const recognition = new Recognition()
+    recognition.lang = navigator.language || 'en-US'
+    recognition.continuous = true
+    recognition.interimResults = true
+    const session = { recognition, wanted: true, lastFinal: '', idle: 0, heard: false }
+    const keepAlive = () => {
+      window.clearTimeout(session.idle)
+      session.idle = window.setTimeout(() => { if (voice === session) { stopListening(); voiceHint.textContent = 'Stopped listening.' } },
+                                       VOICE_IDLE_MS)
+    }
+    recognition.onresult = event => {
+      if (voicePanel.hidden) return
+      keepAlive()
+      let interim = ''
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const phrase = event.results[i][0].transcript.trim().replace(/\s+/g, ' ')
+        if (!phrase) continue
+        if (!event.results[i].isFinal) { interim += (interim ? ' ' : '') + phrase; continue }
+        // Android Chrome repeats the previous final phrase at the start of the next one: keep only the new part.
+        const last = session.lastFinal
+        const fresh = last && phrase.toLowerCase().startsWith(last.toLowerCase()) ? phrase.slice(last.length).trim() : phrase
+        session.lastFinal = phrase
+        if (fresh) heard(fresh)
+        if (voicePanel.hidden) return   // a command closed the box
+      }
+      showVoice(interim)
+    }
+    recognition.onerror = event => {
+      if (speechErrors[event.error]) { voiceHint.textContent = speechErrors[event.error]; session.wanted = false }
+    }
+    recognition.onend = () => {
+      // Chrome ends a session after a silence even in continuous mode: start again while still wanted.
+      if (session.wanted && voice === session) {
+        try { recognition.start(); return } catch {}
+      }
+      if (voice === session) { voice = undefined; showVoice() }
+    }
+    try {
+      recognition.start()
+    } catch {
+      voiceHint.textContent = 'Speech input could not start.'
+      return false
+    }
+    voice = session
+    keepAlive()
+    showVoice()
+    if (!touchScreen.matches) voiceBox.focus({ preventScroll: true })
+    navigator.vibrate?.(15)
+    return true
+  }
+  // One phrase the recognizer has settled on (said between pauses).
+  function heard(phrase) {
+    const said = normalise(phrase)
+    const empty = !voiceCommitted.trim()
+    if (/^(send|send it|submit)$/.test(said)) { sendVoice(); return }
+    if (/^(cancel|clear|scratch that)$/.test(said)) {
+      if (empty) closeVoice()
+      else { voiceCommitted = ''; showVoice() }
+      return
+    }
+    if (empty) {
+      if (/^(stop|interrupt|escape)$/.test(said)) { voiceCommand('interrupt', 'Stopped'); return }
+      if (/^(yes|allow|approve|yes please)$/.test(said)) { voiceCommand('allow', 'Allowed'); return }
+      if (/^(no|deny|reject)$/.test(said)) { voiceCommand('deny', 'Denied'); return }
+      if (/^(next tab|previous tab|last tab)$/.test(said)) { stepTab(said.startsWith('next') ? 1 : -1); return }
+      const to = said.match(/^(?:switch|go) to (?:the )?(.+?)(?: tab)?$/)
+      if (to) { switchToTab(to[1]); return }
+      const fresh = phrase.match(/^\s*new tab\b[\s,.:;-]*(.*)$/i)
+      if (fresh) { newTabFromVoice(fresh[1].trim()); return }
+    }
+    append(phrase)
+  }
+  async function voiceRequest(fields) {
+    const target = voiceWindow()
+    if (!target) throw new Error('No tab to send to')
+    const response = await fetch('/tmux-windows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...(session ? { session } : {}) }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
+    render(data)
+  }
+  async function sendVoice() {
+    const text = voiceBox.value.trim()
+    if (!text) { voiceHint.textContent = 'Nothing to send yet.'; return }
+    try {
+      await voiceRequest({ voice: 'send', text })
+      closeVoice()
+      flashStatus('🎤 Sent')
+    } catch (error) {
+      voiceCommitted = voiceBox.value
+      voiceHint.textContent = error.message
+    }
+  }
+  async function voiceCommand(kind, done) {
+    try {
+      await voiceRequest({ voice: kind })
+      closeVoice()
+      flashStatus('🎤 ' + done)
+    } catch (error) {
+      voiceHint.textContent = error.message
+    }
+  }
+  function stepTab(step) {
+    const active = voiceWindow()
+    if (!windows.length) return
+    const from = Math.max(0, windows.indexOf(active))
+    perform(windows[(from + step + windows.length) % windows.length].id, 'select')
+    window.setTimeout(showVoice, 300)
+  }
+  function switchToTab(name) {
+    const wanted = normalise(name)
+    const named = windows.map(window => [window, normalise(window.name ?? '')])
+    const found = named.find(([, tab]) => tab === wanted) ?? named.find(([, tab]) => tab.startsWith(wanted))
+      ?? named.find(([, tab]) => tab.includes(wanted))
+      ?? named.find(([, tab]) => wanted.split(' ').every(word => tab.includes(word)))
+    if (!found) { voiceHint.textContent = `No tab called "${name}".`; return }
+    perform(found[0].id, 'select')
+    window.setTimeout(showVoice, 300)
+  }
+  function newTabFromVoice(prompt) {
+    const active = voiceWindow()
+    if (!active) return
+    closeVoice()
+    perform(active.id, 'new', { agent: 'claude', ...(prompt ? { prompt } : {}) })
+  }
+
+  sessionMic.addEventListener('click', () => {
+    if (voice) stopListening()
+    else startListening()
+  })
+  voiceMicButton.addEventListener('click', () => {
+    if (voice) stopListening()
+    else startListening()
+  })
+  voicePanel.querySelector('[data-voice="cancel"]').addEventListener('click', closeVoice)
+  voicePanel.querySelector('[data-voice="send"]').addEventListener('click', sendVoice)
+  voiceBox.addEventListener('input', () => { voiceCommitted = voiceBox.value })
+  voiceBox.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendVoice() }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeVoice() }
+  })
+  // Control + Option + V: a short tap toggles listening; held longer, letting go stops it and leaves the text to send.
+  window.addEventListener('keydown', event => {
+    if (event.code !== 'KeyV' || !event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.repeat || voiceKeyDown) return
+    if (voice) { stopListening(); return }   // a tap while listening stops
+    voiceKeyDown = { at: performance.now(), started: startListening() }
+  }, true)
+  window.addEventListener('keyup', event => {
+    if (!voiceKeyDown || !['KeyV', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'].includes(event.code)) return
+    const held = performance.now() - voiceKeyDown.at >= VOICE_HOLD_MS
+    voiceKeyDown = undefined
+    if (held && voice) {
+      stopListening()
+      voiceBox.focus({ preventScroll: true })
+    }
+  }, true)
+
   // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
   // so the agent starts with it (Claude Code and Codex read an image from its path).
   newName.addEventListener('paste', async event => {
@@ -2045,14 +2292,29 @@
   // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
   refreshPushState()
   // A tapped notification opens its agent's tab: #window=@id in the address, or a question from the service worker.
-  let pendingWindow = (decodeURIComponent(location.hash).match(/^#window=(@[0-9]+)$/) || [])[1] || null
+  // &panel=questions (a push from ask_user) opens the tab's questions panel too, also one the user had closed.
+  const tapped = new URLSearchParams(location.hash.slice(1))
+  let pendingWindow = /^@[0-9]+$/.test(tapped.get('window') || '') ? tapped.get('window') : null
+  let pendingPanel = null   // { window, until }: open that tab's questions panel once the bar knows its questions
+  if (pendingWindow && tapped.get('panel') === 'questions') pendingPanel = { window: pendingWindow, until: Date.now() + 20000 }
   if (pendingWindow) history.replaceState(null, '', location.pathname + location.search)
   function openPendingWindow() {
-    if (!pendingWindow || switching) return
-    const id = pendingWindow
-    if (windows.some(window => window.id === id)) {
-      pendingWindow = null
-      if (!windows.find(window => window.id === id).active) perform(id, 'select')
+    if (switching) return
+    if (pendingWindow) {
+      const id = pendingWindow
+      if (windows.some(window => window.id === id)) {
+        pendingWindow = null
+        if (!windows.find(window => window.id === id).active) perform(id, 'select')
+      }
+    }
+    if (pendingPanel && !pendingWindow) {
+      const target = windows.find(window => window.id === pendingPanel.window)
+      if (!target || Date.now() > pendingPanel.until) pendingPanel = null
+      // The questions may reach the bar a poll after the push: wait for them (at most 20 s), then open the panel.
+      else if (target.questions && window.questionsPanel) {
+        pendingPanel = null
+        window.questionsPanel.open(target)
+      }
     }
   }
   window.setInterval(openPendingWindow, 300)
@@ -2065,6 +2327,7 @@
       event.ports[0]?.postMessage(mine)
       if (mine) {
         pendingWindow = event.data.window
+        pendingPanel = event.data.panel === 'questions' ? { window: event.data.window, until: Date.now() + 20000 } : null
         openPendingWindow()
       }
     })

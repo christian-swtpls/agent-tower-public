@@ -855,6 +855,63 @@ def learnings_available():
     return LEARNINGS_SKILL.is_file()
 
 
+# Voice in a running session (window-bar.html, Ctrl+Option+V or 🎤): what was said goes to the tab's active pane, only
+# when an agent runs there, so dictation never runs as a shell command. The same patterns as agent_tower.push, which
+# this script can't import.
+VOICE_ACTIONS = ("send", "allow", "deny", "interrupt")
+VOICE_MAX = 4000
+PERMISSION_OPEN = re.compile(r"Do you want to")   # Claude's permission dialog
+PERMISSION_YES = re.compile(r"❯\s*1\.\s*Yes\b")   # ... with the cursor on its first option, "1. Yes"
+BUSY = re.compile(r"esc to interrupt", re.IGNORECASE)
+VOICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def voice_input(address, payload):
+    """Act on what was said in the tab at `address`: type `text` and press Enter (send), answer Claude's permission
+    question (allow: Enter on its "1. Yes", deny: Esc) or stop the running turn (interrupt: Esc).
+    Returns why it was refused, or None when done. Checks what the screen shows first, so a key never lands in a
+    dialog it wasn't meant for."""
+    kind = payload.get("voice")
+    if kind not in VOICE_ACTIONS:
+        return "Unknown voice command."
+    text = payload.get("text")
+    if kind == "send":
+        if not isinstance(text, str):
+            return "Nothing was said."
+        text = " ".join(VOICE_CONTROL.sub(" ", text).split())   # one line: a newline would send early
+        if not text:
+            return "Nothing was said."
+        if len(text) > VOICE_MAX:
+            return f"That is too long to send (over {VOICE_MAX} characters)."
+    row = run_tmux("display", "-p", "-t", address, "#{pane_id}\t#{pane_current_command}").strip()
+    pane, _, command = row.partition("\t")
+    if not PANE_ID.fullmatch(pane):
+        return "That tab is no longer available."
+    agent = agent_behind(pane, command)
+    if agent not in AGENTS:
+        return "Voice goes only to a Claude, Codex or OpenCode pane; this one runs " + (command or "nothing") + "."
+    screen = run_tmux("capture-pane", "-p", "-t", pane)
+    question = agent == "claude" and PERMISSION_OPEN.search(screen)
+    if kind == "send":
+        if question:
+            return "A permission question is open: say yes or no first."
+        run_tmux("send-keys", "-t", pane, "-l", text)
+        time.sleep(0.4)   # let the agent take the text in (a long one arrives as a paste) before Enter
+        run_tmux("send-keys", "-t", pane, "Enter")
+    elif kind in ("allow", "deny"):
+        if agent != "claude":
+            return "Yes and no answer only Claude's permission questions."
+        if not question or (kind == "allow" and not PERMISSION_YES.search(screen)):
+            return "No permission question is open in this tab." if not question else \
+                "The question's first option isn't selected: answer it in the terminal."
+        run_tmux("send-keys", "-t", pane, "Enter" if kind == "allow" else "Escape")
+    else:
+        if not BUSY.search(screen):
+            return "Nothing is running in this tab."
+        run_tmux("send-keys", "-t", pane, "Escape")
+    return None
+
+
 def claude_pane(session, window):
     """The tab's first pane running Claude, or None."""
     rows = run_tmux("list-panes", "-t", f"={session}:{window}", "-F", "#{pane_id}\t#{pane_current_command}")
@@ -1495,6 +1552,10 @@ def apply_window_action(session, current, payload):
         Thread(target=learn_then_close, args=(session, target, pane), daemon=True).start()
     elif action == "keep-open":
         run_tmux("set-option", "-w", "-u", "-t", address, CLOSING)
+    elif action == "voice":
+        refused = voice_input(address, payload)
+        if refused:
+            return HTTPStatus.CONFLICT, {"error": refused}
     elif action == "close_group":
         # Closes the tabs the confirm listed (`windows`) that are still in this tab's group: a tab that joined the
         # group after the confirm opened stays open.
@@ -1817,43 +1878,79 @@ def tower_info(part):
 
 
 UPDATE_LOG = Path.home() / ".local/share/agent-tower/update-button.log"
-UPDATE_REF = "master"
+PLAN_FILE = Path.home() / ".local/share/agent-tower/update-plan.json"   # written by tower-update --plan
+PLAN_LOG = PLAN_FILE.with_suffix(".log")
+PLAN_EVERY_S = 10 * 60
+UPDATE_REF = re.compile(r"latest|v\d+\.\d+\.\d+")   # what the Update button may run: releases only
 
 
-def update_state():
-    """The "Pull newest master" button in Tower control: whether this machine has tower-update (towers in the
-    image do), whether a run is going, and the last lines of the last run."""
-    pid_file = UPDATE_LOG.with_suffix(".pid")
-    running = False
+def _running(pid_file, word):
     try:
         pid = int(pid_file.read_text().strip())
         os.kill(pid, 0)
-        running = Path(f"/proc/{pid}").exists() and b"tower-update" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        return word in Path(f"/proc/{pid}/cmdline").read_bytes()
     except (OSError, ValueError):
-        pass
+        return False
+
+
+def _spawn(args, log_file):
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "w") as log:
+        log.write(f"$ {' '.join(args)}\n")
+        log.flush()
+        proc = subprocess.Popen([shutil.which(args[0]) or args[0], *args[1:]], stdin=subprocess.DEVNULL,
+                                stdout=log if log_file != PLAN_LOG else subprocess.DEVNULL, stderr=log,
+                                start_new_session=True)   # survives the window bar an update restarts
+    log_file.with_suffix(".pid").write_text(str(proc.pid))
+
+
+def update_plan(refresh=False):
+    """The last `tower-update --plan` (what runs, the code update with its changes, what waits for a new image),
+    and whether a new one is being made. Starts one when it is older than PLAN_EVERY_S or older than the last
+    update, so the page never waits on git or the registry."""
+    try:
+        data = json.loads(PLAN_FILE.read_text())
+    except (OSError, ValueError):
+        data = None
+    checking = _running(PLAN_LOG.with_suffix(".pid"), b"tower-update")
+    try:
+        updated_at = UPDATE_LOG.stat().st_mtime
+    except OSError:
+        updated_at = 0
+    stale = not data or refresh or time.time() - data.get("checked_at", 0) > PLAN_EVERY_S \
+        or data.get("checked_at", 0) < updated_at
+    if stale and not checking and shutil.which("tower-update") \
+            and not _running(UPDATE_LOG.with_suffix(".pid"), b"tower-update"):
+        _spawn(["tower-update", "--plan"], PLAN_LOG)
+        checking = True
+    return data, checking
+
+
+def update_state(refresh=False):
+    """Tower control's Tower card: the update plan, whether this machine has tower-update (towers in the image
+    do), whether an update runs, and the last lines of the last one."""
+    running = _running(UPDATE_LOG.with_suffix(".pid"), b"tower-update")
     try:
         lines = [line for line in UPDATE_LOG.read_text(errors="replace").splitlines() if line.strip()][-6:]
         at = UPDATE_LOG.stat().st_mtime
     except OSError:
         lines, at = [], None
-    return {"available": bool(shutil.which("tower-update")), "ref": UPDATE_REF, "running": running,
-            "log": lines, "at": at}
+    available = bool(shutil.which("tower-update"))
+    plan, checking = update_plan(refresh) if available else (None, False)
+    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking}
 
 
-def start_update():
-    """Runs `tower-update master` on its own (new session), so it survives the window bar it restarts."""
+def start_update(ref="latest"):
+    """Runs `tower-update <ref>` on its own (new session), so it survives the window bar it restarts. Only
+    releases: `latest` updates to the newest one and follows releases from then on."""
+    if not UPDATE_REF.fullmatch(ref or ""):
+        return HTTPStatus.BAD_REQUEST, {"error": "Only latest or a release tag (vX.Y.Z)."}
     state = update_state()
     if not state["available"]:
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "tower-update is not on this machine (only in the Tower image)."}
     if state["running"]:
         return HTTPStatus.CONFLICT, {**state, "error": "An update is already running."}
-    UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with open(UPDATE_LOG, "w") as log:
-        log.write(f"$ tower-update {UPDATE_REF}\n")
-        log.flush()
-        proc = subprocess.Popen([shutil.which("tower-update") or "tower-update", UPDATE_REF], stdin=subprocess.DEVNULL, stdout=log,
-                                stderr=subprocess.STDOUT, start_new_session=True)
-    UPDATE_LOG.with_suffix(".pid").write_text(str(proc.pid))
+    _spawn(["tower-update", ref], UPDATE_LOG)
     return HTTPStatus.ACCEPTED, update_state()
 
 
@@ -1966,7 +2063,8 @@ def handler(default_session, origin):
                 self.send(*tower_questions("show", int(set_id) if re.fullmatch(r"[0-9]{1,12}", set_id) else None))
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
-                self.send(*((HTTPStatus.OK, update_state()) if part == "update" else tower_info(part)))
+                self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
+                            else tower_info(part)))
             elif url.path == "/tmux-windows":
                 try:
                     session = resolve_session(query.get("session", [None])[0], default_session)
@@ -2035,11 +2133,15 @@ def handler(default_session, origin):
             if url.path == "/dagu":
                 self.dagu_action()
                 return
-            if url.path == "/tower":   # Tower control's "Pull newest master"
+            if url.path == "/tower":   # Tower control's Update button
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
                     self.send(HTTPStatus.FORBIDDEN, {})
                     return
-                self.send(*start_update())
+                try:
+                    body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                except ValueError:
+                    body = {}
+                self.send(*start_update(str(body.get("ref") or "latest")))
                 return
             if self.path != "/tmux-windows":
                 self.send(HTTPStatus.NOT_FOUND, {})

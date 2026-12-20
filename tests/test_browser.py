@@ -1164,8 +1164,10 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
 
 
-def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
+def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: None)
     status, body = window_bar.start_update()
     assert status == HTTPStatus.SERVICE_UNAVAILABLE and "image" in body["error"]   # a host install has none
@@ -1175,14 +1177,14 @@ def test_pull_newest_master_runs_tower_update_once(tmp_path, monkeypatch):
     script.chmod(0o755)
     monkeypatch.setattr(window_bar.shutil, "which", lambda name: str(script))
     status, body = window_bar.start_update()
-    assert status == HTTPStatus.ACCEPTED and body["running"] and body["ref"] == "master"
+    assert status == HTTPStatus.ACCEPTED and body["running"]
     assert window_bar.start_update()[0] == HTTPStatus.CONFLICT          # no second run while one goes
     for _ in range(50):
         if not window_bar.update_state()["running"]:
             break
         time.sleep(0.1)
     state = window_bar.update_state()
-    assert not state["running"] and state["log"][-1] == "[tower-update] now on master (abc1234)"
+    assert not state["running"] and state["log"][-1] == "[tower-update] now on latest (abc1234)"
 
 
 def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(tmux, monkeypatch, tmp_path):
@@ -1399,3 +1401,105 @@ def test_learn_then_close_waits_for_the_turn_and_open_questions(monkeypatch):
 
 def test_learn_then_close_stops_when_keep_open_unsets_the_mark(monkeypatch):
     assert _learn_run(monkeypatch, [False, True, True], [None, None], marked=lambda: False) == []
+
+
+@pytest.fixture
+def voice_pane(monkeypatch):
+    """A tab whose active pane runs `command` and shows `screen`; tmux commands are recorded."""
+    state = dict(command="claude", screen="❯ \n")
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        if args[0] == "display":
+            return f"%5\t{state['command']}\n"
+        if args[0] == "capture-pane":
+            return state["screen"]
+        return ""
+    monkeypatch.setattr(window_bar, "run_tmux", fake)
+    monkeypatch.setattr(window_bar, "windows", lambda session: WINDOWS)
+    monkeypatch.setattr(window_bar, "agent_behind", lambda pane, command: command)
+    monkeypatch.setattr(window_bar.time, "sleep", lambda seconds: None)
+    state["calls"] = calls
+    return state
+
+
+def keys(calls):
+    return [args[3:] for args in calls if args[0] == "send-keys"]
+
+
+def say(payload):
+    return act({"action": "voice", "window": "@2", **payload})
+
+
+def test_voice_send_types_one_line_into_the_agent_then_enter(voice_pane):
+    assert say({"voice": "send", "text": " run the\ntests\x1b[2J "})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("-l", "run the tests [2J"), ("Enter",)]
+
+
+@pytest.mark.parametrize("payload", [{"voice": "send", "text": "   "}, {"voice": "send"}, {"voice": "dance"},
+                                     {"voice": "send", "text": "x" * 4001}])
+def test_voice_rejects_empty_long_or_unknown(voice_pane, payload):
+    assert say(payload)[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_never_types_into_a_shell(voice_pane):
+    voice_pane["command"] = "bash"
+    status, body = say({"voice": "send", "text": "rm -rf build"})
+    assert status == HTTPStatus.CONFLICT and "bash" in body["error"]
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_text_waits_while_a_permission_question_is_open(voice_pane):
+    voice_pane["screen"] = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    assert say({"voice": "send", "text": "hello"})[0] == HTTPStatus.CONFLICT
+    assert say({"voice": "allow"})[0] == HTTPStatus.OK
+    assert say({"voice": "deny"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Enter",), ("Escape",)]
+
+
+def test_voice_yes_needs_an_open_question_with_yes_selected(voice_pane):
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "Do you want to proceed?\n  1. Yes\n❯ 2. No\n"
+    assert say({"voice": "allow"})[0] == HTTPStatus.CONFLICT
+    voice_pane["command"] = "codex"
+    assert say({"voice": "deny"})[0] == HTTPStatus.CONFLICT
+    assert keys(voice_pane["calls"]) == []
+
+
+def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.CONFLICT
+    voice_pane["screen"] = "✻ Thinking… (esc to interrupt)\n"
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Escape",)]
+
+
+def test_update_button_runs_releases_only(monkeypatch, tmp_path):
+    """Tower control's Update button: latest or a release tag, never a branch (that pins the tower to it)."""
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    assert window_bar.start_update("master")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.start_update("v0.7.90; rm -rf ~")[0] == HTTPStatus.BAD_REQUEST
+    status, state = window_bar.start_update("latest")
+    assert status == HTTPStatus.ACCEPTED and ["tower-update", "latest"] in spawned
+    # No plan yet: one is made in the background, and the page shows "Checking…".
+    assert ["tower-update", "--plan"] in spawned and state["checking"] and state["plan"] is None
+
+
+def test_update_plan_is_reused_until_stale(monkeypatch, tmp_path):
+    monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
+    monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
+    monkeypatch.setattr(window_bar, "PLAN_LOG", tmp_path / "update-plan.log")
+    monkeypatch.setattr(window_bar.shutil, "which", lambda name: "/usr/bin/" + name)
+    spawned = []
+    monkeypatch.setattr(window_bar, "_spawn", lambda args, log: spawned.append(args))
+    (tmp_path / "update-plan.json").write_text(json.dumps({"checked_at": time.time(), "code": {"newest": "v1.0.0"}}))
+    state = window_bar.update_state()
+    assert state["plan"]["code"]["newest"] == "v1.0.0" and not state["checking"] and spawned == []
+    window_bar.update_state(refresh=True)
+    assert spawned == [["tower-update", "--plan"]]

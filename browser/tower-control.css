@@ -178,6 +178,17 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-bird { width: 60px; height: 48px; image-rendering: pixelated; border-radius: 8px; background: #1b1e24; flex: none; }
 .tc-top h1 { flex: 1; }
 .tc-update-log { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.tc-sub-line { margin-top: 2px; font-size: 12px; }
+.tc-changes { list-style: none; margin: 6px 0; padding: 0 0 0 10px; border-left: 2px solid #3a4250; font-size: 13px; }
+.tc-changes li { display: flex; gap: 10px; justify-content: space-between; padding: 2px 0; }
+.tc-changes .tc-age { flex: none; }
+.tc-pill { display: inline-block; padding: 0 7px; border-radius: 99px; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.tc-pill-bad { background: #ff8a80; color: #2a0c09; }
+.tc-pill-muted { background: #3a4250; color: #d6dbe3; }
+.tc-image-how summary { cursor: pointer; color: #9aa3b0; font-size: 12px; }
+.tc-image-how p { margin: 6px 0; }
+.tc-command { display: block; margin: 4px 0 6px; padding: 6px 8px; border-radius: 6px; background: #15181d; font-size: 12px; overflow-wrap: anywhere; }
+.tc-checked { margin: 10px 0 0; font-size: 12px; }
 /* Overview: recent sessions under what needs you */
 .tc-subhead { margin: 14px 0 2px; font-size: 13px; font-weight: 600; color: #9aa3b0; }
 .tc-age .tc-tokens { display: block; margin-top: 2px; }
