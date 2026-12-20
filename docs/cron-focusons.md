@@ -125,7 +125,7 @@ Every open focuson has two actions of its own, whatever the patrol's config says
 | Action | Click | Then |
 |---|---|---|
 | ✓ Done | the user handled it themselves | done ("You marked it done"); it comes back only if its `what` changes |
-| 🎯 Work on it | a new tab (🎯 + subject) with a fresh Claude in the patrol's folder; its first prompt is a brief: the focuson, its offered actions and draft, the patrol's summary and notes | working (`working_by: session`): off Waiting on you, under its patrol as "in session · go to tab"; patrol runs leave it alone |
+| 🎯 Work on it | a new tab ("⏰ 🎯 subject", in the patrols group, never tidied away) with a fresh Claude in the patrol's folder; its first prompt is a brief: the focuson, its offered actions and draft, the patrol's summary and notes | working (`working_by: session`): off Waiting on you, under its patrol as "in session · go to tab"; patrol runs leave it alone |
 
 A work session ends in one of three ways:
 

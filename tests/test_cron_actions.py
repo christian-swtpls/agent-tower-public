@@ -776,14 +776,15 @@ def test_work_on_it_opens_a_session_takes_it_off_the_board_and_its_report_makes_
     typed = []
     def fake(*args):
         if args[0] == "new-window":
-            assert "-d" not in args and any(str(a).startswith("🎯 Jason") for a in args)
+            assert "-d" not in args and "⏰ 🎯 Jason" in args
             return "@9\t%9"
         typed.append(args)
         return ""
     assert cron.open_work_session(cfg.home, "hi", 1, fake) == "sent"
     d = cron.find_decision(cfg.home, "hi", 1)
     assert d["status"] == "sent" and d["pane"] == "%9" and d["window"] == "@9" and d["session"]
-    command = typed[0][-1]
+    assert ("set-option", "-w", "-t", "@9", "@cron_by_hand", "1") in typed
+    command = next(a[-1] for a in typed if a[0] == "send-keys" and a[-1] != "Enter")
     assert command.startswith(f"claude --session-id {d['session']}")
     brief = cron.work_brief("hi", cron.read_state(cfg.home)["hi"], view(cfg, 1100.0)["jason"], 1)
     assert "Jason: cube metrics as marts?" in brief and "decision=1" in brief and "Slack only as drafts" in brief

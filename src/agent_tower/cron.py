@@ -2676,15 +2676,19 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
     folder = str(Path(job.folder if job and job.folder else "~").expanduser())
     if not Path(folder).is_dir():
         folder = str(Path.home())
-    subject = f.get("what", "").split(":")[0].strip() or name
-    tab = re.sub(r"[;\x00-\x1f\x7f]+", " ", f"{WORK_TAB} {subject}")[:TAB_MAX]
+    subject = re.sub(r"^(Reply to|Send your reply to|Answer)\s+", "", f.get("what", "").split(":")[0].strip()) or name
+    tab = tab_name(f"{WORK_TAB} {subject}")   # "⏰ 🎯 Oleksii": in the patrols' group in the bar
     session = str(uuid.uuid4())
     command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
                f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")
     try:
-        out = tmux("new-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", f"={current_session(tmux)}:",
-                   "-n", tab, "-c", folder).strip()
+        session_name = current_session(tmux)
+        anchor = cron_anchor(session_name, tmux)   # beside the other patrol tabs
+        where = ("-a", "-t", anchor) if anchor else ("-t", f"={session_name}:")
+        out = tmux("new-window", "-P", "-F", "#{window_id}\t#{pane_id}", *where, "-n", tab, "-c", folder).strip()
         window, _, pane = out.partition("\t")
+        mark_cron_tab(window, name, tmux)
+        tmux("set-option", "-w", "-t", window, "@cron_by_hand", "1")   # the user's: never tidied away
         tmux("send-keys", "-t", pane, "-l", command)
         tmux("send-keys", "-t", pane, "Enter")
     except (subprocess.SubprocessError, OSError) as e:
