@@ -627,21 +627,10 @@ def clean_report(rep, now: float | None = None) -> dict | None:
     if not isinstance(rep, dict) or rep.get("status") not in REPORT_STATUSES:
         return None
     out = {"status": rep["status"], "message": str(rep.get("message") or ""), "at": _num(rep.get("at"))}
-    if isinstance(rep.get("summary"), str) and rep["summary"].strip():
-        out["summary"] = rep["summary"]
-    actions = [a for a in rep.get("actions") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
-               and a.get("kind") in ACTION_KINDS and isinstance(a.get("label"), str)] \
-        if isinstance(rep.get("actions"), list) else []
-    if actions:
-        now = now or time.time()
-        out["actions"] = [{**a, "state": "expired" if a.get("state", "open") == "open" and _num(a.get("until"))
-                           and _num(a.get("until")) < now else a.get("state", "open")} for a in actions]
+    for key in ("summary", "headline", "url"):
+        if isinstance(rep.get(key), str) and rep[key].strip():
+            out[key] = rep[key]
     return out
-
-
-def open_actions(rep: dict | None, now: float | None = None) -> list[dict]:
-    """The actions of a (clean) report the user can still click."""
-    return [a for a in (rep or {}).get("actions") or [] if a["state"] == "open"]
 
 
 def _clip(text, limit: int) -> str:
@@ -793,10 +782,10 @@ JOB_MUTE = "*"   # the key of a mute on the whole job
 
 def digest_items(digest) -> list[dict]:
     """Every item of the digest: {key, text, new, waiting (in a "Waiting on you:" group)}."""
-    out, in_group = [], False
+    out, in_group, group = [], False, None
     for line in [ln.strip() for ln in str((digest or {}).get("text") or "").split("\n") if ln.strip()][1:]:
         if line.endswith(":"):
-            in_group = bool(WAITING_GROUP.search(line))
+            in_group, group = bool(WAITING_GROUP.search(line)), line[:-1].strip()
             continue
         if not line.startswith("-"):
             continue
@@ -804,7 +793,8 @@ def digest_items(digest) -> list[dict]:
         new = bool(re.match(r"NEW\b", text))
         text = re.sub(r"^NEW\b[:\s-]*", "", text).strip()
         if text:
-            out.append({"key": mute_key(text), "text": text, "new": new, "waiting": in_group})
+            out.append({"key": mute_key(text), "text": text, "new": new, "waiting": in_group,
+                        "group": None if in_group else group})
     return out
 
 
@@ -825,16 +815,26 @@ def _mute_holds(m: dict, now: float, text: str | None) -> bool:
     return text is not None and text == m.get("text")   # until it changes
 
 
+def item_text(i: dict) -> str:
+    return i["title"] + ("\n" + i["detail"] if i.get("detail") else "")
+
+
+def job_text(st: dict) -> str:
+    """What "mute the job until it changes" compares: the headline and every item."""
+    rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+    return "\n".join([str(rep.get("headline") or rep.get("message") or "")]
+                     + [item_text(i) for i in live_items(st) if i["id"] != JOB_ITEM])
+
+
 def active_mutes(st: dict, now: float) -> dict:
     """The job's mutes that still hold: key -> {until (None: until it changes), text, at}."""
     mutes = st.get("mutes") if isinstance(st.get("mutes"), dict) else {}
-    digest = clean_digest(st.get("digest"))
-    current = {i["key"]: i["text"] for i in waiting_items(digest)}
+    current = {i["id"]: item_text(i) for i in live_items(st)}
     out = {}
     for key, m in mutes.items():
         if not isinstance(m, dict):
             continue
-        text = (digest or {}).get("text") if key == JOB_MUTE else current.get(key)
+        text = job_text(st) if key == JOB_MUTE else current.get(key)
         if _mute_holds(m, now, text):
             out[key] = {"until": m.get("until"), "text": m.get("text"), "at": m.get("at")}
     return out
@@ -862,6 +862,197 @@ def attach_actions(items: list[dict], actions: list[dict]) -> None:
             hit["actions"].append(a["id"])
 
 
+# ---- items: what a job watches (a thread, a metric, a PR), each with a stable id, a state and its own actions ----
+#
+# Job -> items -> actions -> decisions. A run's report brings the items it sees now; the Tower keeps them between runs
+# (st["items"]), so what the user did to one (chose an action, dropped it, muted it) stays with it while it is the same.
+# The job's own actions (a dashboard, not about one item) sit on the item with id JOB_ITEM, which is never shown as one.
+
+ITEMS_MAX = 30
+ITEM_STATES = ("waiting", "info", "watch", "done")
+JOB_ITEM = ""
+GONE_KEPT_S = 14 * 24 * 3600   # an item the runs stopped reporting is remembered this long (dropped stays dropped)
+TITLE_MAX = 200
+DETAIL_MAX = 1000
+
+
+def item_key(text) -> str:
+    """An item's id: what the run gave, else its title's name before ':' (as the digest rows were keyed)."""
+    return mute_key(text)[:120]
+
+
+def clean_items(items, types: tuple | list = (), free: bool = True) -> list[dict]:
+    """A report's items as stored; ValueError says what is wrong. Each: {id?, title, detail?, state?: waiting | info |
+    watch | done (default info: an open action for the user makes it wait while it is open), group?, url?, source?,
+    actions?}."""
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except ValueError:
+            raise ValueError("items must be a list of objects") from None
+    if not isinstance(items, list):
+        raise ValueError("items must be a list of objects")
+    if len(items) > ITEMS_MAX:
+        raise ValueError(f"at most {ITEMS_MAX} items: group or leave out the small ones")
+    out, seen = [], set()
+    for n, raw in enumerate(items, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"item {n} must be an object with a title")
+        title = _line(raw.get("title"), TITLE_MAX)
+        if not title:
+            raise ValueError(f"item {n} needs a title (one line, e.g. 'Jason: asks about the cube metrics')")
+        iid = item_key(raw.get("id") or title)
+        if not iid or iid in seen:
+            raise ValueError(f"item {n} ({title}): id must be unique (a thread's permalink, a name)")
+        seen.add(iid)
+        try:
+            actions = clean_actions(raw.get("actions"), types, free)
+        except ValueError as e:
+            raise ValueError(f"item {n} ({title}): {e}") from None
+        for a in actions:
+            a.pop("for", None)
+        state = raw.get("state") or "info"   # an open action for the user makes it wait anyway (item_waits)
+        if state not in ITEM_STATES:
+            raise ValueError(f"item {n} ({title}): state must be one of {', '.join(ITEM_STATES)}")
+        item = {"id": iid, "title": title, "state": state, "actions": actions}
+        detail = _clip(raw.get("detail"), DETAIL_MAX)
+        if detail:
+            item["detail"] = detail
+        group = _line(raw.get("group"), 40)
+        if group:
+            item["group"] = group
+        url = str(raw.get("url") or "").strip()
+        if url:
+            if not re.match(r"^https?://\S+$", url):
+                raise ValueError(f"item {n} ({title}): url must be an http(s) link")
+            item["url"] = url
+        source = _line(raw.get("source"), 24)
+        if source:
+            item["source"] = source
+        out.append(item)
+    return out
+
+
+def items_from_digest(digest: str | None, actions: list[dict]) -> tuple[list[dict], list[dict]]:
+    """An old-style report (a digest text and loose actions) as items: each digest line an item (waiting under a
+    "Waiting on you:" heading), each action on the item it answers (`for`, or its name in the label). Returns the
+    items and the actions that answer none (the job's own)."""
+    rows = digest_items({"text": digest or ""})
+    attach_actions(rows, actions)
+    by_id = {a["id"]: a for a in actions}
+    items, taken, seen = [], set(), set()
+    for r in rows:
+        if r["key"] in seen:
+            continue
+        seen.add(r["key"])
+        acts = [dict(by_id[i]) for i in r["actions"]]
+        for a in acts:
+            a.pop("for", None)
+        taken.update(r["actions"])
+        items.append({"id": r["key"], "title": r["text"], "state": "waiting" if r["waiting"] else "info",
+                      "group": r.get("group") or None, "actions": acts})
+        if not items[-1]["group"]:
+            items[-1].pop("group")
+        if not acts:
+            items[-1]["actions"] = []
+    return items, [a for a in actions if a["id"] not in taken]
+
+
+def _action_key(a: dict) -> str:
+    return a.get("type") or " ".join(str(a.get("label", "")).lower().split())
+
+
+def _same_item(old: dict, new: dict) -> bool:
+    return (old.get("title"), old.get("detail")) == (new.get("title"), new.get("detail"))
+
+
+def merge_items(old, new: list[dict], at: float) -> list[dict]:
+    """The job's items after a report that brought `new` (the whole current picture): reported ones replace theirs,
+    keeping when they were first seen, a drop by the user (while the item is the same) and a chosen action the run
+    offers again (while the item is the same); the rest are gone (remembered GONE_KEPT_S, their open actions put
+    away)."""
+    old = [i for i in old or [] if isinstance(i, dict) and isinstance(i.get("id"), str)]
+    by_id = {i["id"]: i for i in old}
+    out, seen = [], set()
+    for n in new:
+        o = by_id.get(n["id"])
+        if o and o.get("gone_at") and at - _num(o["gone_at"]) > GONE_KEPT_S:
+            o = None
+        item = {**n, "first_seen": _num(o.get("first_seen")) if o else at, "at": at}
+        same = bool(o) and _same_item(o, n)
+        if o and o.get("closed") and same:
+            item["closed"] = o["closed"]
+        chosen = {_action_key(a): a for a in (o or {}).get("actions") or [] if a.get("state") == "chosen"} if same else {}
+        acts = []
+        for a in n["actions"]:
+            a = {**a, "offered": at}
+            prev = chosen.get(_action_key(a))
+            if prev:
+                a.update({k: prev[k] for k in ("state", "chosen_at", "by", "offered") if k in prev})
+            acts.append(a)
+        item["actions"] = acts
+        out.append(item)
+        seen.add(n["id"])
+    for o in old:
+        if o["id"] in seen or (o.get("gone_at") and at - _num(o["gone_at"]) > GONE_KEPT_S):
+            continue
+        o = {**o, "gone_at": o.get("gone_at") or at, "actions": [
+            {**a, "state": "replaced"} if a.get("state", "open") == "open" else a for a in o.get("actions") or []]}
+        out.append(o)
+    return out
+
+
+def live_items(st: dict) -> list[dict]:
+    """The job's items as they stand (not gone), the job's own actions (JOB_ITEM) among them."""
+    return [i for i in st.get("items") or [] if isinstance(i, dict) and isinstance(i.get("id"), str)
+            and not i.get("gone_at")]
+
+
+def action_view(a: dict, now: float) -> dict:
+    expired = a.get("state", "open") == "open" and _num(a.get("until")) and _num(a.get("until")) < now
+    return {**a, "state": "expired" if expired else a.get("state", "open")}
+
+
+def item_open_actions(st: dict, now: float | None = None, offered: float | None = None) -> list[tuple[dict, dict]]:
+    """(item, action) of every action the user can still click, those of one report (`offered`) only if given."""
+    now = now or time.time()
+    return [(i, a) for i in live_items(st) if not i.get("closed") for a in (action_view(x, now) for x in i["actions"])
+            if a["state"] == "open" and (offered is None or _num(a.get("offered")) == offered)]
+
+
+def find_action(st: dict, item_id, action_id) -> tuple[dict | None, dict | None]:
+    item = next((i for i in live_items(st) if i["id"] == str(item_id if item_id is not None else JOB_ITEM)), None)
+    action = next((a for a in (item or {}).get("actions") or [] if a.get("id") == action_id), None)
+    return item, action
+
+
+def item_waits(i: dict, now: float) -> bool:
+    """An item waits on the user: the run says so, or it has an action for them (not a link) still open."""
+    if i.get("closed") or i["id"] == JOB_ITEM or i.get("state") == "done":
+        return False
+    return i.get("state") == "waiting" or any(a["state"] == "open" and a["kind"] != "link"
+                                              for a in (action_view(x, now) for x in i["actions"]))
+
+
+def items_text(st: dict, now: float | None = None) -> str:
+    """The items the user sees now, for a run's prompt: it reports them again under the same ids."""
+    now = now or time.time()
+    lines = []
+    for i in live_items(st):
+        if i["id"] == JOB_ITEM:
+            continue
+        acts = "; ".join(f"{a['label']} ({action_view(a, now)['state']})" for a in i["actions"])
+        state = "waiting" if item_waits(i, now) else i.get("state")
+        lines.append(f'- id {json.dumps(i["id"])} [{state}' + (", dropped by the user" if i.get("closed") else "")
+                     + f'] {i["title"]}' + (f" — {i['detail']}" if i.get("detail") else "")
+                     + (f" — actions: {acts}" if acts else ""))
+    if not lines:
+        return ""
+    return ("The items the user sees now (report the whole current picture again: keep each one's id, change what "
+            "changed, leave out what is resolved; one the user dropped stays dropped while it is the same):\n"
+            + "\n".join(lines))
+
+
 def job_muted(home: Path, name: str, now: float | None = None) -> bool:
     return JOB_MUTE in active_mutes(read_state(home).get(name) or {}, now or time.time())
 
@@ -872,7 +1063,7 @@ def mute(home: Path, name: str, key: str | None = None, minutes=None, change: bo
     if name not in [j.name for j in load_jobs(path)[0]]:
         return {"ok": False, "error": f"no job named {name!r}"}
     now = now or time.time()
-    key = mute_key(key) if key else JOB_MUTE
+    key = item_key(key) if key else JOB_MUTE
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
@@ -884,9 +1075,8 @@ def mute(home: Path, name: str, key: str | None = None, minutes=None, change: bo
         else:
             if not change and int(_num(minutes)) not in MUTE_MINUTES:
                 return {"ok": False, "error": f"minutes must be one of {MUTE_MINUTES}"}
-            digest = clean_digest(st.get("digest"))
-            text = (digest or {}).get("text") if key == JOB_MUTE else \
-                next((i["text"] for i in waiting_items(digest) if i["key"] == key), None)
+            text = job_text(st) if key == JOB_MUTE else \
+                next((item_text(i) for i in live_items(st) if i["id"] == key), None)
             if change and text is None:
                 return {"ok": False, "error": "nothing to mute until it changes"}
             mutes[key] = {"until": None if change else now + int(_num(minutes)) * 60, "text": text, "at": now}
@@ -929,10 +1119,35 @@ def report_alert(state: dict) -> bool:
 
 # ------------------------------------------------------------------ state and log ----
 
+def _migrate(state: dict) -> dict:
+    """State from before items: a job's last report kept its actions and its digest the picture. Turned into items
+    once (the actions keep their state), so nothing waiting is lost on the update."""
+    for st in state.values():
+        if not isinstance(st, dict) or "items" in st or not isinstance(st.get("report"), dict):
+            continue
+        rep = st["report"]
+        acts = [dict(a) for a in rep.get("actions") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                and a.get("kind") in ACTION_KINDS and isinstance(a.get("label"), str)]
+        digest = (st.get("digest") or {}).get("text") if isinstance(st.get("digest"), dict) else None
+        if not acts and not digest:
+            continue
+        for a in acts:
+            a.setdefault("offered", _num(rep.get("at")))
+        items, own = items_from_digest(digest, acts)
+        if own:
+            items.append({"id": JOB_ITEM, "title": "", "state": "info", "actions": own})
+        at = _num(rep.get("at"))
+        st["items"] = [{**i, "first_seen": at, "at": at} for i in items]
+        st["items_at"] = at
+        if digest:
+            rep.setdefault("headline", _line(digest.split("\n")[0], 120))
+    return state
+
+
 def read_state(home: Path) -> dict:
     try:
         data = json.loads((Path(home) / STATE_FILE).read_text())
-        return data if isinstance(data, dict) else {}
+        return _migrate(data) if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -948,7 +1163,7 @@ def _state_for_update(home: Path) -> dict:
     try:
         data = json.loads(raw)
         if isinstance(data, dict):
-            return data
+            return _migrate(data)
     except ValueError:
         pass
     if raw.strip():
@@ -1174,22 +1389,21 @@ def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str
     return window, pane
 
 
-DIGEST_HOW = ('digest="<the current state for the user, the whole picture, not only this run: first line a headline of '
-              'at most ~80 characters (what stands, e.g. \'2 threads wait on you, 1 new\' or \'All healthy\'), then a few '
-              'short lines; a line ending in \':\' heads a group, a line starting with \'- \' is an item (\'- NEW \' marks '
-              'one that is new since the last run); what needs the user goes in a group headed exactly \'Waiting on you:\', '
-              'one item per person or thread, named before \':\' (\'- Jason: …\'); plain words, no jargon; it replaces '
-              'the old digest>"')
-REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found>", and only when the user is needed actions=[{"label": '
-              '"<button text>", "kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": '
-              'true}, {"label": "…", "kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}] (at most 4; '
-              '"until": an ISO time after which a choice is too late; "for": the name before \':\' of the digest item it '
-              'answers, so its button shows on that row; "url" on every action: where the user can see its subject, '
-              'e.g. the Slack thread\'s permalink; "yields": what it produces for the user to inspect, e.g. '
-              '"draft" or "PR": the run that carries it out reports url= a link to it; "draft": for an action that yields '
-              'a message, the message itself, written now in full, ready to send, so the user reads it before '
-              'choosing). A click on a do action is the user\'s go for '
-              "exactly that instruction, nothing more; it comes back to you or to the next run")
+REPORT_HOW = ('items=[{"id": "<stable: the thread\'s permalink or ts, a name>", "title": "<one line, the who or what '
+              'first: \'Jason: asks about the cube metrics\'>", "detail": "<optional, a few words more>", "state": '
+              '"waiting" | "info" | "watch" | "done", "group": "<optional heading for info, e.g. \'Coming up\'>", "url": '
+              '"<where the user sees it, e.g. the Slack thread\'s permalink>", "actions": [{"label": "<button text>", '
+              '"kind": "do", "instruction": "<concrete: who, what, the exact message>", "primary": true}, {"label": "…", '
+              '"kind": "link", "url": "https://…"}, {"label": "…", "kind": "dismiss"}]}] (the whole current picture, '
+              'it replaces the old one: every item that still stands, under the same id as before, and only what '
+              'stands; state waiting only when the user must act; an item without actions is just information; at '
+              'most 4 actions per item; "until": an ISO time after which a choice is too late; "yields": what an '
+              'action produces for the user to inspect, e.g. "draft" or "PR": whoever carries it out reports url= a '
+              'link to it; "draft": for an action that yields a message, the message itself, written now in full, '
+              'ready to send, so the user reads it before choosing), actions=[…] only for the job\'s own actions that '
+              'are about no single item (a dashboard), and summary="<a few lines: what this run did and found>". A '
+              "click on a do action is the user's go for exactly that instruction, nothing more; it comes back to you "
+              "or to the next run")
 
 
 def report_how(name: str) -> str:
@@ -1199,7 +1413,7 @@ def report_how(name: str) -> str:
         return REPORT_HOW
     lines = [f'{t["type"]}: "{t["label"]}" ({t["kind"]}' + (f', yields a {t["yields"]}' if t.get("yields") else "") + ")"
              + (f" - {t['hint']}" if t.get("hint") else "") for t in job.actions]
-    return (REPORT_HOW + ". This job's action types (pass type=, for=, and in instruction= only the specifics: ids, "
+    return (REPORT_HOW + ". This job's action types (an item's action passes type= and in instruction= only the specifics: ids, "
             "the gist; the type adds its fixed part; url= where the user can see it, e.g. the thread): " + "; ".join(lines)
             + ("" if job.free_actions else ". Offer no other actions")
             + (". For an action that yields a draft, write the message now and pass it as draft= (the whole text, in the "
@@ -1224,7 +1438,8 @@ def _decision_line(d: dict) -> str:
         f"asked to rewrite the draft of {d.get('label')!r} ({d.get('text', '')}); offer the action again with the new " \
         "draft=, stage nothing" if d.get("kind") == NUDGE else \
         f"chose {d.get('label')!r} ({d.get('kind')})"
-    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}"
+    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}" + (
+        f" on item {json.dumps(d['item'])} ({d.get('item_title', '')})" if d.get("item") else "")
     if d.get("instruction"):
         line += f" — instruction: {d['instruction']}"
     if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP) and d.get("kind") != NUDGE:
@@ -1256,13 +1471,9 @@ def decisions_text(st: dict, now: float | None = None, leave_out: tuple = ()) ->
     if done:
         parts.append("Earlier decisions of the user on suggested actions and follow-ups (newest last; never ask again or "
                      "contradict them):\n" + "\n".join(_decision_line(d) for d in done))
-    rep = clean_report(st.get("report"), now)
-    still = open_actions(rep)
-    if still:
-        parts.append("Suggested actions of the last run the user has not answered yet (your report replaces them: "
-                     "offer again what still applies):\n" + "\n".join(
-                         f"- {a['label']} ({a['kind']})" + (f": {a['instruction']}" if a.get("instruction") else "")
-                         for a in still))
+    current = items_text(st, now)
+    if current:
+        parts.append(current)
     return "\n\n".join(parts)
 
 
@@ -1309,16 +1520,13 @@ def fresh_prompt(name: str, prompt: str, st: dict | None = None) -> str:
         parts.append(f"The previous run ({_stamp(_num(prev['at']))}) left no notes. Its last answer was:\n{answer}")
     if not notes and not answer:
         parts.append("No handover notes yet: this is the first run that keeps them.")
-    digest = clean_digest((st or {}).get("digest"))
-    if digest:
-        parts.append(f"The digest the user sees now ({_stamp(digest['at'])}); rewrite it in your report, keeping what "
-                     f"still stands:\n{digest['text']}")
     decided = decisions_text(st or {})
     if decided:
         parts.append(decided)
     parts.append(f"Task:\n{prompt.strip()}")
     parts.append("When you are done, report the outcome: "
-                 f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line>", '
+                 f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
+                 f'headline of where things stand, e.g. \'2 threads wait on you, 1 new\' or \'All healthy\'>", '
                  f'{report_how(name)}, notes="<handover for the next run>"). The next run starts fresh and gets only these notes, so write '
                  "everything it needs: the state of things, what you already handled (so it is not done twice), open "
                  "items and what to watch for. Rewrite the whole notes each time (they replace the old ones): carry over "
@@ -1347,8 +1555,8 @@ def followup_report(name: str) -> str:
     return ("When you are done, answer with a report: "
             f'cron_jobs(action="report", name={json.dumps(name)}, status="ok"|"warn"|"fail", message="<one line: the '
             f'answer or what you did>", {report_how(name)}). Pass notes="<the whole handover, rewritten>" only if this '
-            "changed something the job's next run must know, and the digest only if the current state changed; leave "
-            "them out otherwise, so the old ones stay.")
+            "changed something the job's next run must know, and items only if the picture changed (then all of them); "
+            "leave them out otherwise, so the old ones stay.")
 
 
 def followup_prompt(name: str, prompt: str, st: dict | None = None) -> str:
@@ -1786,11 +1994,13 @@ def request_run(home: Path, name: str, now: float | None = None, why: str | None
 
 def report(home: Path, name: str, status: str, message: str = "", now: float | None = None,
            path: Path | None = None, notes: str | None = None, summary: str | None = None,
-           actions=None, digest: str | None = None, url: str | None = None) -> dict:
-    """A run's outcome, posted by the agent at the end of a scheduled run (cron_jobs action="report"): one line
-    (`message`), optionally a `summary` of a few lines and suggested `actions` (clean_actions). Kept as the job's latest
-    report and on its run; warn and fail raise the Cron alert until an ok report clears it. It closes the actions the
-    reports before it left open. Nothing is stored when the actions are invalid."""
+           actions=None, digest: str | None = None, url: str | None = None, items=None) -> dict:
+    """A run's outcome, posted by the agent at the end of a run (cron_jobs action="report"): the run's `status` and
+    one line (`message`, the job's headline), a `summary` of what it did, and `items`: the whole current picture, each
+    with its own actions (clean_items), which replace the job's items (merge_items). `actions`: the job's own, about
+    no one item (a dashboard). No items: the job's items stay as they are (a run answering a choice). An old-style
+    `digest` with loose `actions` is turned into items (items_from_digest). warn and fail raise the Cron alert until
+    an ok report. Nothing is stored when something is invalid."""
     status = str(status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return {"ok": False, "error": f"status must be one of {', '.join(REPORT_STATUSES)}, not {status!r}"}
@@ -1800,22 +2010,26 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
         return {"ok": False, "error": f"no job named {name!r}; jobs: {', '.join(names) or 'none'}"}
     job = next(j for j in jobs if j.name == name)
     try:
-        cleaned = clean_actions(actions, job.actions, job.free_actions)
+        own = clean_actions(actions, job.actions, job.free_actions)
+        given = clean_items(items, job.actions, job.free_actions) if items is not None else None
     except ValueError as e:
         return {"ok": False, "error": f"nothing was stored: {e}"}
     text = _line(message, REPORT_MAX)
     entry = {"status": status, "message": text, "at": now or time.time()}
     if summary is not None and str(summary).strip():
         entry["summary"] = _clip(summary, SUMMARY_MAX)
-    if cleaned:
-        entry["actions"] = cleaned
+    headline = _line(str(digest or "").strip().split("\n")[0], 120) if digest and str(digest).strip() else ""
+    if headline:
+        entry["headline"] = headline
+    if given is None and digest is not None and str(digest).strip():   # an old-style report: its digest as items
+        given, own = items_from_digest(digest, own)
     url = str(url or "").strip()
     if url:
         if not re.match(r"^https?://\S+$", url) or len(url) > 2000:
             return {"ok": False, "error": "nothing was stored: url must be one http(s) link"}
         entry["url"] = url   # what this run made or changed: a Slack thread with the draft, a PR, …
     home = Path(home)
-    with _locked(home / (STATE_FILE + ".lock")):   # the actions left open by earlier reports are replaced by these
+    with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
         st = state.setdefault(name, {})
         # The oldest choice still running gets this report as its result: a run carries them out in order.
@@ -1826,38 +2040,30 @@ def report(home: Path, name: str, status: str, message: str = "", now: float | N
             first = min(running, key=lambda d: _num(d.get("at")))
             first["result"] = {k: entry[k] for k in ("status", "message", "at", "url") if k in entry}
             first["status"] = "done"
-        carried = _carried_actions(st) if not cleaned else []
-        if carried:   # the same run answers a choice without new actions: the ones still open stay
-            entry["actions"] = carried
-        for rep in [st.get("report")] + [r.get("report") for r in clean_runs(st.get("runs"))]:
-            for a in (rep or {}).get("actions") or [] if isinstance(rep, dict) else []:
-                if isinstance(a, dict) and a.get("state", "open") == "open":
-                    a["state"] = "replaced"
+        job_item = [{"id": JOB_ITEM, "title": "", "state": "info", "actions": own}] if own else []
+        if given is not None:   # the whole current picture
+            st["items"] = merge_items(st.get("items"), given + job_item, entry["at"])
+            st["items_at"] = entry["at"]
+        elif own:   # only the job's own actions are new: the items stay as they are
+            items = [i for i in st.get("items") or [] if isinstance(i, dict)]
+            st["items"] = [i for i in items if i.get("id") != JOB_ITEM] + merge_items(
+                [i for i in items if i.get("id") == JOB_ITEM], job_item, entry["at"])
         st["report"] = entry
         _write_state(home, state)
     record_run(home, name, report=entry)
     write_log(home, name, f"reported {status}{': ' + text if text else ''}", entry["at"])
     out = {"ok": True, "name": name, "report": entry}
+    if given is not None:
+        out["items"] = len(given)
     runs = clean_runs(read_state(home).get(name, {}).get("runs"))
     session = runs[-1].get("session") if runs else None
     if notes is not None and str(notes).strip():   # no notes: the old ones stay, the next run also gets this answer
         out["notes"] = set_notes(home, name, notes, entry["at"], session, by="run")
-    if digest is not None and str(digest).strip():   # no digest: the old one stays
+    if digest is not None and str(digest).strip():   # kept for the old prompts and the headline
         out["digest"] = set_digest(home, name, digest, entry["at"], session)
+    st = read_state(home).get(name, {})
+    out["open_actions"] = len(item_open_actions(st, entry["at"], offered=entry["at"]))
     return out
-
-
-def _carried_actions(st: dict) -> list[dict]:
-    """The actions a report without its own keeps: those of the job's latest report, when that report came from the
-    same run (a run answering a choice it was handed) and one of them is still open. A new run starts clean."""
-    rep, runs = st.get("report"), clean_runs(st.get("runs"))
-    if not isinstance(rep, dict) or not runs or not isinstance(runs[-1].get("report"), dict) \
-            or _num(runs[-1]["report"].get("at")) != _num(rep.get("at")):
-        return []
-    actions = [a for a in rep.get("actions") or [] if isinstance(a, dict)]
-    if not any(a.get("state", "open") == "open" for a in actions):
-        return []
-    return [dict(a) for a in actions]
 
 
 def set_digest(home: Path, name: str, text: str, now: float | None = None, session: str | None = None) -> dict | None:
@@ -1894,66 +2100,68 @@ def _find_report(st: dict, run_at: float) -> tuple[dict | None, list[dict]]:
     return (copies[0] if copies else None), copies
 
 
-def choose(home: Path, name: str, run_at, action_id: str, text: str | None = None, confirm: bool = False,
+def _item_id(item) -> str:
+    return JOB_ITEM if item in (None, "", JOB_ITEM) else str(item)
+
+
+def choose(home: Path, name: str, item, action_id: str, text: str | None = None, confirm: bool = False,
            now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None,
            draft: str | None = None) -> dict:
-    """The user clicked a suggested action of the report posted at `run_at` (or wrote "Something else…": action_id
-    OTHER with `text`). Taken once: the other actions of that report close. Refused when it expired; when the job
-    moved on since that report (a newer run started, or notes were edited by hand) it asks first (`stale`) unless
-    `confirm`. A do action or free text is delivered by a detached `agent-tower cron deliver NAME N`. `draft`: the
-    text of an action that carries one as the user staged it (maybe edited): the run stages exactly that."""
+    """The user clicked an action of an item (`item`: its id; JOB_ITEM for the job's own actions), or wrote "Something
+    else…" (action_id OTHER with `text`). Each action is taken once; the others stay open. A dismiss drops the item
+    (closed while it stays the same). Refused when it expired; when the job moved on since the action was offered (a
+    newer run started, or notes were edited by hand) it asks first (`stale`) unless `confirm`. A do action or free
+    text is delivered by a detached `agent-tower cron deliver NAME N`. `draft`: the text of an action that carries one
+    as the user staged it (maybe edited): the run stages exactly that."""
     now = now or time.time()
-    try:
-        run_at = float(run_at)
-    except (TypeError, ValueError):
-        return {"ok": False, "gone": True, "text": "Not a report of this job."}
+    item_id = _item_id(item)
     text = _clip("".join(c for c in str(text or "") if c.isprintable() or c == "\n"), CHOICE_TEXT_MAX)
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
         st = state.get(name)
-        rep, copies = _find_report(st, run_at) if isinstance(st, dict) else (None, [])
-        if rep is None:
-            return {"ok": False, "gone": True, "text": "That report is gone (the job was removed or renamed)."}
-        view = clean_report(rep, now)
+        if not isinstance(st, dict):
+            return {"ok": False, "gone": True, "text": "That job is gone (removed or renamed)."}
+        it, stored = find_action(st, item_id, action_id)
         if action_id == OTHER:
             if not text:
                 return {"ok": False, "text": "Write what you want done."}
-            if not view.get("actions"):
-                return {"ok": False, "gone": True, "text": "That report offered no actions."}
-            action = {"id": OTHER, "label": "Something else", "kind": "do",
-                      "state": "open" if open_actions(view) else "closed"}
-        else:
-            action = next((a for a in view.get("actions") or [] if a["id"] == action_id), None)
-            if action is None:
-                return {"ok": False, "gone": True, "text": "That action does not exist."}
+            rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+            stored = {"id": OTHER, "label": "Something else", "kind": "do", "offered": _num(rep.get("at"))}
+            it = it or {"id": item_id, "title": ""}
+        elif it is None:
+            return {"ok": False, "gone": True, "text": "That item is gone (a newer report left it out)."}
+        elif stored is None:
+            return {"ok": False, "gone": True, "text": "That action does not exist."}
+        action = action_view(stored, now) if action_id != OTHER else {**stored, "state": "open"}
         if action["state"] == "expired":
             return {"ok": False, "gone": True, "text": f"Too late: {action['label']!r} expired "
                                                        f"{_stamp(_num(action.get('until')))}. Nothing was done."}
         if action["state"] != "open":
-            taken = action if action["state"] == "chosen" else \
-                next((a for a in view.get("actions") or [] if a["state"] == "chosen"), None)
-            return {"ok": False, "gone": True, "text": f"Already decided: {taken['label']!r}. Nothing more was done."
-                    if taken else f"That action is {action['state']}. Nothing was done."}
-        newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > run_at]
+            return {"ok": False, "gone": True, "text": f"Already decided: {action['label']!r}. Nothing more was done."
+                    if action["state"] == "chosen" else f"That action is {action['state']}. Nothing was done."}
+        offered = _num(action.get("offered"))
+        newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > offered]
         notes = clean_notes(st.get("notes"))
-        if not confirm and (newer or (notes and notes["by"] == "hand" and notes["at"] > run_at)):
+        if not confirm and (newer or (notes and notes["by"] == "hand" and notes["at"] > offered)):
             why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
                 f"the notes were edited by hand {_stamp(notes['at'])}"
-            return {"ok": False, "stale": True, "text": f"State changed since this report ({why}). Still do it?"}
-        # Each action is its own button: choosing one, a dismiss too, leaves the others open (a run often offers
-        # one per thread, "Drop X" among them). The next run's report, or a mute, puts the rest away.
-        for copy in copies:
-            for a in copy.get("actions") or []:
-                if isinstance(a, dict) and a.get("state", "open") == "open" and a.get("id") == action["id"]:
-                    a.update(state="chosen", chosen_at=now, by=by)
+            return {"ok": False, "stale": True, "text": f"State changed since this was offered ({why}). Still do it?"}
+        if action_id != OTHER:
+            stored.update(state="chosen", chosen_at=now, by=by)
+            if action["kind"] == "dismiss" and it["id"] != JOB_ITEM:   # dropped: hidden while it stays the same
+                it["closed"] = {"by": by, "at": now}
         n = int(_num(st.get("decision_seq"))) + 1
         deliver_it = action["kind"] == "do"
-        decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],
-                    "at": now, "by": by, "status": "pending" if deliver_it else "done"}
-        for key in ("instruction", "url", "yields", "source", "for"):
+        decision = {"n": n, "item": it["id"], "run_at": offered, "action": action["id"], "label": action["label"],
+                    "kind": action["kind"], "at": now, "by": by, "status": "pending" if deliver_it else "done"}
+        if it.get("title"):
+            decision["item_title"] = it["title"]
+        for key in ("instruction", "url", "yields", "source"):
             if action.get(key):
                 decision[key] = action[key]
+        if not decision.get("url") and it.get("url"):
+            decision["url"] = it["url"]
         if text:
             decision["text"] = text
         if deliver_it and action.get("draft"):
@@ -1961,8 +2169,9 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
             decision["draft"] = staged
             if staged != action["draft"]:   # what the run wrote, kept beside what the user made of it
                 decision["drafted"] = action["draft"]
-        if deliver_it and view.get("summary"):
-            decision["summary"] = view["summary"]
+        rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+        if deliver_it and rep.get("summary"):
+            decision["summary"] = rep["summary"]
         st["decision_seq"] = n
         st["decisions"] = (clean_decisions(st.get("decisions")) + [decision])[-DECISIONS_KEPT:]
         _write_state(home, state)
@@ -1972,14 +2181,14 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
         (spawn or _spawn)("deliver", name, str(n))
     return {"ok": True, "decision": decision,
             "text": {"do": "Sent: the agent gets it as soon as it is idle, or a fresh run starts with it.",
-                     "link": "Opened.", "dismiss": "Marked as handled."}[action["kind"]]}
+                     "link": "Opened.", "dismiss": "Dropped."}[action["kind"]]}
 
 
 NUDGES = {"shorter": "shorter, fewer words", "warmer": "warmer, friendlier", "direct": "more direct, to the point",
           "no": "say no, politely", "angle": "a different angle: another way to answer"}
 
 
-def nudge(home: Path, name: str, run_at, action_id: str, text: str | None = None, now: float | None = None,
+def nudge(home: Path, name: str, item, action_id: str, text: str | None = None, now: float | None = None,
           by: str = "user", spawn: Callable[..., None] | None = None) -> dict:
     """The user asks the run to rewrite the draft of an open action ("Shorter", "Say no", or their own words): a
     numbered decision of kind NUDGE, delivered like a choice (typed into the run's tab, else a fresh run). The action
@@ -1988,28 +2197,25 @@ def nudge(home: Path, name: str, run_at, action_id: str, text: str | None = None
     text = _clip(" ".join(str(NUDGES.get(str(text or ""), text) or "").split()), 300)
     if not text:
         return {"ok": False, "text": "Say how the draft should change."}
-    try:
-        run_at = float(run_at)
-    except (TypeError, ValueError):
-        return {"ok": False, "gone": True, "text": "Not a report of this job."}
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
         st = state.get(name)
-        rep, _ = _find_report(st, run_at) if isinstance(st, dict) else (None, [])
-        view = clean_report(rep, now) if rep else None
-        action = next((a for a in (view or {}).get("actions") or [] if a["id"] == action_id), None)
-        if action is None or not action.get("draft"):
+        it, stored = find_action(st, _item_id(item), action_id) if isinstance(st, dict) else (None, None)
+        if stored is None or not stored.get("draft"):
             return {"ok": False, "gone": True, "text": "That draft is gone (a newer report replaced it)."}
+        action = action_view(stored, now)
         if action["state"] != "open":
             return {"ok": False, "gone": True, "text": f"{action['label']!r} is {action['state']}: nothing to rewrite."}
         n = int(_num(st.get("decision_seq"))) + 1
-        decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": NUDGE,
-                    "text": text, "draft": action["draft"], "at": now, "by": by, "status": "pending"}
-        if action.get("for"):
-            decision["for"] = action["for"]
-        if view.get("summary"):
-            decision["summary"] = view["summary"]
+        decision = {"n": n, "item": it["id"], "run_at": _num(action.get("offered")), "action": action["id"],
+                    "label": action["label"], "kind": NUDGE, "text": text, "draft": action["draft"], "at": now,
+                    "by": by, "status": "pending"}
+        if it.get("title"):
+            decision["item_title"] = it["title"]
+        rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+        if rep.get("summary"):
+            decision["summary"] = rep["summary"]
         st["decision_seq"] = n
         st["decisions"] = (clean_decisions(st.get("decisions")) + [decision])[-DECISIONS_KEPT:]
         _write_state(home, state)
@@ -2019,9 +2225,9 @@ def nudge(home: Path, name: str, run_at, action_id: str, text: str | None = None
 
 
 def set_drafts(home: Path, name: str, actions, now: float | None = None) -> dict:
-    """A run rewrote drafts (cron_jobs action="redraft", actions=[{"id", "draft"}]): each replaces the draft of the
-    open action with that id in the job's latest report (the old one is kept in `drafts`), and the nudges asking for
-    it are done. Nothing is stored when one is not an open action with a draft."""
+    """A run rewrote drafts (cron_jobs action="redraft", actions=[{"item", "id", "draft"}]): each replaces the draft
+    of that open action (the old one is kept in `drafts`), and the nudges asking for it are done. Nothing is stored
+    when one is not an open action with a draft."""
     now = now or time.time()
     if isinstance(actions, str):
         try:
@@ -2029,35 +2235,35 @@ def set_drafts(home: Path, name: str, actions, now: float | None = None) -> dict
         except ValueError:
             actions = None
     if not isinstance(actions, list) or not actions or not all(isinstance(a, dict) for a in actions):
-        return {"ok": False, "error": 'actions must be a list like [{"id": "a1", "draft": "<the new text>"}]'}
+        return {"ok": False, "error": 'actions must be a list like [{"item": "<item id>", "id": "a1", "draft": "<the '
+                                      'new text>"}]'}
     home = Path(home)
     with _locked(home / (STATE_FILE + ".lock")):
         state = _state_for_update(home)
         st = state.get(name)
-        rep = st.get("report") if isinstance(st, dict) else None
-        if not isinstance(rep, dict):
-            return {"ok": False, "error": f"job {name!r} has no report"}
-        _, copies = _find_report(st, _num(rep.get("at")))
+        if not isinstance(st, dict):
+            return {"ok": False, "error": f"no job named {name!r} with items"}
         done = []
         for a in actions:
             text = clean_draft(a.get("draft"))
-            target = next((x for x in rep.get("actions") or [] if isinstance(x, dict) and x.get("id") == a.get("id")), None)
-            if not text or target is None or not target.get("draft") or target.get("state", "open") != "open":
-                ids = [x.get("id") for x in rep.get("actions") or [] if isinstance(x, dict) and x.get("draft")
-                       and x.get("state", "open") == "open"]
-                return {"ok": False, "error": f"nothing was stored: {a.get('id')!r} is not an open action with a draft "
-                                              f"(those with one: {', '.join(map(str, ids)) or 'none'}), or draft is empty"}
-            for copy in copies:
-                for x in copy.get("actions") or []:
-                    if isinstance(x, dict) and x.get("id") == target["id"]:
-                        x["drafts"] = ((x.get("drafts") or []) + [x["draft"]])[-DRAFTS_KEPT:]
-                        x["draft"] = text
-                        x["drafted_at"] = now
+            if a.get("item") is None:   # only the action's id: the one open action with a draft that has it
+                hits = [(i, x) for i, x in item_open_actions(st, now) if x.get("id") == a.get("id") and x.get("draft")]
+                it, target = find_action(st, hits[0][0]["id"], hits[0][1]["id"]) if len(hits) == 1 else (None, None)
+            else:
+                it, target = find_action(st, _item_id(a.get("item")), a.get("id"))
+            if not text or target is None or not target.get("draft") or action_view(target, now)["state"] != "open":
+                have = [f"{i['id']}/{x['id']}" for i, x in item_open_actions(st, now) if x.get("draft")]
+                return {"ok": False, "error": f"nothing was stored: {a.get('item')}/{a.get('id')} is not an open action "
+                                              f"with a draft (those with one: {', '.join(have) or 'none'}), or draft "
+                                              "is empty"}
+            target["drafts"] = ((target.get("drafts") or []) + [target["draft"]])[-DRAFTS_KEPT:]
+            target["draft"] = text
+            target["drafted_at"] = now
             for d in clean_decisions(st.get("decisions")):
-                if d.get("kind") == NUDGE and d.get("action") == target["id"] and not d.get("result") \
-                        and _num(d.get("run_at")) == _num(rep.get("at")):
+                if d.get("kind") == NUDGE and d.get("item", JOB_ITEM) == it["id"] and d.get("action") == target["id"] \
+                        and not d.get("result"):
                     d.update(status="done", result={"status": "ok", "message": "rewritten", "at": now})
-            done.append(target["id"])
+            done.append(f"{it['id']}/{target['id']}")
         _write_state(home, state)
     write_log(home, name, f"redrafted {', '.join(done)}", now)
     return {"ok": True, "name": name, "redrafted": done}
@@ -2114,7 +2320,7 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
     if d.get("kind") == NUDGE:
         head = f"[redraft #{d['n']} · {name}] "
         tail = (" Stage and send nothing: this is only the text. Answer with cron_jobs(action=\"redraft\", "
-                f"name={json.dumps(name)}, actions=[{{\"id\": {json.dumps(d.get('action'))}, \"draft\": \"<the whole new "
+                f"name={json.dumps(name)}, actions=[{{\"item\": {json.dumps(d.get('item', JOB_ITEM))}, \"id\": {json.dumps(d.get('action'))}, \"draft\": \"<the whole new "
                 "text>\"}]); the user reads it in Tower control and stages it with a click.")
         body = (f"The user asks for a new draft for {d.get('label')!r}: {d.get('text', '')}. Keep their style "
                 "(slack-style skill) and what the message must say.")
@@ -2251,6 +2457,24 @@ def group_runs(runs: list[dict]) -> list[dict]:
     return groups
 
 
+def items_view(st: dict, mutes: dict, now: float) -> tuple[list[dict], list[dict]]:
+    """The job's items as Tower control shows them (new: first seen in the latest report with items; waits: on the
+    user; muted: its mute, unless it is new since the mute) and the job's own actions."""
+    items_at = _num(st.get("items_at"))
+    out, own = [], []
+    for i in live_items(st):
+        actions = [action_view(a, now) for a in i.get("actions") or []]
+        if i["id"] == JOB_ITEM:
+            own = actions
+            continue
+        new = bool(items_at) and _num(i.get("first_seen")) == items_at
+        m = mutes.get(i["id"])
+        out.append({**{k: v for k, v in i.items() if k not in ("actions", "drafts")}, "actions": actions, "new": new,
+                    "waits": item_waits({**i, "actions": actions}, now),
+                    "muted": m if m and (not new or _num(m.get("at")) >= items_at) else None})
+    return out, own
+
+
 def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: Path | None = None,
             db_path: Path | None = None) -> dict:
     """Jobs with their state, for `agent-tower cron list` and the browser bar's cron list. `window` is the tmux
@@ -2270,22 +2494,12 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
             except (subprocess.SubprocessError, OSError):
                 pass
         item["queued"] = bool(st.get("run_requested"))
-        item["open_actions"] = len(open_actions(item.get("report")))
         mutes = active_mutes(st, now)
         item["mutes"] = mutes
         item["muted"] = mutes.get(JOB_MUTE)
-        # The rows "Waiting on you" shows from the digest. A NEW item comes back through a mute set before the
-        # digest that marked it; one muted while it showed NEW stays muted.
-        digest_at = _num((item.get("digest") or {}).get("at"))
-        # Actions go on the digest item they answer, in any group; an item with an open action waits on the user too.
-        acts = (item.get("report") or {}).get("actions") or []
-        every = digest_items(item.get("digest"))
-        attach_actions(every, acts)
-        still = {a["id"] for a in acts if a.get("state") == "open"}
-        item["digest_items"] = every
-        item["waiting"] = [{**{k: i[k] for k in ("key", "text", "new", "actions")},
-                            "muted": m if m and (not i["new"] or _num(m.get("at")) >= digest_at) else None}
-                           for i in every if i["waiting"] or still & set(i["actions"]) for m in [mutes.get(i["key"])]]
+        item["items"], item["job_actions"] = items_view(st, mutes, now)
+        item["open_actions"] = len(item_open_actions(st, now))
+        item["waiting"] = sum(1 for i in item["items"] if i["waits"] and not i["muted"])
         item["runs"] = [{**run, "report": clean_report(run.get("report"), now)}
                         for run in reversed(clean_runs(st.get("runs")))]
         item["run_groups"] = group_runs(item["runs"])
@@ -2300,7 +2514,7 @@ def listing(home: Path, tmux: Tmux = run_tmux, now: float | None = None, path: P
                  and now - float(item.get("last_run") or 0) < 24 * 3600) or report_alert(item)))
     return {"file": str(path or jobs_path()), "jobs": out, "problems": problems, "failed": failed,
             "open_actions": sum(item["open_actions"] for item in out if not item["muted"]),
-            "waiting": sum(1 for item in out if not item["muted"] for i in item["waiting"] if not i["muted"]),
+            "waiting": sum(item["waiting"] for item in out if not item["muted"]),
             "scheduler": scheduler_alive(home, now), "zone": time.strftime("%Z"), "log": log_entries(home, 300)}
 
 
@@ -2488,7 +2702,8 @@ def cli(cfg, args) -> int:
         out = request_run(cfg.home, args.name or "")
     elif action == "report":
         out = report(cfg.home, args.name or "", args.status or "", args.message or "", notes=args.notes,
-                     summary=args.summary, actions=args.actions, digest=args.digest, url=args.url)
+                     summary=args.summary, actions=args.actions, digest=args.digest, url=args.url,
+                     items=args.items)
     elif action == "choose":   # a click in Tower control: {"run": report at, "action": id, "text", "confirm"} on stdin
         try:
             click = json.loads(sys.stdin.read() or "{}")
@@ -2497,14 +2712,14 @@ def cli(cfg, args) -> int:
         if not isinstance(click, dict):
             out = {"ok": False, "text": "not a click"}
         else:
-            out = choose(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""),
+            out = choose(cfg.home, args.name or "", click.get("item"), str(click.get("action") or ""),
                          text=click.get("text"), confirm=click.get("confirm") is True, draft=click.get("draft"))
     elif action == "nudge":   # "Shorter", "Say no", … on a draft in Tower control: {"run", "action", "text"} on stdin
         try:
             click = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             click = None
-        out = nudge(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""), click.get("text")) \
+        out = nudge(cfg.home, args.name or "", click.get("item"), str(click.get("action") or ""), click.get("text")) \
             if isinstance(click, dict) else {"ok": False, "text": "not a nudge"}
     elif action == "redraft":   # the run's new drafts: --actions '[{"id": "a1", "draft": "…"}]'
         out = set_drafts(cfg.home, args.name or "", args.actions)
