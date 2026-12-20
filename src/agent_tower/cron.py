@@ -107,6 +107,9 @@ ACTION_KINDS = ("do", "link", "dismiss")
 LABEL_MAX = 60
 INSTRUCTION_MAX = 2000
 CHOICE_TEXT_MAX = 1000    # "Something else…": the user's own words
+DRAFT_MAX = 3000          # a draft's text: the message a do action that yields a draft stages, written ahead
+DRAFTS_KEPT = 5           # earlier versions of a draft kept on its action (each nudge rewrites it)
+NUDGE = "nudge"           # the kind of a decision that asks the run to rewrite a draft ("shorter", "say no"), not stage it
 DECISIONS_KEPT = 30
 DECISIONS_HANDED = 10     # the newest decisions every fresh run is told about
 TYPED_MAX = 700           # a longer decision is typed as a pointer to `agent-tower cron decision`
@@ -673,7 +676,7 @@ def _typed_action(a: dict, n: int, types) -> dict:
         raise ValueError(f"action {n}: type must be one of this job's action types ({names}), not "
                          f"{a.get('type')!r}" if a.get("type") else
                          f"action {n}: this job takes only its own action types ({names}): pass type=")
-    out = {k: v for k, v in a.items() if k in ("id", "for", "url", "until", "primary", "source")}
+    out = {k: v for k, v in a.items() if k in ("id", "for", "url", "until", "primary", "source", "draft")}
     out.update(type=t["type"], label=t["label"], kind=t["kind"])
     for key in ("yields", "source"):
         if t.get(key):
@@ -744,9 +747,18 @@ def clean_actions(actions, types: tuple | list = (), free: bool = True) -> list[
         target = _line(a.get("for"), 80)
         if target:   # the waiting item it answers (its name before ':'): the button shows on that row
             entry["for"] = target
+        draft = clean_draft(a.get("draft"))
+        if draft and kind == "do":   # the text itself, written by the run: the user reads, edits and stages it
+            entry["draft"] = draft
         out.append(entry)
     out.sort(key=lambda e: not e.get("primary"))   # primary first, the order given otherwise
     return out
+
+
+def clean_draft(text) -> str:
+    """A draft as stored: printable text with its line breaks, trimmed, at most DRAFT_MAX characters."""
+    text = "".join(c for c in str(text or "") if c.isprintable() or c == "\n").strip()
+    return text if len(text) <= DRAFT_MAX else text[:DRAFT_MAX - 1] + "…"
 
 
 def clean_decisions(decisions) -> list[dict]:
@@ -1167,7 +1179,9 @@ REPORT_HOW = (DIGEST_HOW + ', summary="<a few lines: what this run did and found
               '"until": an ISO time after which a choice is too late; "for": the name before \':\' of the digest item it '
               'answers, so its button shows on that row; "url" on every action: where the user can see its subject, '
               'e.g. the Slack thread\'s permalink; "yields": what it produces for the user to inspect, e.g. '
-              '"draft" or "PR": the run that carries it out reports url= a link to it). A click on a do action is the user\'s go for '
+              '"draft" or "PR": the run that carries it out reports url= a link to it; "draft": for an action that yields '
+              'a message, the message itself, written now in full, ready to send, so the user reads it before '
+              'choosing). A click on a do action is the user\'s go for '
               "exactly that instruction, nothing more; it comes back to you or to the next run")
 
 
@@ -1180,7 +1194,11 @@ def report_how(name: str) -> str:
              + (f" - {t['hint']}" if t.get("hint") else "") for t in job.actions]
     return (REPORT_HOW + ". This job's action types (pass type=, for=, and in instruction= only the specifics: ids, "
             "the gist; the type adds its fixed part; url= where the user can see it, e.g. the thread): " + "; ".join(lines)
-            + ("" if job.free_actions else ". Offer no other actions"))
+            + ("" if job.free_actions else ". Offer no other actions")
+            + (". For an action that yields a draft, write the message now and pass it as draft= (the whole text, in the "
+               "user's own style: use the slack-style skill if there is one, and read how they write to that person "
+               "or channel); the user reads it in Tower control, may edit it, and a click stages exactly that text"
+               if any(t.get("yields") == "draft" for t in job.actions) else ""))
 
 
 def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
@@ -1196,12 +1214,17 @@ def with_report_hint(name: str, prompt: str, st: dict | None = None) -> str:
 def _decision_line(d: dict) -> str:
     what = f"wrote: {d['text']}" if d.get("action") == OTHER else \
         f"asked as a follow-up: {d.get('text', '')}" if d.get("action") == FOLLOWUP else \
+        f"asked to rewrite the draft of {d.get('label')!r} ({d.get('text', '')}); offer the action again with the new " \
+        "draft=, stage nothing" if d.get("kind") == NUDGE else \
         f"chose {d.get('label')!r} ({d.get('kind')})"
     line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}"
     if d.get("instruction"):
         line += f" — instruction: {d['instruction']}"
-    if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP):
+    if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP) and d.get("kind") != NUDGE:
         line += f" — their note: {d['text']}"
+    if d.get("draft") and d.get("status") in ("pending", "queued"):
+        line += (" — the draft: «" + d["draft"] + "»" + (" (stage exactly this text, the user approved it)"
+                                                         if d.get("kind") != NUDGE else ""))
     if d.get("yields") and not d.get("result"):
         line += f" — it yields a {d['yields']}: report url= a link where the user can inspect it"
     return line
@@ -1865,11 +1888,13 @@ def _find_report(st: dict, run_at: float) -> tuple[dict | None, list[dict]]:
 
 
 def choose(home: Path, name: str, run_at, action_id: str, text: str | None = None, confirm: bool = False,
-           now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None) -> dict:
+           now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None,
+           draft: str | None = None) -> dict:
     """The user clicked a suggested action of the report posted at `run_at` (or wrote "Something else…": action_id
     OTHER with `text`). Taken once: the other actions of that report close. Refused when it expired; when the job
     moved on since that report (a newer run started, or notes were edited by hand) it asks first (`stale`) unless
-    `confirm`. A do action or free text is delivered by a detached `agent-tower cron deliver NAME N`."""
+    `confirm`. A do action or free text is delivered by a detached `agent-tower cron deliver NAME N`. `draft`: the
+    text of an action that carries one as the user staged it (maybe edited): the run stages exactly that."""
     now = now or time.time()
     try:
         run_at = float(run_at)
@@ -1919,11 +1944,16 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
         deliver_it = action["kind"] == "do"
         decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": action["kind"],
                     "at": now, "by": by, "status": "pending" if deliver_it else "done"}
-        for key in ("instruction", "url", "yields", "source"):
+        for key in ("instruction", "url", "yields", "source", "for"):
             if action.get(key):
                 decision[key] = action[key]
         if text:
             decision["text"] = text
+        if deliver_it and action.get("draft"):
+            staged = clean_draft(draft) or action["draft"]
+            decision["draft"] = staged
+            if staged != action["draft"]:   # what the run wrote, kept beside what the user made of it
+                decision["drafted"] = action["draft"]
         if deliver_it and view.get("summary"):
             decision["summary"] = view["summary"]
         st["decision_seq"] = n
@@ -1936,6 +1966,94 @@ def choose(home: Path, name: str, run_at, action_id: str, text: str | None = Non
     return {"ok": True, "decision": decision,
             "text": {"do": "Sent: the agent gets it as soon as it is idle, or a fresh run starts with it.",
                      "link": "Opened.", "dismiss": "Marked as handled."}[action["kind"]]}
+
+
+NUDGES = {"shorter": "shorter, fewer words", "warmer": "warmer, friendlier", "direct": "more direct, to the point",
+          "no": "say no, politely", "angle": "a different angle: another way to answer"}
+
+
+def nudge(home: Path, name: str, run_at, action_id: str, text: str | None = None, now: float | None = None,
+          by: str = "user", spawn: Callable[..., None] | None = None) -> dict:
+    """The user asks the run to rewrite the draft of an open action ("Shorter", "Say no", or their own words): a
+    numbered decision of kind NUDGE, delivered like a choice (typed into the run's tab, else a fresh run). The action
+    stays open; the run answers with `set_drafts`, and nothing is staged until the user clicks the action."""
+    now = now or time.time()
+    text = _clip(" ".join(str(NUDGES.get(str(text or ""), text) or "").split()), 300)
+    if not text:
+        return {"ok": False, "text": "Say how the draft should change."}
+    try:
+        run_at = float(run_at)
+    except (TypeError, ValueError):
+        return {"ok": False, "gone": True, "text": "Not a report of this job."}
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.get(name)
+        rep, _ = _find_report(st, run_at) if isinstance(st, dict) else (None, [])
+        view = clean_report(rep, now) if rep else None
+        action = next((a for a in (view or {}).get("actions") or [] if a["id"] == action_id), None)
+        if action is None or not action.get("draft"):
+            return {"ok": False, "gone": True, "text": "That draft is gone (a newer report replaced it)."}
+        if action["state"] != "open":
+            return {"ok": False, "gone": True, "text": f"{action['label']!r} is {action['state']}: nothing to rewrite."}
+        n = int(_num(st.get("decision_seq"))) + 1
+        decision = {"n": n, "run_at": run_at, "action": action["id"], "label": action["label"], "kind": NUDGE,
+                    "text": text, "draft": action["draft"], "at": now, "by": by, "status": "pending"}
+        if action.get("for"):
+            decision["for"] = action["for"]
+        if view.get("summary"):
+            decision["summary"] = view["summary"]
+        st["decision_seq"] = n
+        st["decisions"] = (clean_decisions(st.get("decisions")) + [decision])[-DECISIONS_KEPT:]
+        _write_state(home, state)
+    write_log(home, name, f"nudge #{n} on {action['label']!r}: {text}"[:300], now)
+    (spawn or _spawn)("deliver", name, str(n))
+    return {"ok": True, "decision": decision, "text": "Asked for a new draft."}
+
+
+def set_drafts(home: Path, name: str, actions, now: float | None = None) -> dict:
+    """A run rewrote drafts (cron_jobs action="redraft", actions=[{"id", "draft"}]): each replaces the draft of the
+    open action with that id in the job's latest report (the old one is kept in `drafts`), and the nudges asking for
+    it are done. Nothing is stored when one is not an open action with a draft."""
+    now = now or time.time()
+    if isinstance(actions, str):
+        try:
+            actions = json.loads(actions)
+        except ValueError:
+            actions = None
+    if not isinstance(actions, list) or not actions or not all(isinstance(a, dict) for a in actions):
+        return {"ok": False, "error": 'actions must be a list like [{"id": "a1", "draft": "<the new text>"}]'}
+    home = Path(home)
+    with _locked(home / (STATE_FILE + ".lock")):
+        state = _state_for_update(home)
+        st = state.get(name)
+        rep = st.get("report") if isinstance(st, dict) else None
+        if not isinstance(rep, dict):
+            return {"ok": False, "error": f"job {name!r} has no report"}
+        _, copies = _find_report(st, _num(rep.get("at")))
+        done = []
+        for a in actions:
+            text = clean_draft(a.get("draft"))
+            target = next((x for x in rep.get("actions") or [] if isinstance(x, dict) and x.get("id") == a.get("id")), None)
+            if not text or target is None or not target.get("draft") or target.get("state", "open") != "open":
+                ids = [x.get("id") for x in rep.get("actions") or [] if isinstance(x, dict) and x.get("draft")
+                       and x.get("state", "open") == "open"]
+                return {"ok": False, "error": f"nothing was stored: {a.get('id')!r} is not an open action with a draft "
+                                              f"(those with one: {', '.join(map(str, ids)) or 'none'}), or draft is empty"}
+            for copy in copies:
+                for x in copy.get("actions") or []:
+                    if isinstance(x, dict) and x.get("id") == target["id"]:
+                        x["drafts"] = ((x.get("drafts") or []) + [x["draft"]])[-DRAFTS_KEPT:]
+                        x["draft"] = text
+                        x["drafted_at"] = now
+            for d in clean_decisions(st.get("decisions")):
+                if d.get("kind") == NUDGE and d.get("action") == target["id"] and not d.get("result") \
+                        and _num(d.get("run_at")) == _num(rep.get("at")):
+                    d.update(status="done", result={"status": "ok", "message": "rewritten", "at": now})
+            done.append(target["id"])
+        _write_state(home, state)
+    write_log(home, name, f"redrafted {', '.join(done)}", now)
+    return {"ok": True, "name": name, "redrafted": done}
 
 
 def follow_up(home: Path, name: str, text: str | None, now: float | None = None, by: str = "user",
@@ -1986,6 +2104,17 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
             return text
         return " ".join((head + "The user wrote a long follow-up. Read it with: "
                          f"agent-tower cron decision {shlex.quote(name)} {d['n']}" + tail).split())
+    if d.get("kind") == NUDGE:
+        head = f"[redraft #{d['n']} · {name}] "
+        tail = (" Stage and send nothing: this is only the text. Answer with cron_jobs(action=\"redraft\", "
+                f"name={json.dumps(name)}, actions=[{{\"id\": {json.dumps(d.get('action'))}, \"draft\": \"<the whole new "
+                "text>\"}]); the user reads it in Tower control and stages it with a click.")
+        body = (f"The user asks for a new draft for {d.get('label')!r}: {d.get('text', '')}. Keep their style "
+                "(slack-style skill) and what the message must say.")
+        if full:
+            return " ".join((head + body + tail).split()) + "\n\nThe current draft:\n" + d.get("draft", "")
+        return " ".join((head + body + " Read the current draft with: "
+                         f"agent-tower cron decision {shlex.quote(name)} {d['n']}." + tail).split())
     head = f"[action #{d['n']} · {name}] "
     if d.get("action") == OTHER:
         body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
@@ -1993,11 +2122,19 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
         body = f"You chose: {d.get('label')}." + (f" Instruction: {d['instruction']}" if d.get("instruction") else "") \
             + (f" The user's note: {d['text']}" if d.get("text") else "") \
             + (f" It yields a {d['yields']}: report url= a link where the user can open and inspect it (for a Slack "
-               "draft: the permalink of the thread or channel it waits in)." if d.get("yields") else "")
+               "draft: the permalink of the thread or channel it waits in)." if d.get("yields") else "") \
+            + (" The user read and approved the text: stage exactly it, word for word, no rewording." if d.get("draft")
+               else "")
     tail = (" This click is the user's go for exactly that, nothing more. When it is done, report again with "
             f'cron_jobs(action="report", name={json.dumps(name)}, …, url="<a link to what you made or changed, e.g. '
             'the Slack thread with the draft, the PR; if there is one>").')
     text = " ".join((head + body + tail).split())
+    if d.get("draft"):   # its line breaks matter, and a newline typed into the input box would submit it
+        if full:
+            return text + "\n\nThe text to stage:\n" + d["draft"]
+        return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}, with a draft the user approved. Read "
+                          f"it and the instruction with: agent-tower cron decision {shlex.quote(name)} {d['n']}"
+                          + tail).split())
     if full or len(text) <= TYPED_MAX:
         return text
     return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}. Read the whole decision with: "
@@ -2348,7 +2485,16 @@ def cli(cfg, args) -> int:
             out = {"ok": False, "text": "not a click"}
         else:
             out = choose(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""),
-                         text=click.get("text"), confirm=click.get("confirm") is True)
+                         text=click.get("text"), confirm=click.get("confirm") is True, draft=click.get("draft"))
+    elif action == "nudge":   # "Shorter", "Say no", … on a draft in Tower control: {"run", "action", "text"} on stdin
+        try:
+            click = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            click = None
+        out = nudge(cfg.home, args.name or "", click.get("run"), str(click.get("action") or ""), click.get("text")) \
+            if isinstance(click, dict) else {"ok": False, "text": "not a nudge"}
+    elif action == "redraft":   # the run's new drafts: --actions '[{"id": "a1", "draft": "…"}]'
+        out = set_drafts(cfg.home, args.name or "", args.actions)
     elif action == "mute":   # 🔕 in Tower control: {"key" (none: the job), "minutes" (0: unmute), "change"} on stdin
         try:
             m = json.loads(sys.stdin.read() or "{}")

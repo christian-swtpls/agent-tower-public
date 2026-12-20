@@ -455,3 +455,24 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 /* A job's action types, in its details */
 .tc-types { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .tc-type { padding: 1px 8px; border: 1px solid #3c424c; border-radius: 6px; cursor: help; }
+
+/* A draft the run wrote (an action's draft): the text to read, edit, rewrite with a nudge, and stage. */
+.tc-need-drafts { flex-wrap: wrap; }
+.tc-need-below { flex-basis: 100%; padding-left: 20px; }
+.tc-draft { margin: 6px 0 4px; padding: 8px 10px; border: 1px solid #3c424c; border-left: 3px solid #8fd18a;
+  border-radius: 8px; background: #15191e; font-size: 13px; }
+.tc-draft-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 6px; font-size: 12px; }
+.tc-draft-title { font-weight: 600; color: #c9d1d9; }
+.tc-draft-text { white-space: pre-wrap; overflow-wrap: anywhere; color: #e6edf3; line-height: 1.45; }
+.tc-draft-old { opacity: .5; }
+.tc-draft-edit { display: block; width: 100%; box-sizing: border-box; min-height: 4em; resize: vertical; font: inherit;
+  line-height: 1.45; color: #e6edf3; background: #0e1116; border: 1px solid #338ced; border-radius: 6px; padding: 6px 8px; }
+.tc-draft-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.tc-draft-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; }
+.tower-control button.tc-chip { padding: 2px 9px; font-size: 12px; border-radius: 999px; border: 1px solid #3c424c;
+  background: transparent; color: #c9d1d9; cursor: pointer; }
+.tower-control button.tc-chip:hover:not(:disabled) { border-color: #8fd18a; color: #e6edf3; }
+.tower-control button.tc-chip:disabled { opacity: .45; cursor: default; }
+.tc-draft-ask { display: flex; gap: 6px; margin-top: 6px; }
+.tc-draft-ask input { flex: 1; min-width: 0; }
+.tc-now-item .tc-draft { margin-top: 8px; }

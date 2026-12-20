@@ -273,7 +273,7 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
               actions: list[dict] | None = None, digest: str | None = None, url: str | None = None,
               agent_key: str | None = None) -> dict:
     """Scheduled jobs of this tower (Tower control, the browser bar's logo tab), for "every morning do X".
-    action: list | add | remove | pause | unpause | report | notes.
+    action: list | add | remove | pause | unpause | report | notes | redraft.
     report: at the END of every scheduled run, always with all three parts: name (the job), status ok | warn | fail,
     message (the short: one line, cut at 200 characters), summary (a few lines on what this run did and found) and
     notes: the handover for the next run, which starts as a fresh session and gets only these notes (state of things,
@@ -298,6 +298,10 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     types; its runs then report actions as {"type": "draft", "for": "<item>", "instruction": "<only the specifics>"}.
     url: a link to what this run made or changed (the Slack thread holding a draft, a PR), shown with the report and
     on the choice it carried out.
+    A do action that yields a message carries "draft": the whole text, written now in the user's style, so they read
+    and edit it in Tower control before choosing; their click stages exactly that text ("[action #N · job] … approved
+    it": read it with `agent-tower cron decision`). redraft: when the user asks for a new version ("[redraft #N · job]
+    … shorter"), answer with actions=[{"id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
     e.g. cron_jobs(action="report", name="morning board", status="warn", message="2 cards stale", summary="…",
     notes="…", digest="2 cards are stale\nStale:\n- NEW Q1 plan, no update for 9 days\n- Hiring, 4 days"). A run's prompt names its job. The report shows on the job's card in Tower control; warn and fail flag
     the Cron tab until an ok report.
@@ -333,6 +337,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
         if out.get("ok") and out["report"].get("actions"):
             push.spawn("cron", name, repr(out["report"]["at"]))   # the top actions as notification buttons
         return out
+    if action == "redraft":
+        return cron.set_drafts(cfg.home, name, actions)
     if action == "notes":
         if not any(j.name == name for j in cron.load_jobs()[0]):
             return {"ok": False, "error": f"no valid job named {name!r}"}

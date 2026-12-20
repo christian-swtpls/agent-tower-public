@@ -548,3 +548,92 @@ def test_an_edit_keeps_the_job_in_its_place(cfg, jobs, tmp_path):
     cron.add_job("later", "0 9 * * *", "p", folder=str(tmp_path))
     cron.add_job("hi", "0 7 * * *", "edited", folder=str(tmp_path))
     assert [j.name for j in cron.load_jobs()[0]] == ["hi", "later"]
+
+
+# ---- drafts: written by the run, read, edited, rewritten and staged in Tower control -----------------------------------
+
+DRAFTED = [{"label": "Draft a reply to Alessio", "kind": "do", "instruction": "Stage a Slack draft in thread X.",
+            "yields": "draft", "for": "Alessio", "draft": "yep - on it\nwill send numbers by tomorrow"},
+           {"label": "Drop", "kind": "dismiss"}]
+
+
+def test_a_do_action_carries_its_draft_with_line_breaks(cfg, jobs):
+    rep = reported(cfg, actions=DRAFTED)["report"]
+    assert rep["actions"][0]["draft"] == "yep - on it\nwill send numbers by tomorrow"
+    assert "draft" not in rep["actions"][1]   # only a do action has one
+    long = [{**DRAFTED[0], "draft": "x" * (cron.DRAFT_MAX + 50)}]
+    assert len(reported(cfg, actions=long, at=1200.0)["report"]["actions"][0]["draft"]) == cron.DRAFT_MAX
+
+
+def test_staging_an_edited_draft_keeps_both_texts_and_the_typed_line_points_to_it(cfg, jobs):
+    reported(cfg, actions=DRAFTED)
+    calls, spawn = spawned()
+    out = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=spawn, draft="yep - on it\nfriday latest")
+    d = out["decision"]
+    assert out["ok"] and d["draft"] == "yep - on it\nfriday latest" and d["drafted"].endswith("by tomorrow")
+    typed = cron.decision_message("hi", d)
+    assert "\n" not in typed and "agent-tower cron decision hi 1" in typed and "approved" in typed
+    full = cron.decision_message("hi", d, full=True)
+    assert full.endswith("The text to stage:\nyep - on it\nfriday latest") and "word for word" in full
+    same = cron.choose(cfg.home, "hi", 1100.0, "a2", now=1201.0, spawn=spawn)["decision"]
+    assert "draft" not in same
+    assert "stage exactly this text" in cron.decisions_text(cron.read_state(cfg.home)["hi"])
+
+
+def test_unedited_draft_is_staged_as_written(cfg, jobs):
+    reported(cfg, actions=DRAFTED)
+    d = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=spawned()[1])["decision"]
+    assert d["draft"].endswith("by tomorrow") and "drafted" not in d
+
+
+def test_a_nudge_asks_for_a_new_draft_and_redraft_replaces_it(cfg, jobs):
+    reported(cfg, actions=DRAFTED)
+    calls, spawn = spawned()
+    out = cron.nudge(cfg.home, "hi", 1100.0, "a1", "shorter", now=1200.0, spawn=spawn)
+    d = out["decision"]
+    assert out["ok"] and d["kind"] == cron.NUDGE and d["text"] == "shorter, fewer words" and calls == [("deliver", "hi", "1")]
+    typed = cron.decision_message("hi", d)
+    assert typed.startswith("[redraft #1 · hi]") and 'action="redraft"' in typed
+    assert "Stage and send nothing" in typed
+    assert cron.decision_message("hi", d, full=True).endswith("The current draft:\n" + DRAFTED[0]["draft"])
+    st = cron.read_state(cfg.home)["hi"]
+    assert all(a["state"] == "open" for a in st["report"]["actions"])   # a nudge chooses nothing
+    # a report in between (the run's answer) gives no result to the nudge: it is not a do choice
+    bad = cron.set_drafts(cfg.home, "hi", [{"id": "a2", "draft": "x"}], now=1300.0)
+    assert not bad["ok"] and "a1" in bad["error"]
+    out = cron.set_drafts(cfg.home, "hi", json.dumps([{"id": "a1", "draft": "on it - friday"}]), now=1300.0)
+    assert out["ok"] and out["redrafted"] == ["a1"]
+    st = cron.read_state(cfg.home)["hi"]
+    for rep in (st["report"], st["runs"][-1]["report"]):
+        a = rep["actions"][0]
+        assert a["draft"] == "on it - friday" and a["drafts"] == [DRAFTED[0]["draft"]]
+    nudged = cron.find_decision(cfg.home, "hi", 1)
+    assert nudged["status"] == "done" and nudged["result"]["message"] == "rewritten"
+    # staging now stages the new text
+    staged = cron.choose(cfg.home, "hi", 1100.0, "a1", now=1400.0, spawn=spawn)["decision"]
+    assert staged["draft"] == "on it - friday"
+
+
+def test_a_nudge_on_a_chosen_or_draftless_action_is_refused(cfg, jobs):
+    reported(cfg, actions=DRAFTED)
+    calls, spawn = spawned()
+    assert not cron.nudge(cfg.home, "hi", 1100.0, "a2", "shorter", spawn=spawn)["ok"]
+    assert not cron.nudge(cfg.home, "hi", 1100.0, "a1", "  ", spawn=spawn)["ok"]
+    cron.choose(cfg.home, "hi", 1100.0, "a1", now=1200.0, spawn=spawn)
+    out = cron.nudge(cfg.home, "hi", 1100.0, "a1", "shorter", spawn=spawn)
+    assert not out["ok"] and "chosen" in out["text"]
+
+
+def test_a_fresh_run_is_told_about_a_pending_nudge(cfg, jobs):
+    reported(cfg, actions=DRAFTED)
+    cron.nudge(cfg.home, "hi", 1100.0, "a1", "say no", now=1200.0, spawn=spawned()[1])
+    text = cron.decisions_text(cron.read_state(cfg.home)["hi"])
+    assert "asked to rewrite the draft" in text and "say no" in text and "stage nothing" in text
+
+
+def test_a_draft_job_asks_its_runs_to_write_drafts(cfg, jobs, tmp_path):
+    types = [{"type": "draft", "label": "Draft a reply", "kind": "do", "yields": "draft", "instruction": "Slack draft only."}]
+    cron.add_job("hi", "0 8 * * *", "say hi", folder=str(tmp_path), actions=types)
+    assert "pass it as draft=" in cron.report_how("hi")
+    rep = reported(cfg, actions=[{"type": "draft", "for": "Alessio", "instruction": "thread X", "draft": "yep"}])["report"]
+    assert rep["actions"][0]["draft"] == "yep" and rep["actions"][0]["yields"] == "draft"

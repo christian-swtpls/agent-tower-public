@@ -45,6 +45,7 @@
   let deleting = null       // the job whose row asks "Delete it?"
   const summariesOpen = new Set()   // jobs whose report summary is unfolded (kept across redraws)
   let choosing = {}         // job name -> { other: bool, text, stale: {action, text}, busy, note } of its actions
+  let drafting = {}         // "job\taction id" -> { editing, text (the user's edit), other (own nudge open), ask, busy, note }
   let asking = {}           // job name -> { open: bool, text, busy, note, listening } of its "Follow up…"
   let recognition = null    // the running dictation (one at a time)
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition   // missing: no 🎤, the keyboard's own dictation still works
@@ -788,7 +789,7 @@
     const all = (job.report?.actions ?? []).filter(a => (item.actions ?? []).includes(a.id))
     if (!all.length) return null
     const c = choosing[job.name] ?? {}
-    const open = all.filter(a => a.state === 'open')
+    const open = all.filter(a => a.state === 'open' && !a.draft)   // a draft is staged from its block (draftBlocks)
     const done = all.filter(a => a.state === 'chosen')
     const id = job.name + '\t' + item.key
     const btn = a => h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
@@ -800,6 +801,7 @@
     const source = all.find(a => a.url && a.kind !== 'link')
     // What the first button will do, so "Draft a reply" says which reply: the instruction's gist, one line.
     const gist = open[0]?.instruction ? open[0].instruction.replace(/^.*?\bGist:\s*/i, '').split(/(?<=\.)\s/)[0] : ''
+    if (!open.length && !done.length && !source) return null
     return h('span', { class: 'tc-row-acts' },
       source ? extLink(source.url, sourceWord(source)) : null,
       done.map(a => {
@@ -817,17 +819,89 @@
           onclick: stop(() => { menuOpen = null; choose(job, a) }) }, shortLabel(a.label, item.key)))) : null) : null,
       gist ? h('span', { class: 'tc-row-gist', title: open[0].instruction }, '→ ' + gist) : null)
   }
+  // A draft written by the run (an action's `draft`): the text itself, to read, edit or have rewritten before it is
+  // staged. "Stage" chooses the action with the text as shown; a nudge ("Shorter", "Say no", own words) asks the run
+  // for a new version (cron nudge), which replaces the text when it comes (cron redraft). Nothing is sent to anyone.
+  const NUDGE_CHIPS = [['shorter', 'Shorter'], ['warmer', 'Warmer'], ['direct', 'More direct'], ['no', 'Say no'],
+    ['angle', 'Other angle']]
+  const nudgeOf = (job, a) => (job.decisions ?? []).find(d => d.kind === 'nudge' && d.action === a.id && d.run_at === job.report?.at)
+  function draftBlocks(job, ids, place) {
+    return (job.report?.actions ?? []).filter(a => ids.includes(a.id) && a.draft && a.state === 'open')
+      .map(a => draftBlock(job, a, place))
+  }
+  function draftBlock(job, a, place) {
+    const key = job.name + '\t' + a.id
+    const d = drafting[key] ?? {}
+    const field = `dr-${place}-${key}`
+    const text = d.text ?? a.draft
+    const edited = d.text !== undefined && d.text !== a.draft
+    const nudged = nudgeOf(job, a)
+    const rewriting = nudged && choiceRunning(nudged) && !nudged.result
+    const busy = Boolean(d.busy || (choosing[job.name] ?? {}).busy) || rewriting
+    const set = fields => { Object.assign(drafting[key] ??= {}, fields); draw() }
+    const body = d.editing
+      ? h('textarea', { class: 'tc-draft-edit', 'data-field': field, value: text, rows: Math.min(12, text.split('\n').length + 1),
+        'aria-label': 'Edit the draft', oninput: event => { (drafting[key] ??= {}).text = event.target.value } })
+      : h('div', { class: 'tc-draft-text' + (rewriting ? ' tc-draft-old' : '') }, text)
+    const chips = h('span', { class: 'tc-draft-chips' }, NUDGE_CHIPS.map(([k, label]) => h('button', { type: 'button',
+      class: 'tc-chip', disabled: busy, title: 'Ask the run for a new version: ' + label.toLowerCase(),
+      onclick: stop(() => sendNudge(job, a, k)) }, label)),
+      h('button', { type: 'button', class: 'tc-chip', disabled: busy, 'aria-expanded': String(Boolean(d.other)),
+        onclick: stop(() => { set({ other: !d.other }); view.querySelector(`[data-field="${CSS.escape(field + '-ask')}"]`)?.focus() }) }, 'Other…'))
+    const ask = d.other ? h('form', { class: 'tc-draft-ask', onsubmit: event => { event.preventDefault()
+      const words = (drafting[key]?.ask || '').trim(); if (words) sendNudge(job, a, words) } },
+      h('input', { 'data-field': field + '-ask', value: d.ask || '', placeholder: 'How should it change? e.g. "mention Friday"',
+        autocomplete: 'off', oninput: event => { (drafting[key] ??= {}).ask = event.target.value } }),
+      h('button', { type: 'submit', class: 'tc-btn tc-small', disabled: busy }, 'Rewrite')) : null
+    return h('div', { class: 'tc-draft', onclick: event => event.stopPropagation() },
+      h('div', { class: 'tc-draft-head' }, h('span', { class: 'tc-draft-title' }, '✏️ Draft' + (a.for ? ' · ' + a.for : '')),
+        edited ? h('span', { class: 'tc-muted' }, ' · edited') : null,
+        a.drafts?.length ? h('span', { class: 'tc-muted', title: 'Earlier versions:\n\n' + a.drafts.join('\n\n—\n\n') }, ` · v${a.drafts.length + 1}`) : null,
+        rewriting ? h('span', { class: 'tc-muted' }, ' · ', h('span', { class: 'tc-spin', 'aria-label': 'rewriting' }), ' rewriting: ' + nudged.text + '…') : null,
+        nudged?.result && !rewriting && !edited && a.drafted_at >= nudged.result.at - 1 ? h('span', { class: 'tc-muted' }, ' · rewritten: ' + nudged.text) : null),
+      body,
+      h('div', { class: 'tc-draft-bar' },
+        h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', disabled: busy || !text.trim(),
+          title: 'Stage this text as a Slack draft (never sent): ' + (a.instruction || ''),
+          onclick: stop(async () => { await choose(job, a, { draft: text }); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
+          'Stage in Slack'),
+        d.editing ? button('Done', stop(() => set({ editing: false })), 'tc-small')
+          : button('Edit', stop(() => { set({ editing: true }); view.querySelector(`[data-field="${CSS.escape(field)}"]`)?.focus() }), 'tc-small'),
+        edited ? button('Undo edit', stop(() => set({ text: undefined, editing: false })), 'tc-small') : null,
+        chips),
+      ask, d.note ? h('p', { class: 'tc-muted tc-act-note' }, d.note) : null)
+  }
+  async function sendNudge(job, a, how) {
+    const key = job.name + '\t' + a.id
+    const d = drafting[key] ??= {}
+    if (d.busy) return
+    Object.assign(d, { busy: true, note: '' })
+    draw()
+    try {
+      const result = await call({ action: 'nudge', name: job.name, job: { run: job.report.at, action: a.id, text: how } })
+      data = result
+      loadError = ''
+      const choice = result.choice || {}
+      if (choice.ok) Object.assign(d, { other: false, ask: '', text: undefined, editing: false })
+      else d.note = choice.text || 'Not sent.'
+    } catch (failure) {
+      d.note = String(failure.message || failure)
+    }
+    d.busy = false
+    markLogo()
+    draw()
+  }
   function needsYouSection() {
     const jobs = data?.jobs ?? []
     const rows = []
     const muted = []
-    const row = (job, key, mutedBy, dot, word, msg, link) => {
-      const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
+    const row = (job, key, mutedBy, dot, word, msg, link, below) => {
+      const li = h('li', { class: 'tc-need' + (mutedBy ? ' tc-need-muted' : '') + (below?.length ? ' tc-need-drafts' : '') }, h('span', { class: 'tc-dot tc-dot-' + dot, 'aria-hidden': 'true' }),
         h('b', {}, job?.name ?? word.name), h('span', { class: 'tc-need-word tc-report-' + (dot === 'failed' ? 'fail' : dot) }, word.text ?? word),
         h('span', { class: 'tc-need-msg', title: msg }, msg), link,
         !job ? null : mutedBy ? h('span', { class: 'tc-need-until' }, '🔕 ' + muteWords(mutedBy),
           button('Unmute', stop(() => setMute(job.name, mutedBy.job ? null : key, { minutes: 0 })), 'tc-small'))
-          : muteControl(job, key))
+          : muteControl(job, key), below?.length ? h('div', { class: 'tc-need-below' }, below) : null)
       ;(mutedBy ? muted : rows).push(li)
     }
     for (const job of jobs) {
@@ -846,7 +920,8 @@
       }
       for (const item of job.waiting ?? []) {
         row(job, item.key, jobMute || item.muted, 'warn', item.new ? 'new' : 'waiting', item.text,
-          [rowActions(job, item), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')])
+          [rowActions(job, item), h('button', { type: 'button', class: 'tc-link', onclick: () => showJob(job.name) }, 'show')],
+          jobMute || item.muted ? null : draftBlocks(job, item.actions ?? [], 'need'))
       }
     }
     for (const t of cronTabs.filter(t => t.needs_input)) {
@@ -960,6 +1035,7 @@
         return h('li', { class: 'tc-now-item' + (fresh ? ' tc-now-new' : '') + (muted ? ' tc-now-item-muted' : '') },
           fresh ? h('span', { class: 'tc-now-badge' }, 'NEW') : null, plain,
           waiting ? rowActions(job, waiting) : null,
+          waiting && !muted ? draftBlocks(job, waiting.actions ?? [], 'now') : null,
           muted ? h('span', { class: 'tc-now-muted' }, '🔕 muted ' + muteWords(muted) + ' · ',
             h('button', { type: 'button', class: 'tc-link', onclick: stop(() => setMute(job.name, key, { minutes: 0 })) }, 'Unmute')) : null)
       }
@@ -1001,7 +1077,8 @@
     draw()
     try {
       const result = await call({ action: 'choose', name: job.name,
-        job: { run: job.report.at, action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm) } })
+        job: { run: job.report.at, action: action.id, text: extra.text || '', confirm: Boolean(extra.confirm),
+          ...(extra.draft !== undefined ? { draft: extra.draft } : {}) } })
       data = result
       loadError = ''
       const choice = result.choice || {}
@@ -1009,7 +1086,7 @@
       else {
         c.stale = null
         c.note = choice.ok ? '' : choice.text || ''   // a choice made shows as "You chose …"; a refusal says why
-        if (choice.ok) { c.other = false; c.text = '' }
+        if (choice.ok) { c.other = false; c.text = ''; delete drafting[job.name + '\t' + action.id] }
       }
     } catch (failure) {
       c.note = String(failure.message || failure)
@@ -1037,8 +1114,9 @@
       h('summary', {}, h('b', {}, 'Summary'), h('span', { class: 'tc-muted' }, ' ' + firstLine)),
       h('pre', {}, rep.summary)) : null
     const label = a => a.kind === 'link' ? a.label + ' ↗' : a.label
+    const drafts = draftBlocks(job, actions.map(a => a.id), 'card')
     const buttons = anyOpen ? h('div', { class: 'tc-act-buttons' },
-      actions.filter(a => a.state === 'open' || a.state === 'expired').map(a => h('button', {
+      actions.filter(a => (a.state === 'open' && !a.draft) || a.state === 'expired').map(a => h('button', {
         type: 'button', class: 'tc-btn tc-act-btn' + (a.primary ? ' tc-primary' : '') + (a.kind === 'dismiss' ? ' tc-act-dismiss' : ''),
         disabled: a.state === 'expired' || Boolean(c.busy),
         title: a.state === 'expired' ? 'Too late: expired ' + when(a.until * 1000)
@@ -1065,7 +1143,7 @@
     const gone = !open.length && !chosen.length && actions.length && !wrote.length
       ? h('p', { class: 'tc-muted tc-act-note' }, actions.every(a => a.state === 'expired') ? 'Its actions expired.' : 'Its actions were closed by a newer report.') : null
     return [h('div', { class: 'tc-act' + (rep.at < lastRun ? ' tc-report-old' : '') },
-      summary, buttons, other, stale, done, gone,
+      summary, drafts, buttons, other, stale, done, gone,
       c.note ? h('p', { class: 'tc-muted tc-act-note' }, c.note) : null), followUp(job)]
   }
 

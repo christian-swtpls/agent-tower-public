@@ -170,11 +170,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cron", help="scheduled jobs that open or resume agent tabs (no action: run the scheduler "
                                     "alone; the Tower home pane runs it otherwise)")
     p.add_argument("action", nargs="?", choices=("list", "add", "save", "rm", "pause", "unpause", "run", "queue", "next",
-                                                    "peek", "notes", "report", "choose", "followup", "mute", "deliver", "decision"),
+                                                    "peek", "notes", "report", "choose", "followup", "mute", "deliver", "decision",
+                                                    "nudge", "redraft"),
                    help="save: a job as JSON on stdin (old_name renames); next EXPR: its next runs; "
                         "peek NAME: its session's screen or last turns; notes NAME: print its handover notes, or "
                         "set them from stdin (empty clears); report NAME --status …: a run's outcome; "
-                        "choose NAME: a click on a suggested action, as JSON on stdin; mute NAME: {key, minutes, change} on stdin; decision NAME N: show one")
+                        "choose NAME: a click on a suggested action, as JSON on stdin; mute NAME: {key, minutes, change} on stdin; decision NAME N: show one; "
+                        "nudge NAME: rewrite a draft, JSON on stdin; redraft NAME --actions: a run's new drafts")
     p.add_argument("name", nargs="?")
     p.add_argument("extra", nargs="?", help="deliver, decision: the decision's number")
     p.add_argument("--status", help="report: ok, warn or fail")
@@ -182,7 +184,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--summary", help="report: a few lines on what the run did and found")
     p.add_argument("--digest", help="report: the current state for the user (first line a headline)")
     p.add_argument("--url", help="report: a link to what the run made or changed (a Slack thread, a PR)")
-    p.add_argument("--actions", help="report: suggested actions as a JSON list (see the cron_jobs tool)")
+    p.add_argument("--actions", help="report: suggested actions as a JSON list (see the cron_jobs tool); redraft: "
+                   "[{id, draft}]")
     p.add_argument("--notes", help="report: the handover notes for the next run")
     p.add_argument("--when", help="cron expression in local time: minute hour day-of-month month day-of-week")
     p.add_argument("--prompt")
