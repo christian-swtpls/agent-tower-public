@@ -513,3 +513,10 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-muted-foot .tc-muted { font-size: 12px; }
 .tc-card .tc-row-gist { display: none; }   /* the button's tooltip says what the agent will do */
 .tc-card-bar .tc-row-acts { flex: 0 1 auto; }
+.tc-card { cursor: pointer; }
+.tc-card-open { cursor: default; }
+.tc-card-what { -webkit-line-clamp: 1; }
+.tc-card-open .tc-card-what { -webkit-line-clamp: 3; }
+.tc-card-bar-compact { border-top: 0; padding-top: 2px; }
+.tc-card-more { font-size: 12px; }
+.tc-card:not(.tc-card-open):hover { border-color: #4b5262; }

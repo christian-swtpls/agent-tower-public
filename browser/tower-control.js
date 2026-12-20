@@ -967,7 +967,15 @@
   }
   // Deadline first, then new, then oldest; working and done after what is the user's move.
   const cardRank = f => (f.state === 'open' ? 0 : 3e12) + (f.by ? f.by : 1e12 + (f.new ? 0 : 1e11) + (f.raised_at ?? 0))
+  const cardsOpen = new Set()   // cards the user opened (job \t focuson id); closed is the compact view
   function focusonCard(job, f) {
+    const key = job.name + '\t' + f.id
+    const opened = cardsOpen.has(key) || f.state === 'done'
+    const toggle = event => {
+      if (event.target.closest('button, a, input, textarea, details, .tc-draft')) return   // a click on a control is its own
+      opened ? cardsOpen.delete(key) : cardsOpen.add(key)
+      draw()
+    }
     const subject = nameOf(f)
     const age = f.raised_at ? ago(f.raised_at) : ''
     const late = f.by && f.by * 1000 - Date.now() < 24 * 3600 * 1000
@@ -985,13 +993,29 @@
         openTabOf(job) ? goLink(openTabOf(job), 'see the run') : null)
     } else if (f.state === 'done') {
       bar = h('div', { class: 'tc-card-bar' }, evidence(job, f))
+    } else if (!opened) {   // compact: the first action, Done, and a hint of what opens
+      const first = (f.actions ?? []).find(a => a.state === 'open')
+      const draft = (f.actions ?? []).some(a => a.state === 'open' && a.draft)
+      bar = h('div', { class: 'tc-card-bar tc-card-bar-compact' },
+        first && !first.draft ? h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act' + (first.kind === 'do' ? ' tc-primary' : ''),
+          title: first.label + (first.instruction ? '\nAn agent does: ' + first.instruction : ''),
+          onclick: stop(async () => { await choose(job, f, first); if ((choosing[job.name] ?? {}).stale) showJob(job.name) }) },
+          shortLabel(first.label, subject) + (first.kind === 'link' ? ' ↗' : '')) : null,
+        draft ? h('button', { type: 'button', class: 'tc-btn tc-small tc-primary', onclick: stop(() => { cardsOpen.add(key); draw() }) },
+          '✏️ Read draft') : null,
+        h('button', { type: 'button', class: 'tc-btn tc-small tc-row-act tc-act-resolve',
+          title: 'Done: you handled it yourself. It comes back only if something new happens.',
+          onclick: stop(() => choose(job, f, { id: 'resolve', label: 'Done', kind: 'resolve' }, { confirm: true })) }, '✓ Done'),
+        h('span', { class: 'tc-grow' }),
+        h('span', { class: 'tc-card-more tc-muted' }, 'more ▾'))
     } else {
       bar = h('div', { class: 'tc-card-bar' }, rowActions(job, f, { links: false }), h('span', { class: 'tc-grow' }),
         muteControl(job, f.id),
         h('button', { type: 'button', class: 'tc-menu-btn', title: 'The patrol: Something else…, Follow up…, its runs',
           'aria-label': 'Open the patrol', onclick: () => showJob(job.name) }, '⋯'))
     }
-    return h('article', { class: 'tc-card tc-card-' + f.state + (f.error ? ' tc-card-failed' : '') + (f.new ? ' tc-card-new' : '') },
+    return h('article', { class: 'tc-card tc-card-' + f.state + (f.error ? ' tc-card-failed' : '') + (f.new ? ' tc-card-new' : '')
+        + (opened ? ' tc-card-open' : ''), onclick: toggle },
       h('header', { class: 'tc-card-head' },
         h('button', { type: 'button', class: 'tc-link tc-card-patrol', onclick: () => showJob(job.name) }, job.name),
         subject ? h('span', { class: 'tc-card-subject' }, ' · ' + subject) : null,
@@ -1000,11 +1024,12 @@
         f.new ? h('span', { class: 'tc-now-badge' }, 'NEW') : null,
         age ? h('span', { class: 'tc-muted' }, age) : null),
       h('p', { class: 'tc-card-what' }, f.what),
-      f.why ? h('p', { class: 'tc-card-why' }, f.why) : null,
+      opened && f.why ? h('p', { class: 'tc-card-why' }, f.why) : null,
       f.state === 'open' && f.error ? h('p', { class: 'tc-focuson-error' }, '⚠ failed: ' + f.error + ' · try again') : null,
-      f.state === 'open' ? draftBlocks(job, f, 'need') : null,
+      opened && f.state === 'open' ? draftBlocks(job, f, 'need') : null,
       bar,
-      links.length && f.state !== 'done' ? h('footer', { class: 'tc-card-links' }, links) : null)
+      opened && links.length && f.state !== 'done' ? h('footer', { class: 'tc-card-links' }, links,
+        h('span', { class: 'tc-grow' }), f.state === 'open' ? h('span', { class: 'tc-card-more tc-muted' }, 'less ▴') : null) : null)
   }
   const linkWord = url => /slack\.com/.test(url) ? 'thread ↗' : /github\.com\/.*\/pull\//.test(url) ? 'PR ↗'
     : /console\.aws/.test(url) ? 'console ↗' : 'open ↗'
