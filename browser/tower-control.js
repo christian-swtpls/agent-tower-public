@@ -933,19 +933,15 @@
       if (jobMute) continue
       for (const f of shown.filter(f => f.state === 'open')) { cards.push([job, f]); counted++ }
       for (const f of job.focusons ?? []) {
-        if (f.state === 'working') cards.push([job, f])
-        else if (f.state === 'done' && f.shown) {
-          if (Date.now() / 1000 - (f.done_at ?? 0) < DONE_CARD_S) { cards.push([job, f]); landing(f) } else doneToday++
-        }
+        if (f.state === 'working') cards.push([job, f])   // done ones are not here: they live under their patrol
       }
     }
     if (countOnly) return counted
     // Always on top, so it is clear at a glance whether anything waits; empty, it is one quiet line.
     cards.sort(([, a], [, b]) => cardRank(a) - cardRank(b))
-    const foot = muted.length || doneToday ? h('div', { class: 'tc-muted-foot' },
+    const foot = muted.length ? h('div', { class: 'tc-muted-foot' },
       muted.length ? h('button', { type: 'button', class: 'tc-link', 'aria-expanded': String(showMuted),
         onclick: () => { showMuted = !showMuted; draw() } }, `🔕 ${muted.length} muted · ${showMuted ? 'hide' : 'show'}`) : null,
-      doneToday ? h('span', { class: 'tc-muted' }, `${muted.length ? ' · ' : ''}✓ ${doneToday} done this hour (under its patrol)`) : null,
       showMuted ? h('ul', { class: 'tc-need-list' }, muted) : null) : null
     return h('section', { class: 'tc-needs' + (cards.length ? '' : ' tc-needs-none') },
       h('div', { class: 'tc-head' }, h('h2', {}, 'Waiting on you'),
