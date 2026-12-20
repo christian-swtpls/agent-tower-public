@@ -1015,7 +1015,7 @@
           'aria-label': 'Open the patrol', onclick: () => showJob(job.name) }, '⋯'))
     }
     return h('article', { class: 'tc-card tc-card-' + f.state + (f.error ? ' tc-card-failed' : '') + (f.new ? ' tc-card-new' : '')
-        + (opened ? ' tc-card-open' : ''), onclick: toggle },
+        + (opened ? ' tc-card-expanded' : ''), onclick: toggle },
       h('header', { class: 'tc-card-head' },
         h('button', { type: 'button', class: 'tc-link tc-card-patrol', onclick: () => showJob(job.name) }, job.name),
         subject ? h('span', { class: 'tc-card-subject' }, ' · ' + subject) : null,
