@@ -961,7 +961,11 @@
     const parts = [needsYouSection(), head]
     if (loadError) parts.push(h('p', { class: 'tc-form-error' }, loadError))
     if (editing && !editing.name) parts.push(form())
-    parts.push(jobs.length ? h('ul', { class: 'tc-jobs' }, jobs.map(jobRow)) : h('div', { class: 'tc-empty' },
+    // Most open focusons first, then the ones with any in play (muted, working, done), then the file's order.
+    const inPlay = j => (j.focusons ?? []).filter(f => f.shown).length
+    const ordered = jobs.map((j, i) => [j, i]).sort(([a, i], [b, k]) =>
+      (b.waiting ?? 0) - (a.waiting ?? 0) || inPlay(b) - inPlay(a) || i - k).map(([j]) => j)
+    parts.push(jobs.length ? h('ul', { class: 'tc-jobs' }, ordered.map(jobRow)) : h('div', { class: 'tc-empty' },
       'No patrols yet. Add one here, ask a session ("every weekday at 8, …": the cron_jobs tool), or run ',
       h('code', {}, 'agent-tower cron add'), '.'))
     if (data?.problems?.length) {
