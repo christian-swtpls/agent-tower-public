@@ -11,6 +11,10 @@ A ping rule (`ping_rules`) says when a session wants a push:
 session_key '*' applies the rule to every session. Hooks never send anything themselves: they start a detached
 `agent-tower push check|fire` so a slow push service can never hold up a session.
 
+Questions (`ask_user`, questions.py) push without a rule: kind `question`, once per set of new questions, with no
+buttons. The message carries `panel: "questions"` (and `&panel=questions` in its URL), so a tap opens that tab with
+its questions panel open, also when the user had closed it.
+
 Buttons (at most two; Chrome on Android and macOS shows them, Safari and iOS don't, so every push must make sense
 without them). The service worker posts a tap to the browser terminal, which runs `agent-tower push button`:
   allow / deny  answer the permission prompt the push is about: Enter on its preselected "1. Yes", or Esc. Only
@@ -354,10 +358,11 @@ def _buttons(conn, session_key: str | None, kind: str, body: str, whole: bool, l
 def notify(conn, home: Path, body: str, *, title: str | None = None, session_key: str | None = None,
            kind: str = "manual", force: bool = False, post=_post, now: float | None = None,
            buttons: list[str] | None = None, url: str | None = None, actions: list | None = None,
-           about: str | None = None, cron: str | None = None) -> dict:
+           about: str | None = None, cron: str | None = None, panel: str | None = None) -> dict:
     """Push one notification to every subscribed device, unless rate limits say no (force skips them).
     `buttons`: up to two labels the agent offers (see the module doc); other pushes get theirs by kind.
-    `url`: a page of the tower a tap opens instead of the terminal (confirm.py)."""
+    `url`: a page of the tower a tap opens instead of the terminal (confirm.py).
+    `panel`: a panel of the tab a tap opens as well ("questions")."""
     now = now or time.time()
     body = " ".join(str(body or "").split())
     whole = len(body) <= BODY_LIMIT
@@ -401,11 +406,15 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
         url = "/?arg=" + urllib.parse.quote(where["session"])
     if where.get("window"):
         url += "#window=" + urllib.parse.quote(where["window"], safe="@")
+        if panel:
+            url += "&panel=" + urllib.parse.quote(panel)
     message = {"title": title, "body": body, "url": page or url, "tag": f"{session_key or 'tower'}:{kind}" + (f":{page}" if page else ""),
                "window": where.get("window"), "session": where.get("session"), "id": row,
                "actions": [{"action": action, "title": label} for action, label in actions]}
     if cron:
         message["cron"] = cron
+    if panel:
+        message["panel"] = panel
     try:
         result = send_all(conn, home, message, post=post)
     except BaseException:
@@ -422,8 +431,9 @@ def _record(conn, session_key: str | None, kind: str, body: str, now: float, out
     if not session_key:
         return
     try:
-        target = inbox.latest(conn, session_key, (*inbox.BLOCKING, inbox.QUESTIONS) if kind == "input" else ("turn_done",)) \
-            if kind in ("input", "done") else None
+        target = inbox.latest(conn, session_key, (*inbox.BLOCKING, inbox.QUESTIONS) if kind == "input"
+                              else (inbox.QUESTIONS,) if kind == "question" else ("turn_done",)) \
+            if kind in ("input", "done", "question") else None
         if target is not None:
             conn.execute("UPDATE notifications SET push=? WHERE id=?", (outcome, target["id"]))
         else:
@@ -756,6 +766,25 @@ def after_hook(conn, key: str, ev: str, p: dict, ts: float) -> None:
     rule = rule_for(conn, key, kind)
     if rule is not None:
         spawn("check", key, kind, repr(ts), repr(rule["delay_s"]))
+
+
+def question_push(conn, home: Path, key: str, body: str, *, post=_post, now: float | None = None) -> dict:
+    """The push for questions a session just asked (`ask_user`): only while its set is still open, so questions
+    withdrawn before the detached worker got here ping nobody. No buttons; a tap opens the questions panel."""
+    try:
+        still_open = conn.execute("SELECT 1 FROM question_sets WHERE session_key=? AND state='open'",
+                                  (key,)).fetchone()
+    except sqlite3.OperationalError:
+        still_open = None
+    if not still_open:
+        return {"ok": False, "sent": 0, "reason": "the questions are no longer open"}
+    return notify(conn, home, body, session_key=key, kind="question", post=post, now=now, actions=[],
+                  panel="questions")
+
+
+def after_questions(key: str, body: str) -> None:
+    """Called by ask_user when it added questions: push them from a detached worker, so the tool returns at once."""
+    spawn("question", key, body[:BODY_LIMIT])
 
 
 def after_report(conn, key: str, kind: str, detail: str) -> None:
