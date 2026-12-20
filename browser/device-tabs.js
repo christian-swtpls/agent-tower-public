@@ -16,9 +16,9 @@
       <p class="device-message" hidden></p>
     </div>
     <div class="device-controls">
-      <button type="button" data-key="back" title="Back" aria-label="Back">◁</button>
-      <button type="button" data-key="home" title="Home" aria-label="Home">○</button>
-      <button type="button" data-key="recents" title="Recent apps" aria-label="Recent apps">▢</button>
+      <button type="button" data-key="back" title="Back" aria-label="Back"></button>
+      <button type="button" data-key="home" title="Home" aria-label="Home"></button>
+      <button type="button" data-key="recents" title="Recent apps" aria-label="Recent apps"></button>
       <input class="device-text" type="text" placeholder="Type here; Enter sends" aria-label="Type on the device"
              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
       <span class="device-info"></span>
@@ -28,6 +28,8 @@
   const message = view.querySelector('.device-message')
   const text = view.querySelector('.device-text')
   const info = view.querySelector('.device-info')
+  for (const [key, icon] of [['back', 'chev-left'], ['home', 'circle'], ['recents', 'square']])
+    view.querySelector(`[data-key="${key}"]`).append(TowerIcons.icon(icon))
 
   const tabs = new Map()   // device id -> its tab button
   let known = []           // the devices from the last /devices
@@ -69,7 +71,7 @@
         bar.insertBefore(button, tabsEnd)
       }
       const label = '📱 ' + device.name
-      if (button.textContent !== label) button.textContent = label
+      TowerIcons.set(button, label)
       button.title = [device.desc || device.model, device.server ? `via ${device.server}` : device.serial,
         device.holder ? `In use by ${device.holder}` : ''].filter(Boolean).join('\n')
       button.classList.toggle('phone-device-held', Boolean(device.holder))

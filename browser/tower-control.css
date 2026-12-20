@@ -323,8 +323,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-group-runs li { display: flex; gap: 10px; padding: 2px 0; }
 .tc-runlog .tc-head { gap: 14px; }
 .tc-runlog-toggle { color: #c9d1d9; text-decoration: none; }
-.tc-runlog-toggle::before { content: '▸ '; color: #9aa3b0; }
-.tc-runlog-toggle[aria-expanded="true"]::before { content: '▾ '; }
+.tc-runlog-toggle::before { color: #9aa3b0; }   /* the chevron: icons.css */
 .tc-runlog-all { font-size: 13px; }
 @media (max-width: 760px) {   /* name and status on top, the message below, the schedule last */
   .tc-job-line { grid-template-columns: 10px minmax(0, 1fr) max-content 32px; row-gap: 2px; }
@@ -349,8 +348,7 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-act-summary summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: #c9d1d9; }
 .tc-act-summary summary::-webkit-details-marker { display: none; }
-.tc-act-summary summary::before { content: '▸ '; color: #9aa3b0; }
-.tc-act-summary[open] summary::before { content: '▾ '; }
+.tc-act-summary summary::before { color: #9aa3b0; }   /* the chevron: icons.css */
 .tc-act-summary[open] summary .tc-muted { display: none; }
 .tc-act-summary pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 system-ui, sans-serif;
   color: #d6dbe1; background: #0f1216; border: 1px solid #262b33; border-radius: 8px; padding: 8px 12px; }

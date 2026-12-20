@@ -665,7 +665,7 @@ def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_pa
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -894,7 +894,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -1197,7 +1197,7 @@ def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(
     assert act({"action": "new", "window": "@1", "agent": "jupyter", "name": "a;b"})[0] == HTTPStatus.BAD_REQUEST
     assert act({"action": "new", "window": "@1", "agent": "jupyter"})[0] == HTTPStatus.OK
     new_window = next(call for call in tmux if call[0] == "new-window")
-    assert new_window[new_window.index("-n") + 1] == "📓 Jupyter"
+    assert new_window[new_window.index("-n") + 1] == "Jupyter"
     web = next(call for call in tmux if call[:1] == ("set-option",) and "@web" in call)[-1]
     token = web.split("token=")[1]
     assert web == f"/apps/41234/lab?token={token}" and len(token) == 32

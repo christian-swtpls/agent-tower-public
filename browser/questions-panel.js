@@ -124,7 +124,9 @@
   function render() {
     const scroll = panel.querySelector('.questions-list')?.scrollTop ?? 0
     const failed = current.state === 'failed'
-    const close = button('✕', 'questions-close', () => api.close())
+    const close = button('', 'questions-close', () => api.close())
+    close.append(TowerIcons.icon('x'))
+    close.setAttribute('aria-label', 'Close')
     close.title = failed ? 'Close' : 'Close, keep my answers'
     close.setAttribute('aria-label', close.title)
     if (stepped()) {

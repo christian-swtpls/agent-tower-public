@@ -12,8 +12,10 @@
   const inputs = make('p', { className: 'dagu-inputs', hidden: true })   // what this run was started with: which one it is
   const words = make('div', {})
   words.append(title, inputs, status)
-  const full = make('a', { textContent: 'Full page ↗', target: '_blank', rel: 'noopener' })
-  const shut = make('button', { type: 'button', className: 'questions-close', textContent: '✕', title: 'Close, keep the workflow' })
+  const full = make('a', { textContent: 'Full page ', target: '_blank', rel: 'noopener' })
+  full.append(TowerIcons.icon('external'))
+  const shut = make('button', { type: 'button', className: 'questions-close', title: 'Close, keep the workflow' })
+  shut.append(TowerIcons.icon('x'))
   shut.setAttribute('aria-label', shut.title)
   const bar = make('header', {})
   bar.append(words, full, shut)
@@ -419,11 +421,12 @@
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ` ${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`)
+      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
       if (ended) {
-        const away = make('button', { type: 'button', className: 'dagu-away', textContent: '✕', title: 'Put this run away' })
+        const away = make('button', { type: 'button', className: 'dagu-away', title: 'Put this run away' })
+        away.append(TowerIcons.icon('x'))
         away.setAttribute('aria-label', `Put ${short.get(r.id)} away`)
         away.addEventListener('click', () => dismiss(r))
         item.append(away)

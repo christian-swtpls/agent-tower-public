@@ -63,7 +63,7 @@
     }
     for (const child of children.flat()) {
       if (child === null || child === undefined || child === false) continue
-      el.append(child instanceof Node ? child : String(child))
+      el.append(child instanceof Node ? child : TowerIcons.text(String(child)))   // marks (✓ ↗ 🔕 …) as icons
     }
     return el
   }
@@ -731,12 +731,12 @@
   function changesSection() {
     const home = info.home
     if (!home) return h('div', {}, pending('home'))
-    const marks = { '✚': 'added', '✱': 'changed', '✖': 'removed' }
+    const marks = { '+': 'added', '~': 'changed', '×': 'removed', '✚': 'added', '✱': 'changed', '✖': 'removed' }
     const source = text => h('span', { class: 'tc-source tc-source-' + (text === 'seed' ? 'seed' : text === 'tower' ? 'tower' : 'local') }, text)
     return h('div', {},
       card('Skills', `changed in the last ${home.days} days`, (home.skills ?? []).length ? h('table', { class: 'tc-log' },
         h('tbody', {}, home.skills.map(s => h('tr', {},
-          h('td', {}, ago(s.ts)), h('td', {}, h('span', { class: 'tc-kind' + (s.mark === '✚' ? ' tc-kind-started' : s.mark === '✖' ? ' tc-kind-failed' : '') }, marks[s.mark] || s.mark)),
+          h('td', {}, ago(s.ts)), h('td', {}, h('span', { class: 'tc-kind' + (marks[s.mark] === 'added' ? ' tc-kind-started' : marks[s.mark] === 'removed' ? ' tc-kind-failed' : '') }, marks[s.mark] || s.mark)),
           h('td', {}, h('b', {}, s.skill)), h('td', {}, source(s.source)), h('td', { class: 'tc-muted' }, s.subject)))))
         : h('p', { class: 'tc-muted' }, 'none')),
       card('Other changes', 'seed commits, tower updates, memory notes', (home.changes ?? []).length ? h('table', { class: 'tc-log' },
@@ -1614,7 +1614,7 @@
     return h('form', { class: 'tc-form', onsubmit: event => { event.preventDefault(); save() } },
       h('h3', {}, editing.name ? `Edit “${editing.name}”` : 'New patrol'),
       field('name', 'Name', h('input', { 'data-field': 'name', value: draft.name, oninput: set('name'), required: true, maxLength: 40, autocomplete: 'off' })),
-      field('when', 'Schedule (cron: minute hour day month weekday)',
+      field('when', 'Schedule (minute hour day month weekday)',
         h('input', { 'data-field': 'when', value: draft.when, autocomplete: 'off', spellcheck: false,
           oninput: event => { draft.when = event.target.value; checkWhen() } }), hint),
       h('label', {}, 'What it does', mode),

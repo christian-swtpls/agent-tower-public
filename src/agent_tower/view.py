@@ -22,16 +22,16 @@ from . import codex_panes
 from .config import Config
 
 STATUS_STYLE = {
-    "working": ("▶", "bold green"),
+    "working": ("●", "bold green"),
     "waiting": ("◆", "bold yellow"),
-    "blocked": ("■", "bold red"),
-    "stale": ("⚠", "bold magenta"),
-    "dead": ("✗", "bold red"),
+    "blocked": ("!", "bold red"),
+    "stale": ("!", "bold magenta"),
+    "dead": ("×", "bold red"),
     "idle": ("○", "cyan"),
     "background": ("◐", "green"),
     "starting": ("◌", "blue"),
     "completed": ("✓", "dim green"),
-    "failed": ("✗", "red"),
+    "failed": ("×", "red"),
     "unknown": ("?", "dim"),
 }
 

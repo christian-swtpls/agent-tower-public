@@ -327,7 +327,7 @@ def test_push_shows_the_top_actions_and_a_tap_chooses(cfg, jobs, conn):
     out = push.cron_push(conn, cfg.home, "hi", 1100.0, post=svc)
     assert out["ok"]
     msg = json.loads(decrypt(svc.calls[0][1], key, auth))
-    assert msg["title"] == "⏰ hi" and msg["cron"] == "hi" and msg["url"] == "/#cron=hi"
+    assert msg["title"] == "◷ hi" and msg["cron"] == "hi" and msg["url"] == "/#cron=hi"
     assert msg["body"] == "Cristina: offers 900"   # one focuson opened: its what
     # primary first; the link needs a page, so it is left to the card
     assert [a["title"] for a in msg["actions"]] == ["Decline all", "Reply yes to Cristina"]
@@ -776,7 +776,7 @@ def test_work_on_it_opens_a_session_takes_it_off_the_board_and_its_report_makes_
     typed = []
     def fake(*args):
         if args[0] == "new-window":
-            assert "-d" not in args and "⏰ Jason" in args
+            assert "-d" not in args and "◷ Jason" in args
             return "@9\t%9"
         typed.append(args)
         return ""

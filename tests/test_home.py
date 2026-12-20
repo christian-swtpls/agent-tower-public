@@ -25,7 +25,7 @@ def test_skills_and_changes_come_from_the_repos(tmp_path):
     (p.claude / "skills").mkdir(parents=True)
     (p.claude / "skills" / "pingme").symlink_to(repo / "skills" / "pingme")
     [skill] = home.skill_changes(p, time.time())
-    assert (skill["mark"], skill["skill"], skill["subject"], skill["source"]) == ("✚", "pingme", "pingme: script",
+    assert (skill["mark"], skill["skill"], skill["subject"], skill["source"]) == ("+", "pingme", "pingme: script",
                                                                                  "seed")
     changes = home.other_changes(p, time.time())
     assert [(c["source"], c["kind"], c["text"]) for c in changes] == [("seed", "memory", "memory: x"),
@@ -69,7 +69,7 @@ def test_tower_skills_take_their_history_from_the_code_checkout(tmp_path):
     (p.claude / "skills").mkdir(parents=True)
     (p.claude / "skills" / "delegate").symlink_to(live / "skills" / "delegate")
     [skill] = home.skill_changes(p, time.time())
-    assert (skill["mark"], skill["skill"], skill["subject"], skill["source"]) == ("✚", "delegate",
+    assert (skill["mark"], skill["skill"], skill["subject"], skill["source"]) == ("+", "delegate",
                                                                                  "delegate: only with a yes", "tower")
 
 
@@ -86,7 +86,7 @@ def test_a_renamed_skill_shows_as_removed_and_added(tmp_path):
     (p.claude / "skills").mkdir(parents=True)
     (p.claude / "skills" / "side-plan").symlink_to(repo / "skills" / "side-plan")
     rows = {r["skill"]: r["mark"] for r in home.skill_changes(p, time.time())}
-    assert rows == {"side-plan": "✚", "plan": "✖"}
+    assert rows == {"side-plan": "+", "plan": "×"}
 
 
 def test_repos_show_branch_and_uncommitted_files(tmp_path):
@@ -130,7 +130,7 @@ def test_needs_you_leaves_out_patrol_tabs(conn, monkeypatch):
     key = {r["session_id"]: r["key"] for r in conn.execute("SELECT key, session_id FROM agents")}
     conn.execute("UPDATE agents SET tmux_pane='%1' WHERE session_id='mine'")
     conn.execute("UPDATE agents SET tmux_pane='%2' WHERE session_id='patrol'")
-    names = {key["mine"]: "econ", key["patrol"]: home.CLOCK + " slack-actions"}
+    names = {key["mine"]: "econ", key["patrol"]: home.CLOCKS[0] + " slack-actions"}
     monkeypatch.setattr("agent_tower.push.tab_of", lambda conn, k: {"name": names[k], "window": "@" + names[k][:1]})
     # a patrol's turns reach the user through its focusons, not Overview's Needs you
     assert [n["session_key"] for n in home.needs_you(conn)] == [key["mine"]]

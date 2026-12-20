@@ -28,7 +28,7 @@
       <button type="button" class="phone-tab-danger" data-action="close-learnings" data-key="l" aria-keyshortcuts="L" hidden><span>Close with learnings…</span><kbd>L</kbd></button>
       <button type="button" class="phone-tab-danger" data-action="close" data-key="x" aria-keyshortcuts="X"><span>Close tab…</span><kbd>X</kbd></button>
     </div>
-    <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P" hidden><span>🔔 Notifications on this device</span><kbd>P</kbd></button>
+    <button type="button" data-action="notify" data-key="p" aria-keyshortcuts="P" hidden><span>Notifications on this device</span><kbd>P</kbd></button>
     <button type="button" class="phone-tab-danger" data-action="close-group" data-key="g" aria-keyshortcuts="G" hidden><span>Close group…</span><kbd>G</kbd></button>
   </div>
   <form class="phone-tab-rename" hidden>
@@ -41,7 +41,7 @@
     <div class="phone-tab-voice-field">
       <textarea id="phone-tab-new-name" rows="1" maxlength="48" autocomplete="off" placeholder="Optional"></textarea>
       <button type="button" class="phone-tab-mic" aria-pressed="false" aria-label="Speak into this field"
-        title="Speak" hidden>🎤</button>
+        title="Speak" hidden></button>
     </div>
     <p class="phone-tab-new-hint" aria-live="polite" hidden></p>
     <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
@@ -49,7 +49,7 @@
       <button type="button" data-agent="codex" data-key="x" aria-keyshortcuts="Control+Alt+X" aria-pressed="false"><span>Codex</span><kbd>X</kbd></button>
       <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="false"><span>OpenCode</span><kbd>O</kbd></button>
       <button type="button" data-agent="shell" data-key="s" aria-keyshortcuts="Control+Alt+S" aria-pressed="false"><span>Shell</span><kbd>S</kbd></button>
-      <button type="button" data-agent="sandboxes" data-key="k" aria-keyshortcuts="Control+Alt+K" aria-pressed="false" aria-expanded="false" hidden><span>📦 Sandboxes</span><kbd>K</kbd></button>
+      <button type="button" data-agent="sandboxes" data-key="k" aria-keyshortcuts="Control+Alt+K" aria-pressed="false" aria-expanded="false" hidden><span>Sandboxes</span><kbd>K</kbd></button>
       <button type="button" data-agent="browser" data-key="b" aria-keyshortcuts="Control+Alt+B" aria-pressed="false"><span>Browser</span><kbd>B</kbd></button>
       <button type="button" data-agent="jupyter" data-key="j" aria-keyshortcuts="Control+Alt+J" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page"><span>Jupyter</span><kbd>J</kbd></button>
       <button type="button" data-agent="resume" data-key="r" aria-keyshortcuts="Control+Alt+R" aria-pressed="false"><span>Resume</span><kbd>R</kbd></button>
@@ -81,7 +81,7 @@
   <dl>
     <dt>1 … 9</dt><dd>Go to the 1st … 9th tab</dd>
     <dt>J / K</dt><dd>Previous / next tab</dd>
-    <dt>`</dt><dd>🌐 Chrome tab, and back</dd>
+    <dt>`</dt><dd>Chrome tab, and back</dd>
     <dt>␣ / M</dt><dd>This tab's menu</dd>
     <dt>N</dt><dd>New tab after this one; then C Claude, X Codex, O OpenCode, S Shell… and 1 … 9 the model (the keys on its buttons)</dd>
     <dt>Q</dt><dd>This tab's questions for you: open or close them, or ask the agent for its open ones</dd>
@@ -92,7 +92,7 @@
     <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
-  <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press 🎤, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
+  <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press the mic, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
   <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
 </dialog>
 <dialog class="phone-tab-menu phone-load" aria-labelledby="phone-load-title">
@@ -117,7 +117,7 @@
   const keyboard = document.createElement('button')
   keyboard.type = 'button'
   keyboard.className = 'phone-terminal-keyboard'
-  keyboard.textContent = '⌨'
+  keyboard.replaceChildren(TowerIcons.icon('keyboard'))
   keyboard.hidden = true
   // Each page is pinned to a tmux session by its URL (?arg=name, passed on by ttyd -a).
   const requestedSession = new URLSearchParams(location.search).getAll('arg')[0] || null
@@ -157,7 +157,7 @@
     const changed = side !== sideTabs()
     document.body.classList.toggle('tabs-side', side)
     layout.hidden = !wideScreen.matches
-    layout.textContent = side ? '⬒' : '◧'
+    layout.replaceChildren(TowerIcons.icon(side ? 'layout-top' : 'layout-left'))
     layout.title = side ? 'Put the tabs on top' : 'List the tabs at the left'
     layout.setAttribute('aria-label', layout.title)
     if (changed) window.dispatchEvent(new Event('resize'))   // the terminal refits
@@ -250,7 +250,7 @@
   const statusClose = document.createElement('button')
   statusClose.type = 'button'
   statusClose.className = 'phone-status-close'
-  statusClose.textContent = '✕'
+  statusClose.replaceChildren(TowerIcons.icon('x'))
   statusClose.title = 'Dismiss'
   statusClose.setAttribute('aria-label', 'Dismiss')
   statusRow.append(statusDot, status, statusClose)
@@ -313,8 +313,8 @@
     newName.style.height = 'auto'
     newName.style.height = `${Math.min(newName.scrollHeight + 2, 160)}px`   // + the 1px borders
     newHint.hidden = !takesPrompt() || !text
-    newHint.textContent = isPrompt(text) ? `✨ Prompt: ${agentName()} starts on it, AI names the tab`
-      : `Name: the tab is called “${text}”`
+    TowerIcons.set(newHint, isPrompt(text) ? `✨ Prompt: ${agentName()} starts on it, AI names the tab`
+      : `Name: the tab is called “${text}”`)
   }
   const agentButtons = { [Symbol.iterator]: () => newForm.querySelectorAll('[data-agent]')[Symbol.iterator]() }
   const boxSlot = newForm.querySelector('.phone-tab-boxes')
@@ -361,13 +361,13 @@
       row.title = box.problem ? `Can't start: ${box.problem}` : `Runs in Docker: ${box.image}`
       const badge = document.createElement('span')
       badge.className = 'phone-tab-resume-tool is-box'
-      badge.textContent = '📦'
+      badge.replaceChildren(TowerIcons.icon('box'))
       const label = document.createElement('span')
       label.className = 'phone-tab-resume-label'
       label.textContent = box.label
       const meta = document.createElement('span')
       meta.className = 'phone-tab-resume-meta'
-      meta.textContent = box.problem ? `⚠ ${box.problem}` : `${box.image} · ${box.command}`
+      TowerIcons.set(meta, box.problem ? `⚠ ${box.problem}` : `${box.image} · ${box.command}`)
       row.append(badge, label, meta)
       return row
     }))
@@ -678,7 +678,7 @@
     const index = windows.findIndex(window => window.id === id)
     if (index < 0) return
     menuId = id
-    menu.querySelector('h2').textContent = windows[index].name
+    menu.querySelector('h2').textContent = TowerIcons.name(windows[index].name)
     // Phones have no hover, so the tab's model (its hover text on desktop) shows here too.
     const model = menu.querySelector('.phone-tab-model')
     model.textContent = windows[index].models?.join(' · ') ?? ''
@@ -746,7 +746,7 @@
     if (!menu.open) return
     menu.querySelector('h2').textContent = 'New tab'
     const where = menu.querySelector('.phone-tab-model')
-    where.textContent = `After “${active.name}”, in its folder`
+    where.textContent = `After “${TowerIcons.name(active.name)}”, in its folder`
     where.hidden = false
     options.querySelector('[data-action="new-form"]').click()
   }
@@ -987,7 +987,7 @@
       confirmGroup.querySelector('.phone-tab-group-count').textContent = String(group.length)
       confirmGroup.querySelector('.phone-tab-group-list').replaceChildren(...group.map(window => {
         const item = document.createElement('li')
-        item.textContent = window.index + ' ' + window.name
+        item.textContent = window.index + ' ' + TowerIcons.name(window.name)
         return item
       }))
       setMenuMode('close-group')
@@ -1217,7 +1217,7 @@
         const label = document.createElement('span')
         const grip = document.createElement('span')
         grip.className = 'phone-tab-grip'
-        grip.textContent = '⠿'
+        grip.replaceChildren(TowerIcons.icon('grip'))
         grip.title = 'Drag to reorder'
         grip.setAttribute('aria-hidden', 'true')
         const dot = document.createElement('span')
@@ -1235,7 +1235,7 @@
       button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
       button.setAttribute('aria-label', home ? 'Tower home' : '')
       if (!home) button.removeAttribute('aria-label')
-      const label = home ? '' : window.index + ' ' + window.name
+      const label = home ? '' : window.index + ' ' + TowerIcons.name(window.name)
       const title = button.firstElementChild
       if (home && !title.querySelector('.phone-tab-logo')) {
         const logo = document.createElement('img')
@@ -1244,9 +1244,18 @@
         logo.alt = ''
         title.replaceChildren(logo)
       } else if (!home && title.firstChild?.nodeValue !== label) {
-        title.replaceChildren(label, title.querySelector('.phone-tab-count') ?? '', title.querySelector('small') ?? '',
-          title.querySelector('.phone-tab-doing') ?? '')
+        title.replaceChildren(label, title.querySelector('.phone-tab-mark') ?? '', title.querySelector('.phone-tab-count') ?? '',
+          title.querySelector('small') ?? '', title.querySelector('.phone-tab-doing') ?? '')
       }
+      // A scheduled (cron) tab: the clock after its name, which tmux carries as a mark in front of it.
+      let mark = title.querySelector('.phone-tab-mark')
+      if (!home && window.cron && !mark) {
+        mark = document.createElement('span')
+        mark.className = 'phone-tab-mark'
+        mark.append(TowerIcons.icon('clock', 'Scheduled'))
+        title.firstChild.after(mark)
+      }
+      if (mark && (home || !window.cron)) mark.remove()
       // What runs now, from hooks: tool calls and background shells (⚙), subagents (🤖).
       const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
         .filter(Boolean).join(' ')
@@ -1254,9 +1263,9 @@
       if (count && !badge) {
         badge = document.createElement('span')
         badge.className = 'phone-tab-count'
-        title.firstChild.after(badge)
+        ;(title.querySelector('.phone-tab-mark') ?? title.firstChild).after(badge)
       }
-      if (badge && badge.textContent !== count) badge.textContent = count
+      if (badge) TowerIcons.set(badge, count)
       if (badge && !count) badge.remove()
       const runningLines = window.running ?? []
       if (badge) badge.title = runningLines.join('\n')
@@ -1268,7 +1277,7 @@
         title.append(doing)
       }
       if (doing && home) doing.remove()
-      else if (doing && doing.textContent !== (window.doing || '\u00a0')) doing.textContent = window.doing || '\u00a0' 
+      else if (doing) TowerIcons.set(doing, window.doing || '\u00a0') 
       // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
       const model = (window.models ?? []).map(name => name.replace(/^Claude /, '')).join(' · ')
       let small = title.querySelector('small')
@@ -1278,7 +1287,7 @@
         small = document.createElement('small')
         title.insertBefore(small, title.querySelector('.phone-tab-doing'))
       }
-      if (small && small.textContent !== sub) small.textContent = sub
+      if (small) TowerIcons.set(small, sub)
       if (small && !sub) small.remove()
       if (window.active) button.setAttribute('aria-current', 'page')
       else button.removeAttribute('aria-current')
@@ -1413,7 +1422,7 @@
   // Our own title: the tab you are on and the session, never the terminal's (ttyd copies the shell's title).
   function baseTitle() {
     const place = document.body.classList.contains('chrome-mode') ? 'Chrome'
-      : windows.find(window => window.active)?.name
+      : TowerIcons.name(windows.find(window => window.active)?.name ?? '') || undefined
     return [place, baseSession, 'Agent Tower'].filter(Boolean).join(' · ')
   }
   function showAttention() {
@@ -1522,8 +1531,9 @@
   // which opens the tab. Not offered in Resume (its box searches as you type), nor in browsers without it (Firefox).
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
   const mic = newForm.querySelector('.phone-tab-mic')
+  mic.append(TowerIcons.icon('mic'))
   const voiceField = newForm.querySelector('.phone-tab-voice-field')
-  const listeningHint = '🎤 Listening… tap 🎤 or the box to stop'
+  const listeningHint = '🎤 Listening… tap the mic or the box to stop'
   let listening   // the running session (see startSpeech) while the microphone is on
   let lastSession   // the latest session, which may still send its last words after it was stopped
   const speechErrors = {
@@ -1608,7 +1618,7 @@
       newName.selectionStart = newName.selectionEnd = before.length + text.length
       session.written = newName.value
       newName.dispatchEvent(new Event('input'))
-      if (listening === session) { newHint.hidden = false; newHint.textContent = listeningHint }
+      if (listening === session) { newHint.hidden = false; TowerIcons.set(newHint, listeningHint) }
     }
     recognition.onerror = event => {
       if (listening === session && speechErrors[event.error]) feedback.textContent = speechErrors[event.error]
@@ -1631,7 +1641,7 @@
     feedback.textContent = ''
     showListening()
     newHint.hidden = false
-    newHint.textContent = listeningHint
+    TowerIcons.set(newHint, listeningHint)
     navigator.vibrate?.(15)
   }
   if (Recognition) {
@@ -1702,7 +1712,7 @@
   const sessionMic = document.createElement('button')
   sessionMic.type = 'button'
   sessionMic.className = 'phone-terminal-mic'
-  sessionMic.textContent = '🎤'
+  sessionMic.replaceChildren(TowerIcons.icon('mic'))
   sessionMic.title = 'Speak to this tab (Control + Option + V)'
   sessionMic.setAttribute('aria-label', 'Speak to this tab')
   sessionMic.setAttribute('aria-pressed', 'false')
@@ -1718,8 +1728,8 @@
   window.syncBell = () => {
     const words = menu.querySelector('[data-action="notify"] span')?.textContent || ''
     const on = words.includes('Turn off')
-    bell.textContent = on ? '🔔' : '🔕'
-    bell.title = words.replace(/^\S+\s*/, '')
+    bell.replaceChildren(TowerIcons.icon(on ? 'bell' : 'bell-off'))
+    bell.title = words
     bell.setAttribute('aria-label', bell.title)
     bell.disabled = menu.querySelector('[data-action="notify"]').disabled
   }
@@ -1734,7 +1744,7 @@
     <textarea rows="2" maxlength="4000" placeholder="Speak, or type"></textarea>
     <p class="voice-panel-hint" aria-live="polite"></p>
     <div class="voice-panel-buttons">
-      <button type="button" data-voice="mic" aria-pressed="false">🎤</button>
+      <button type="button" data-voice="mic" aria-pressed="false" aria-label="Microphone"></button>
       <button type="button" data-voice="cancel">Cancel <kbd>Esc</kbd></button>
       <button type="button" data-voice="send" class="voice-panel-send">Send <kbd>Enter</kbd></button>
     </div>`
@@ -1743,6 +1753,7 @@
   const voiceHint = voicePanel.querySelector('.voice-panel-hint')
   const voiceTarget = voicePanel.querySelector('.voice-panel-target')
   const voiceMicButton = voicePanel.querySelector('[data-voice="mic"]')
+  voiceMicButton.append(TowerIcons.icon('mic'))
   const VOICE_HOLD_MS = 400
   const VOICE_IDLE_MS = 30000   // tap mode turns the microphone off after this long without words
   const voiceHelp = 'Pause, then say "send". Alone: "stop", "yes", "no", "next tab", "switch to …", "new tab …", "cancel".'
@@ -1763,7 +1774,7 @@
     voiceMicButton.setAttribute('aria-pressed', String(on))
     voiceMicButton.title = on ? 'Stop listening' : 'Listen again'
     const target = voiceWindow()
-    voiceTarget.textContent = `${on ? '🎤 Listening' : 'To'} · ${target?.name ?? 'this tab'}`
+    TowerIcons.set(voiceTarget, `${on ? '🎤 Listening' : 'To'} · ${TowerIcons.name(target?.name ?? 'this tab')}`)
     if (on) setStatus(`Listening → ${target?.name ?? 'this tab'}`, 'listening')
     else clearStatusOf('listening')
   }
@@ -1884,7 +1895,7 @@
     try {
       await voiceRequest({ voice: 'send', text })
       closeVoice()
-      flashStatus(`✓ Sent to ${voiceWindow()?.name ?? 'this tab'}`, 'ok')
+      flashStatus(`Sent to ${TowerIcons.name(voiceWindow()?.name ?? 'this tab')}`, 'ok')
     } catch (error) {
       voiceCommitted = voiceBox.value
       voiceHint.textContent = error.message
@@ -1894,7 +1905,7 @@
     try {
       await voiceRequest({ voice: kind })
       closeVoice()
-      flashStatus('✓ ' + done, 'ok')
+      flashStatus(done, 'ok')
     } catch (error) {
       voiceHint.textContent = error.message
     }
@@ -2135,7 +2146,7 @@
     const value = row => cpu ? row.cpu : row.mem_gb
     const text = row => cpu ? `${row.cpu.toFixed(1)}%` : gb(row.mem_gb)
     const part = row => cpu ? row.cpu : 100 * row.mem_gb / size
-    const shared = [{ ...loadData.chrome, name: '🌐 Chrome', sub: 'shared by all tabs' }]
+    const shared = [{ ...loadData.chrome, name: 'Chrome', sub: 'shared by all tabs' }]
     if (loadData.elsewhere) shared.push({ ...loadData.elsewhere, name: 'Tabs in other workspaces' })
     const rows = [...loadData.tabs.map(tab => ({ ...tab, sub: tab.here ? '' : `session ${tab.session}`, go: tab.here ? tab.id : null })), ...shared]
       .sort((a, b) => value(b) - value(a))
@@ -2306,10 +2317,10 @@
     const label = button.querySelector('span')
     if (!pushSupported) {
       button.disabled = true
-      label.textContent = window.isSecureContext ? '🔕 Notifications: not supported here'
-        : '🔕 Notifications need https (or localhost)'
+      label.textContent = window.isSecureContext ? 'Notifications: not supported here'
+        : 'Notifications need https (or localhost)'
       if (isIOS && window.isSecureContext) {
-        label.textContent = '🔕 Notifications: add this page to the Home Screen first'
+        label.textContent = 'Notifications: add this page to the Home Screen first'
       }
       return
     }
@@ -2327,7 +2338,7 @@
     }
     pushOn = Boolean(subscription) && Notification.permission === 'granted'
     button.disabled = false
-    label.textContent = pushOn ? '🔕 Turn off notifications on this device' : '🔔 Turn on notifications on this device'
+    label.textContent = pushOn ? 'Turn off notifications on this device' : 'Turn on notifications on this device'
   }
   function togglePush() {
     if (pushOn) return turnOffPush()
@@ -2426,7 +2437,7 @@
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'phone-pane-close'
-      button.textContent = '✕'
+      button.replaceChildren(TowerIcons.icon('x'))
       button.title = pane.agent ? `Close this pane (${pane.command})` : 'Close this pane'
       button.setAttribute('aria-label', button.title)
       button.style.left = `${screen.left + (pane.left + pane.width) * cellW}px`

@@ -371,15 +371,15 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
     title = (title or where.get("name") or "Agent Tower")[:80]
     # A cron job muted in Tower control (🔕): its runs' pushes wait until the mute ends.
     job = cron or next((n.strip()[1:].lstrip("\ufe0f").strip() for n in (where.get("name"), title)
-                        if n and n.strip().startswith("⏰")), None)
+                        if n and n.strip().startswith(("◷", "⏰"))), None)
     if job and not force and home is not None:
         from . import cron as cron_mod
         if cron_mod.job_muted(home, job, now):
-            _record(conn, session_key, kind, body, now, "muted: cron job muted in Tower control")
-            return {"ok": False, "sent": 0, "reason": f"cron job {job!r} is muted"}
+            _record(conn, session_key, kind, body, now, "muted: patrol muted in Tower control")
+            return {"ok": False, "sent": 0, "reason": f"patrol {job!r} is muted"}
     if not count_subscriptions(conn):
         _record(conn, session_key, kind, body, now, "off: no device")
-        return {"ok": False, "sent": 0, "reason": "no device has notifications on (tab menu → 🔔 Notifications)"}
+        return {"ok": False, "sent": 0, "reason": "no device has notifications on (tab menu → Notifications)"}
     # Check the limits and reserve the push_log row in one write transaction, so two detached workers started
     # together (a blocker plus status blocked, say) can't both pass the limits before either has logged.
     conn.execute("BEGIN IMMEDIATE")
@@ -709,7 +709,7 @@ def cron_push(conn, home: Path, job: str, run_at: float, post=_post) -> dict:
     opened = {f["id"]: f["what"] for f, a in pairs}
     body = (next(iter(opened.values())) if len(opened) == 1 else view.get("headline") or view["message"]
             or f"{len(opened)} focusons")
-    return notify(conn, home, body, title=f"⏰ {job}", kind="cron", post=post, actions=buttons,
+    return notify(conn, home, body, title=f"◷ {job}", kind="cron", post=post, actions=buttons,
                   about=json.dumps({"job": job, "run": view["at"], "acts": [[f["id"], a["id"]] for f, a in tapped]}),
                   cron=job, url="/#cron=" + urllib.parse.quote(job))
 

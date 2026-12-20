@@ -25,9 +25,12 @@
       else if (key.startsWith('on')) element.addEventListener(key.slice(2), value)
       else if (value !== undefined && value !== null && value !== false) element.setAttribute(key, value === true ? '' : value)
     }
-    element.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false))
+    // Text with marks (✕ ⏰ 🌐 …) is drawn with the Tower's icons.
+    element.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false)
+      .map(child => child instanceof Node ? child : TowerIcons.text(String(child))))
     return element
   }
+  const tabName = window => `${window.index} ${TowerIcons.name(window.name)}`
   const svg = (tag, attrs) => {
     const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
     for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value)
@@ -68,18 +71,18 @@
     const chrome = document.body.classList.contains('chrome-mode')
     const active = windows.find(window => window.active)
     if (chrome) {
-      currentName.textContent = '🌐 Chrome'
-      currentSub.textContent = 'Tap for sessions'
+      TowerIcons.set(currentName, '🌐 Chrome')
+      TowerIcons.set(currentSub, 'Tap for sessions')
       currentDot.dataset.state = ''
       current.className = 'pb-current'
     } else if (active && !active.home) {
-      currentName.textContent = `${active.index} ${active.name}`
-      currentSub.textContent = [model(active), active.doing || (active.needs_input ? active.line : '')].filter(Boolean).join(' · ') || STATE_WORDS[state(active)]
+      TowerIcons.set(currentName, (active.cron ? '⏰ ' : '') + tabName(active))
+      TowerIcons.set(currentSub, [model(active), active.doing || (active.needs_input ? active.line : '')].filter(Boolean).join(' · ') || STATE_WORDS[state(active)])
       currentDot.dataset.state = state(active)
       current.className = 'pb-current' + colorClass(active)
     } else {
-      currentName.textContent = 'Tower home'
-      currentSub.textContent = 'Tap for sessions'
+      TowerIcons.set(currentName, 'Tower home')
+      TowerIcons.set(currentSub, 'Tap for sessions')
       currentDot.dataset.state = ''
       current.className = 'pb-current'
     }
@@ -276,22 +279,22 @@
       h('div', { class: 'pb-switch', role: 'group', 'aria-label': 'Show' },
         h('button', { type: 'button', 'aria-pressed': 'true' }, `Sessions ${all.length}`),
         chromeTab ? h('button', { type: 'button', onclick: () => { grid.close(); chromeTab.click() } }, 'Chrome') : null,
-        cronTab ? h('button', { type: 'button', onclick: () => { grid.close(); cronTab.click() } }, 'Cron') : null),
+        cronTab ? h('button', { type: 'button', onclick: () => { grid.close(); cronTab.click() } }, 'Patrols') : null),
       h('button', { type: 'button', class: 'pb-done', onclick: () => grid.close() }, 'Done'))
     const needs = waiting.length ? [
       h('p', { class: 'pb-label pb-label-needs' }, `Needs you · ${waiting.length}`),
       ...waiting.map(window => h('div', { class: `pb-needs pb-state-${state(window)}` },
-        h('div', { class: 'pb-needs-top' }, h('strong', {}, `${window.index} ${window.name}`),
+        h('div', { class: 'pb-needs-top' }, h('strong', {}, tabName(window)),
           h('span', {}, window.long_wait ? 'a long time' : '')),
         h('p', {}, window.line || 'Needs your input'),
         h('pre', {}, (peeks[window.id] ?? []).slice(-4).join('\n')),
         h('button', { type: 'button', class: 'pb-go', onclick: () => pick(window.id) }, 'Open')))] : []
     const cards = all.map(window => {
       const card = h('button', { type: 'button', class: `pb-card pb-state-${state(window)}${colorClass(window)}`, 'aria-current': window.active ? 'page' : null,
-        'aria-label': `${window.index} ${window.name}, ${STATE_WORDS[state(window)]}` },
+        'aria-label': `${tabName(window)}, ${STATE_WORDS[state(window)]}` },
         h('span', { class: 'pb-card-head' }, h('span', { class: 'pb-dot', 'data-state': state(window), 'aria-hidden': 'true' }),
-          h('span', { class: 'pb-card-name' }, `${window.index} ${window.name}`),
-          h('span', { class: 'pb-card-x', role: 'button', tabindex: '-1', 'aria-label': `Close ${window.index} ${window.name}`, title: 'Close…' }, '✕')),
+          h('span', { class: 'pb-card-name' }, window.cron ? '⏰ ' : null, tabName(window)),
+          h('span', { class: 'pb-card-x', role: 'button', tabindex: '-1', 'aria-label': `Close ${tabName(window)}`, title: 'Close…' }, '✕')),
         h('span', { class: 'pb-card-peek', 'aria-hidden': 'true' }, (peeks[window.id] ?? []).join('\n')),
         h('span', { class: 'pb-card-foot' }, model(window) || (window.shell ? 'shell' : '')))
       card.dataset.window = window.id
@@ -375,7 +378,7 @@
         { ...byTab.rest, name: 'Everything else' }].sort((a, b) => b.mem_gb - a.mem_gb)
       for (const row of list.slice(0, 8)) {
         const name = windows.find(window => window.id === row.id)
-        const label = name ? `${name.index} ${name.name}` : row.name
+        const label = name ? tabName(name) : row.name
         rows.push(h(row.go ? 'button' : 'div', { type: row.go ? 'button' : null, class: 'pb-use-row',
           onclick: row.go ? () => { machine.close(); go(row.go) } : null },
           h('span', { class: 'pb-use-name' }, label), h('span', { class: 'pb-use-cpu' }, `${row.cpu.toFixed(1)}%`),
@@ -423,7 +426,7 @@
     bannerFor = tab
     banner.replaceChildren(
       h('div', { class: 'pb-banner-top' }, h('span', { class: 'pb-dot', 'data-state': state(tab), 'aria-hidden': 'true' }),
-        h('strong', {}, `${tab.index} ${tab.name}`),
+        h('strong', {}, tabName(tab)),
         h('button', { type: 'button', class: 'pb-banner-x', 'aria-label': 'Dismiss', onclick: hideBanner }, '✕')),
       h('p', {}, tab.line || 'Needs your input'),
       h('button', { type: 'button', class: 'pb-go', onclick: () => { hideBanner(); go(tab.id) } }, 'Open'))

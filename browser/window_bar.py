@@ -554,7 +554,7 @@ def windows(session, viewing=False):
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
-                           cron=name.lstrip().startswith(CRON_CLOCK),
+                           cron=name.lstrip().startswith(CRON_CLOCKS),
                            # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
                            cron_by_hand=by_hand == "1",
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
@@ -651,27 +651,28 @@ def group_tabs(tabs, window_panes, info):
     return ordered
 
 
-CRON_CLOCK = "⏰"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_CLOCK = "◷"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_CLOCKS = (CRON_CLOCK, "⏰")   # agent_tower.cron.CLOCKS: the older mark too
 CRON_TAB_MAX = 48          # agent_tower.cron.TAB_MAX
 
 
 def cron_tab_name(job):
-    """A cron tab's name, as agent_tower.cron.tab_name: "⏰ <job>", cut to CRON_TAB_MAX with the ⏰ kept."""
+    """A cron tab's name, as agent_tower.cron.tab_name: "◷ <job>", cut to CRON_TAB_MAX with the ◷ kept."""
     text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(job).split())).strip() or "cron"
-    if text.startswith(CRON_CLOCK):
-        text = text[len(CRON_CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    if text.startswith(CRON_CLOCKS):
+        text = text[1:].lstrip("\ufe0f").strip() or "cron"
     text = f"{CRON_CLOCK} {text}"
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
 def cron_anchor(session):
-    """The last cron tab of the session (@cron or a ⏰ name), so a new one opens beside it; None when there is none."""
+    """The last cron tab of the session (@cron or a ◷ name), so a new one opens beside it; None when there is none."""
     try:
         rows = run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
     except (subprocess.SubprocessError, OSError):
         return None
     cron = [w[0] for w in (row.split("\t", 2) for row in rows if row.count("\t") >= 2)
-            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCK)]
+            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCKS)]
     return f"={session}:{cron[-1]}" if cron else None
 RUNNING_CLIP = 120
 
@@ -1379,7 +1380,7 @@ def open_jupyter(session, address, name):
     except OSError:
         pass
     Thread(target=register_jupyter_mcp, args=(port, token), daemon=True).start()
-    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name or "📓 Jupyter",
+    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name or "Jupyter",
                        "-c", folder, "-t", address).strip()
     pane = f"={session}:{created}"
     run_tmux("set-option", "-w", "-t", pane, "@web", f"/apps/{port}/lab?token={token}")
@@ -1737,7 +1738,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css")
+              "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1758,7 +1759,7 @@ def page():
         if default not in html:
             print(f"window-bar: ttyd page has no {default!r}; a newer ttyd? (TERMINAL_OPTIONS)", file=sys.stderr)
         html = html.replace(default, wanted, 1)
-    css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
+    css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
                                                                   "dagu-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
@@ -1777,7 +1778,7 @@ def page():
     keyboard += ('<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#14161c">'
                  '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icon-192.png">'
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
-    bar = (ROOT / "window-bar.html").read_text() + "".join(
+    bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "dagu-panel.js",
                                                                          "phone-bar.js"))
