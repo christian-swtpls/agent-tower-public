@@ -695,28 +695,36 @@
         + `Counted every ${Math.round(t.every_s / 60)} minutes.`))
   }
 
-  // Claude and Codex plan usage (subscriptions.py): one meter per limit window, amber from 80 %.
+  // Claude and Codex plan usage (subscriptions.py): one meter per limit window, amber from 80 %. A bar that is not
+  // live (`stale`: its window reset since the reading, or the reading is older than its window) is grey, never warns,
+  // and says how old it is: the numbers come only from this tower's own sessions.
   function subscriptionsCard(subs) {
     if (!subs) return null
-    const meter = lim => {
-      const pct = lim.stale ? 0 : Math.min(100, lim.used_pct)
-      const cls = lim.stale ? '' : pct >= 95 ? ' tc-meter-bad' : pct >= 80 ? ' tc-meter-warn' : ''
-      return h('div', { class: 'tc-meter-row', title: `${lim.window} window` },
+    const meter = (lim, sub) => {
+      const pct = Math.min(100, lim.used_pct)
+      const cls = lim.stale ? ' tc-meter-stale' : pct >= 95 ? ' tc-meter-bad' : pct >= 80 ? ' tc-meter-warn' : ''
+      const read = sub.updated_at ? 'last read ' + ago(sub.updated_at) : 'not read yet'
+      const note = lim.stale === 'reset' ? `reset since · ${read}` : lim.stale ? `not live · ${read}`
+        : lim.resets_at ? 'resets ' + when(new Date(lim.resets_at * 1000).toISOString()) : ''
+      return h('div', { class: 'tc-meter-row' + (lim.stale ? ' tc-meter-row-stale' : ''),
+        title: `${lim.window} window` + (lim.stale ? `\nNot live: read from this tower's last ${sub.name === 'codex' ? 'Codex' : 'Claude'} session. A session there refreshes it.` : '') },
         h('span', { class: 'tc-meter-name' }, lim.name),
         h('span', { class: 'tc-meter' + cls, role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100',
-          'aria-valuenow': String(Math.round(pct)), 'aria-label': `${lim.name} used` },
+          'aria-valuenow': String(Math.round(pct)), 'aria-label': `${lim.name} used` + (lim.stale ? ', not live' : '') },
           h('span', { style: `width:${pct}%` })),
-        h('span', { class: 'tc-meter-pct' }, lim.stale ? 'reset' : Math.round(lim.used_pct) + '%'),
-        h('span', { class: 'tc-muted tc-meter-reset' },
-          !lim.stale && lim.resets_at ? 'resets ' + when(new Date(lim.resets_at * 1000).toISOString()) : ''))
+        h('span', { class: 'tc-meter-pct' }, Math.round(lim.used_pct) + '%'),
+        h('span', { class: 'tc-muted tc-meter-reset' }, note))
     }
-    return card('Subscriptions', null, subs.map(s => h('div', { class: 'tc-sub' },
-      h('div', { class: 'tc-sub-head' },
-        h('b', {}, s.name === 'claude' ? 'Claude' : s.name === 'codex' ? 'Codex' : s.name),
-        s.plan ? h('span', { class: 'tc-muted' }, ' ' + s.plan) : null,
-        s.updated_at ? h('span', { class: 'tc-age' }, ago(s.updated_at)) : null),
-      s.limits.map(meter),
-      s.detail ? h('p', { class: 'tc-muted tc-sub-note' }, s.detail) : null)))
+    return card('Subscriptions', null, subs.map(s => {
+      const allStale = s.limits.length && s.limits.every(l => l.stale)
+      return h('div', { class: 'tc-sub' + (allStale ? ' tc-sub-stale' : '') },
+        h('div', { class: 'tc-sub-head' },
+          h('b', {}, s.name === 'claude' ? 'Claude' : s.name === 'codex' ? 'Codex' : s.name),
+          s.plan ? h('span', { class: 'tc-muted' }, ' ' + s.plan) : null,
+          s.updated_at ? h('span', { class: 'tc-age' }, ago(s.updated_at)) : null),
+        s.limits.map(l => meter(l, s)),
+        s.detail ? h('p', { class: 'tc-muted tc-sub-note' }, s.detail) : null)
+    }))
   }
 
   // ---- Changes: skills and other changes of the last days ------------------------------------------------
