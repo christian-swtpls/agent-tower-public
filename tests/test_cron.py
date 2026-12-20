@@ -255,6 +255,22 @@ def test_resume_waiting_for_idle_blocks_the_next_run(cfg, monkeypatch):
     assert runner.run(job(session=SID, mode="resume"), now=5000.0).startswith("skipped")
 
 
+def test_a_failed_resume_delivery_does_not_block_the_next_runs(cfg, tmp_path, monkeypatch):
+    # The tab stayed busy (a half-typed prompt in its input box reads as busy forever): the delivery fails, and the
+    # job must not count that tab as its running run, or every later run is skipped as "still working".
+    tmux = FakeTmux()
+    tmux.panes["%7"] = ("claude", BUSY)
+    record(monkeypatch, tmux_pane="%7", pid=os.getpid(), project_path="/x", ended_at=None)
+    monkeypatch.setattr(cron, "proc_alive", lambda pid: True)
+    runner = cron.Runner(cfg.home, cfg.db, tmux, deliver=lambda pane, text: False, background=False)
+    assert runner.run(job(session=SID, mode="resume"), now=2000.0).startswith("failed")
+    st = cron.read_state(cfg.home)["hi"]
+    assert st["pane"] is None and st["pending"] is False
+    assert cron.still_working(st, tmux, 9000.0) is None
+    opened = cron.Runner(cfg.home, cfg.db, tmux, background=False).run(job(folder=str(tmp_path)), now=9000.0)
+    assert not opened.startswith("skipped"), opened
+
+
 def test_resume_with_the_tab_closed_opens_claude_resume_in_its_folder(cfg, tmp_path, monkeypatch):
     tmux = FakeTmux()
     record(monkeypatch, tmux_pane="%7", pid=123, project_path=str(tmp_path), ended_at=None)

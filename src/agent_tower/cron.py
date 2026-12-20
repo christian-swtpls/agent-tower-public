@@ -1562,7 +1562,10 @@ class Runner:
                 finally:
                     what = f"typed ({why}) into its open tab {pane}" if ok else \
                         f"failed ({why}): {pane} closed or stayed busy for {DELIVER_TIMEOUT_S // 60} min"
-                    fields = {"started": now + time.time() - t0, "grace": TYPED_GRACE_S} if ok else {}
+                    # A failed delivery tracks no tab: its pane may still hold the half-typed prompt, which reads as
+                    # busy forever (agent_idle), so every later run would be skipped as "still working".
+                    fields = {"started": now + time.time() - t0, "grace": TYPED_GRACE_S} if ok else \
+                        {"pane": None, "window": None}
                     update_state(self.home, job.name, pending=False, result=what, **fields)
                     if ok:
                         hand_over(self.home, job.name, now)
