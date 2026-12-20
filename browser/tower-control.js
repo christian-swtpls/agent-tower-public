@@ -1021,7 +1021,7 @@
       open ? h('div', { class: 'tc-job-body' },
         h('div', { class: 'tc-now-grid tc-panel' }, nowBlock(job), h('div', { class: 'tc-now-side' }, reportCard(job))),
         jobDetails(job))
-        : reportCard(job),
+        : [focusonList(job), reportCard(job)],
       peeking?.name === job.name ? peekPanel() : null,
       editing && editing.name === job.name ? form() : null)
   }
@@ -1044,6 +1044,12 @@
         : h('p', { class: 'tc-muted' }, 'Nothing needs you here.'),
       dropped.length ? h('p', { class: 'tc-muted tc-now-dropped', title: dropped.map(f => f.what).join('\n') },
         `${dropped.length} dropped (they come back only if something changes)`) : null)
+  }
+  // Under a closed patrol's line: its focusons that are still in play (open, muted, working, done this hour), with
+  // their actions, so a muted one can be acted on where the patrol is.
+  function focusonList(job) {
+    const list = (job.focusons ?? []).filter(f => f.shown)
+    return list.length ? h('ul', { class: 'tc-now-list tc-job-focusons' }, list.map(f => focusonRow(job, f))) : null
   }
   function focusonRow(job, f) {
     const muted = f.state === 'muted'
