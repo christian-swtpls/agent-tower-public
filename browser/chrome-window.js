@@ -4,7 +4,7 @@
 (() => {
   const bar = document.querySelector('.phone-tabs')
   const toolbar = document.querySelector('.phone-terminal-toolbar')
-  const status = document.querySelector('.phone-tabs-status')
+  const tabsEnd = document.querySelector('.phone-tabs-end')
   if (!bar || !toolbar) return
 
   const tab = document.createElement('button')
@@ -13,7 +13,7 @@
   tab.innerHTML = '🌐 Chrome<span class="phone-chrome-windows" role="button" hidden></span>'
   tab.title = 'Shared Chrome window'
   const windowsBadge = tab.querySelector('.phone-chrome-windows')
-  bar.insertBefore(tab, status)
+  bar.insertBefore(tab, tabsEnd)
   // Chrome beside the terminal: tmux tabs keep working on the left, Chrome stays on the right.
   // Off for now (it doesn't work well yet): no button, no shortcut, and a remembered split is not restored.
   const SPLIT_ENABLED = false
@@ -24,7 +24,7 @@
   splitToggle.title = 'Show Chrome beside the terminal (Ctrl+Alt+B)'
   splitToggle.setAttribute('aria-label', 'Chrome beside the terminal')
   splitToggle.setAttribute('aria-pressed', 'false')
-  if (SPLIT_ENABLED) bar.insertBefore(splitToggle, status)
+  if (SPLIT_ENABLED) bar.insertBefore(splitToggle, tabsEnd)
 
   const view = document.createElement('section')
   view.className = 'chrome-view'
@@ -339,7 +339,7 @@
       const response = await fetch('/cdp/json/new?' + encodeURIComponent(url), { method: 'PUT', cache: 'no-store' })
       if (!response.ok) throw new Error('unavailable')
     } catch {
-      status.textContent = 'Browser unavailable'
+      window.towerStatus?.set('Browser unavailable', 'error')
       return
     }
     document.dispatchEvent(new Event('phone-tabs:chrome'))
@@ -985,8 +985,7 @@
       if (!result?.text) return
       try {
         await navigator.clipboard.writeText(result.text)
-        status.textContent = 'Copied'
-        window.setTimeout(() => { if (status.textContent === 'Copied') status.textContent = '' }, 1500)
+        window.towerStatus?.flash('Copied')
       } catch {}
     })
   })
