@@ -1137,7 +1137,7 @@ def _migrate(state: dict) -> dict:
         if own:
             items.append({"id": JOB_ITEM, "title": "", "state": "info", "actions": own})
         at = _num(rep.get("at"))
-        st["items"] = [{**i, "first_seen": at, "at": at} for i in items]
+        st["items"] = [{**i, "first_seen": 0.0, "at": at} for i in items]   # not new: they were there before
         st["items_at"] = at
         if digest:
             rep.setdefault("headline", _line(digest.split("\n")[0], 120))
