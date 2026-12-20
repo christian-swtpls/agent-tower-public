@@ -98,7 +98,8 @@ def open_tab(conn, key: str) -> dict | None:
 
 
 CLOCK = "⏰"   # cron.CLOCK: the name of every tab a patrol opens starts with it
-PATROL_PROMPT = "(Scheduled run of cron job"   # how a patrol run's prompt starts (cron.fresh_prompt)
+# How the prompt of a patrol's run (cron.fresh_prompt) and of a work session on a focuson (cron.work_brief) starts
+PATROL_PROMPTS = ("(Scheduled run of cron job", "[work session #")
 
 
 def needs_you(conn) -> list[dict]:
@@ -139,7 +140,7 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
         if not tab and tool == "claude" and not Path(r["transcript_path"] or "/nowhere").exists():
             continue
         prompt = " ".join(r["first_prompt"].split())
-        if prompt.startswith(PATROL_PROMPT) or str((tab or {}).get("name") or r["title"] or "").startswith(CLOCK):
+        if prompt.startswith(PATROL_PROMPTS) or str((tab or {}).get("name") or r["title"] or "").startswith(CLOCK):
             continue   # a patrol's run: it reaches the user through its focusons, not as a session to go back to
         found[r["session_id"]] = {
             "id": r["session_id"], "tool": tool, "at": r["last_activity_at"], "tab": tab and tab["name"],
