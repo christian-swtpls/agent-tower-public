@@ -245,9 +245,29 @@ def system_load():
     cpu = 100 * (busy - last_busy) / (total - last_total) if last_total and total > last_total else 0
     machine = system_memory_and_disk()
     (disk, disk_total), (mem, mem_total) = machine["disk_gb"], machine["mem_gb"]
-    return {"disk": round(100 * disk / disk_total), "cpu": round(cpu), "mem": round(100 * mem / mem_total),
-            "load": [round(x, 2) for x in os.getloadavg()], "cpus": os.cpu_count(),
-            "disk_gb": [round(disk), round(disk_total)], "mem_gb": [round(mem, 1), round(mem_total, 1)]}
+    result = {"disk": round(100 * disk / disk_total), "cpu": round(cpu), "mem": round(100 * mem / mem_total),
+              "load": [round(x, 2) for x in os.getloadavg()], "cpus": os.cpu_count(),
+              "disk_gb": [round(disk), round(disk_total)], "mem_gb": [round(mem, 1), round(mem_total, 1)]}
+    remember_load(result)
+    return result
+
+
+# The last hour of CPU, RAM and disk for the phone's machine sheet (phone-bar.js): a sample every LOAD_EVERY_S, taken
+# from the pages' own polling of /system-load, so nothing runs while no page is open. Kept in memory only.
+LOAD_EVERY_S = 20
+LOAD_KEEP_S = 3600
+load_history = []
+load_history_lock = Lock()
+
+
+def remember_load(sample, now=None):
+    now = time.time() if now is None else now
+    with load_history_lock:
+        if load_history and now - load_history[-1]["t"] < LOAD_EVERY_S:
+            return
+        load_history.append({"t": round(now), "cpu": sample["cpu"], "mem": sample["mem"], "disk": sample["disk"]})
+        while load_history and load_history[0]["t"] < now - LOAD_KEEP_S:
+            load_history.pop(0)
 
 
 def load_by_tab(session):
@@ -470,6 +490,32 @@ def tower_update_label():
     except OSError:
         pass
     return f"↑ {check['latest']}"
+
+
+PEEK_LINES = 8
+PEEK_RULE = re.compile(r"^[\s─━═│┃╭╮╰╯┌┐└┘├┤┬┴┼▔▁-]*$")   # box borders and blank lines carry nothing to read
+
+
+def peek(session):
+    """The last lines each tab's active pane shows, as plain text, for the phone's session grid (phone-bar.js).
+    Box borders and blank lines are dropped, so an agent's input box doesn't fill the card."""
+    result = {}
+    for item in run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}").split():
+        if not re.fullmatch(r"@[0-9]+", item):
+            continue
+        try:
+            screen = run_tmux("capture-pane", "-p", "-J", "-t", item).splitlines()
+        except (subprocess.SubprocessError, OSError):
+            continue
+        # An agent's screen ends in its input box (a rule, the prompt, a rule) and status lines: keep what is above.
+        # Its top border may carry the tab's name ("─── name ─"), so a border is a line that starts with ten ─.
+        rules = [at for at, line in enumerate(screen) if line.lstrip().startswith("─" * 10)]
+        if rules and len(screen) - rules[-1] <= 8:
+            screen = screen[:rules[-2] if len(rules) > 1 and rules[-1] - rules[-2] <= 6 else rules[-1]]
+        lines = [line.rstrip()[:120] for line in screen
+                 if not PEEK_RULE.match(line) and not line.lstrip().startswith("─" * 10)]
+        result[item] = lines[-PEEK_LINES:]
+    return result
 
 
 def windows(session, viewing=False):
@@ -1691,7 +1737,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "dagu-panel.js", "dagu-panel.css")
+              "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css")
 
 
 def page_version():
@@ -1714,7 +1760,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "dagu-panel.css"))
+                                                                  "dagu-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1733,7 +1779,8 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js"))
+                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js",
+                                                                         "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2014,6 +2061,10 @@ def handler(default_session, origin):
             elif url.path == "/system-load":
                 try:
                     by_tab = query.get("by") == ["tab"]
+                    if "history" in query:
+                        with load_history_lock:
+                            self.send(HTTPStatus.OK, {"now": round(time.time()), "samples": list(load_history)})
+                        return
                     self.send(HTTPStatus.OK, load_by_tab(resolve_session(query.get("session", [None])[0], default_session))
                               if by_tab else system_load())
                 except (subprocess.SubprocessError, OSError, ValueError, KeyError):
@@ -2070,6 +2121,9 @@ def handler(default_session, origin):
                     session = resolve_session(query.get("session", [None])[0], default_session)
                     if "layout" in query:   # the panes of one tab, for the page's close buttons
                         self.send(HTTPStatus.OK, pane_layout(session, query["layout"][0]))
+                        return
+                    if "peek" in query:   # the last lines of every tab, for the phone's session grid
+                        self.send(HTTPStatus.OK, peek(session))
                         return
                     self.send(HTTPStatus.OK, windows(session, viewing=query.get("viewing", ["0"])[0] == "1"))
                 except (subprocess.SubprocessError, OSError):

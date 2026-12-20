@@ -1,0 +1,26 @@
+# A second front door for the demo: this checkout's page server on DEMO_SOCK, the live terminal (ttyd) and Chrome
+# otherwise. Same routes as docker/Caddyfile, minus web tabs and Dagu. Listens on 127.0.0.1 only.
+{
+	admin off
+	auto_https off
+	grace_period 2s
+}
+
+http://127.0.0.1:{$DEMO_PORT} {
+	header Cache-Control "no-store"
+	header X-Frame-Options "DENY"
+	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /dagu /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+	handle_path /cdp/* {
+		reverse_proxy 127.0.0.1:9222 {
+			header_up Host 127.0.0.1:9222
+		}
+	}
+	handle @toolbar {
+		reverse_proxy unix/{$DEMO_SOCK} {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy unix/{$TOWER_STATE}/terminal.sock
+	}
+}
