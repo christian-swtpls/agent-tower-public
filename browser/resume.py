@@ -32,6 +32,9 @@ TAIL_BYTES = 256 * 1024
 LIMIT = 400
 # Prompts that are not the user's own words (hand-backs, notifications, slash-command wrappers, …).
 SYNTHETIC = re.compile(r"^\s*(?:<|\[SYSTEM|Caveat:)")
+# A patrol's fresh run starts with this (agent_tower.cron.fresh_prompt). The picker leaves those out: the Patrols page
+# opens them. A patrol that resumes one of your sessions only adds a later prompt, so that session stays.
+PATROL_RUN = "(Scheduled run of cron job "
 
 _claude_cache: dict[Path, tuple[tuple[int, float], dict | None]] = {}
 
@@ -167,7 +170,8 @@ def _own_title(item: dict) -> str:
 def all_sessions(open_ids=frozenset()) -> list[dict]:
     """All tools' sessions, newest first, each with a display label and a lower-case search text."""
     notes = tower_notes()
-    items = claude_sessions() + codex_sessions() + opencode_sessions()
+    items = [item for item in claude_sessions() + codex_sessions() + opencode_sessions()
+             if not item["first_prompt"].lstrip().startswith(PATROL_RUN)]
     for item in items:
         note = notes.get(item["id"], {})
         item["objective"] = note.get("objective", "")
