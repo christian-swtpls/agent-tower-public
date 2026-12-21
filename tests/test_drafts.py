@@ -164,7 +164,7 @@ def test_status_json_and_the_tab_carry_the_drafts(conn, pane, cfg, monkeypatch):
     monkeypatch.setattr(window_bar, "_pane_info", {
         "%5": {"key": "s1", "state": "idle", "open": [], "unread": 0, "drafts": {"count": 1, "ids": [4], "key": "4:draft:1"}},
         "%6": {"key": "s2", "state": "idle", "open": [], "unread": 0, "drafts": {"count": 1, "ids": [9], "key": "9:staged:2"}}})
-    assert window_bar.tab_state("s", "@1")["drafts"] == {"count": 2, "ids": [9, 4], "key": "4:draft:1,9:staged:2"}
+    assert window_bar.tab_state("s", "@1")["drafts"] == {"count": 2, "ids": [9, 4], "key": "4:draft:1,9:staged:2", "open": None}
     assert window_bar.tab_state("s", "@2")["drafts"] is None
 
 
@@ -187,3 +187,129 @@ def test_endpoint_checks_the_origin_and_passes_only_known_actions(monkeypatch):
     assert ran == [(["drafts", "stage", "3"], {"text": "hi"}), (["drafts", "done", "3"], {"text": None})]
     assert window_bar.tower_drafts("show", [3, 1])[0] == HTTPStatus.OK
     assert ran[-1][0] == ["drafts", "show", "3", "1", "--json"]
+
+
+# ---------------------------------------------------------------- Shorter
+
+
+def test_shorter_is_typed_like_stage_and_the_rewrite_makes_it_a_draft_again(conn, pane, spawned):
+    calls, spawn = spawned
+    draft_id = drafts.add(conn, "s1", [JASON])["ids"][0]
+    assert drafts.stage(conn, draft_id, "sounds good - ship it tomorrow :rocket:", now=100, spawn=spawn, shorten=True)["ok"]
+    assert not drafts.stage(conn, draft_id, "stage meanwhile", now=101, spawn=spawn)["ok"]   # the agent has it
+    d = drafts.load(conn, draft_id)
+    assert d["state"] == "shortening" and calls == [("deliver", str(draft_id))]
+    typed = []
+    assert drafts.deliver(conn, draft_id, type_text=lambda pane, text, timeout, session: typed.append(text) or True)
+    assert typed == [f"[shorten draft #{draft_id}] to DM Jason Bryant: sounds good - ship it tomorrow :rocket:"]
+    drafts.add(conn, "s1", [{**JASON, "id": draft_id, "text": "ship it :rocket:"}], now=102)
+    d = drafts.load(conn, draft_id)
+    assert (d["state"], d["text"], d["staged_text"]) == ("draft", "ship it :rocket:", None)
+
+
+def test_a_long_text_to_shorten_is_read_with_the_cli(conn, spawned):
+    draft_id = drafts.add(conn, "s1", [THREAD])["ids"][0]
+    drafts.stage(conn, draft_id, THREAD["text"], spawn=spawned[1], shorten=True)
+    d = drafts.load(conn, draft_id)
+    assert drafts.message(d).endswith(f"Read the text to shorten with: agent-tower drafts show {draft_id}")
+    assert "Text the user wants shorter" in drafts.render(d)
+
+
+def test_shortening_can_fail_with_a_reason(conn, spawned):
+    draft_id = drafts.add(conn, "s1", [JASON])["ids"][0]
+    drafts.stage(conn, draft_id, "hi", spawn=spawned[1], shorten=True)
+    assert drafts.result(conn, draft_id, False, reason="it is one line already")["ok"]
+    assert drafts.load(conn, draft_id)["error"] == "it is one line already"
+
+
+def test_the_endpoint_passes_shorten_with_the_text(monkeypatch):
+    ran = []
+
+    def run(args, **kw):
+        ran.append((args[1:], json.loads(kw["input"])))
+        return type("R", (), {"stdout": json.dumps({"ok": True}), "returncode": 0})
+    monkeypatch.setattr(window_bar.subprocess, "run", run)
+    assert post("/drafts", {"action": "shorten", "id": 4})[0] == HTTPStatus.BAD_REQUEST
+    assert post("/drafts", {"action": "shorten", "id": 4, "text": "hi"})[0] == HTTPStatus.OK
+    assert ran == [(["drafts", "shorten", "4"], {"text": "hi"})]
+
+
+# ---------------------------------------------------------------- the preview (drafts-panel.js, in node)
+
+NODE = __import__("shutil").which("node")
+PREVIEW = """
+const fs = require('fs')
+global.window = {}
+global.document = { getElementById: () => null }
+eval(fs.readFileSync(process.argv[1], 'utf8'))
+const out = JSON.parse(process.argv[2]).map(text => window.SlackPreview.parse(text))
+console.log(JSON.stringify(out))
+"""
+
+
+def preview(*texts):
+    import subprocess
+    r = subprocess.run([NODE, "-e", PREVIEW, str(Path(window_bar.__file__).parent / "drafts-panel.js"), json.dumps(texts)],
+                       capture_output=True, text=True, check=True)
+    return json.loads(r.stdout)
+
+
+def flat(nodes):
+    """The tree as a short string: <b>…</b>, [emoji], (link href|text) and so on."""
+    out = ""
+    for n in nodes:
+        if n["t"] == "text":
+            out += n["v"]
+        elif n["t"] == "emoji":
+            out += f"[{n['v']}]"
+        elif n["t"] == "mention":
+            out += f"{{{n['v']}}}"
+        elif n["t"] == "a":
+            out += f"({n['href']}|{flat(n['c'])})"
+        else:
+            out += f"<{n['t']}>{flat(n['c'])}</{n['t']}>"
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_preview_reads_slack_mrkdwn_and_shortcodes():
+    got = [flat(p) for p in preview(
+        "hey jason :wave: … :+1::skin-tone-3: thx :robot_face: :not_an_emoji:",
+        "*bold* _it_ ~gone~ `*not bold*` snake_case_name 2*3*4",
+        "see <https://x.example/a|the doc> or https://x.example/b. cc <@U123|ana> in <#C1|prod-ai>",
+        "> quoted *line*\nafter\n```\n*raw* :wave:\n```",
+        "<script>alert(1)</script> <javascript:alert(1)|x> & :pray:")]
+    assert got == [
+        "hey jason [👋] … [👍] thx [🤖] :not_an_emoji:",
+        "<b>bold</b> <i>it</i> <s>gone</s> <code>*not bold*</code> snake_case_name 2*3*4",
+        "see (https://x.example/a|the doc) or (https://x.example/b|https://x.example/b). cc {@ana} in {#prod-ai}",
+        "<quote>quoted <b>line</b></quote>after\n<pre>*raw* :wave:</pre>",
+        "<script>alert(1)</script> <javascript:alert(1)|x> & [🙏]"]   # text only: never markup, never a js: link
+
+
+def test_an_agent_can_open_the_panel_again_without_changing_a_draft(conn, cfg, capsys):
+    assert not drafts.reopen(conn, "s1", now=5)["ok"]   # nothing to show
+    draft_id = drafts.add(conn, "s1", [JASON], now=10)["ids"][0]
+    before = drafts.load(conn, draft_id)
+    assert drafts.by_session(conn)["s1"]["open"] is None
+    assert drafts.reopen(conn, "s1", now=20)["ok"] and drafts.reopen(conn, "s1", now=30)["ok"]
+    assert drafts.by_session(conn)["s1"]["open"] == 30 and drafts.load(conn, draft_id) == before
+    args = type("A", (), {"action": "open", "args": [], "session": "s1"})
+    assert drafts.cli(cfg, args) == 0 and json.loads(capsys.readouterr().out)["ok"]
+
+
+def test_show_json_can_be_sent_back_with_its_own_names(conn):
+    draft_id = drafts.add(conn, "s1", [THREAD])["ids"][0]
+    shown = drafts.public(drafts.load(conn, draft_id))
+    assert "to" not in shown and shown["target"] == "#prod-ai thread"
+    drafts.add(conn, "s1", [{**shown, "text": "shorter"}])
+    d = drafts.load(conn, draft_id)
+    assert (d["text"], d["target"], d["channel_id"], d["thread_ts"]) == ("shorter", "#prod-ai thread", "C0123ABCD",
+                                                                         "1734567890.123456")
+
+
+def test_the_tab_opens_again_for_the_newest_request_of_its_panes():
+    merged = window_bar._merge_drafts([{"count": 1, "ids": [2], "key": "a", "open": 50.0},
+                                       {"count": 1, "ids": [3], "key": "b", "open": None}])
+    assert merged["open"] == 50.0 and merged["ids"] == [3, 2]
+    assert window_bar._merge_drafts([{"count": 1, "ids": [2], "key": "a"}])["open"] is None

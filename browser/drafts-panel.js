@@ -1,3 +1,157 @@
+// How Slack would show a draft: its mrkdwn (*bold*, _italic_, ~strike~, `code`, ```blocks```, > quotes, <links|label>,
+// <@mentions>) and :shortcodes: as emoji (a built-in map of common ones; unknown ones stay as typed). parse() gives a
+// tree of plain objects; toDom() builds nodes from it with textContent only, so no text of a draft is ever read as HTML.
+// The Tower's own chrome draws no emoji; message content shows what the recipient will see.
+window.SlackPreview = (() => {
+  const EMOJI = Object.fromEntries(('smile:😄 smiley:😃 grinning:😀 grin:😁 joy:😂 rolling_on_the_floor_laughing:🤣 laughing:😆 ' +
+    'sweat_smile:😅 slightly_smiling_face:🙂 upside_down_face:🙃 wink:😉 blush:😊 innocent:😇 heart_eyes:😍 ' +
+    'star-struck:🤩 kissing_heart:😘 yum:😋 stuck_out_tongue:😛 stuck_out_tongue_winking_eye:😜 zany_face:🤪 ' +
+    'hugging_face:🤗 thinking_face:🤔 thinking:🤔 face_with_hand_over_mouth:🤭 shushing_face:🤫 neutral_face:😐 ' +
+    'expressionless:😑 no_mouth:😶 smirk:😏 unamused:😒 face_with_rolling_eyes:🙄 grimacing:😬 relieved:😌 pensive:😔 ' +
+    'sleepy:😪 sleeping:😴 mask:😷 nerd_face:🤓 sunglasses:😎 confused:😕 worried:😟 slightly_frowning_face:🙁 ' +
+    'open_mouth:😮 astonished:😲 flushed:😳 pleading_face:🥺 cry:😢 sob:😭 scream:😱 sweat:😓 weary:😩 tired_face:😫 ' +
+    'triumph:😤 rage:😡 angry:😠 exploding_head:🤯 melting_face:🫠 saluting_face:🫡 face_palm:🤦 facepalm:🤦 ' +
+    'shrug:🤷 skull:💀 clown_face:🤡 ghost:👻 robot_face:🤖 robot:🤖 alien:👽 joy_cat:😹 smile_cat:😸 heart_eyes_cat:😻 ' +
+    'see_no_evil:🙈 hear_no_evil:🙉 speak_no_evil:🙊 wave:👋 raised_hand:✋ hand:✋ ok_hand:👌 pinched_fingers:🤌 ' +
+    'v:✌️ crossed_fingers:🤞 call_me_hand:🤙 point_left:👈 point_right:👉 point_up:☝️ point_down:👇 ' +
+    '+1:👍 thumbsup:👍 -1:👎 thumbsdown:👎 fist:✊ punch:👊 facepunch:👊 clap:👏 raised_hands:🙌 open_hands:👐 ' +
+    'handshake:🤝 pray:🙏 muscle:💪 writing_hand:✍️ eyes:👀 eye:👁️ brain:🧠 heart:❤️ orange_heart:🧡 ' +
+    'yellow_heart:💛 green_heart:💚 blue_heart:💙 purple_heart:💜 black_heart:🖤 broken_heart:💔 sparkling_heart:💖 ' +
+    'two_hearts:💕 100:💯 boom:💥 collision:💥 fire:🔥 sparkles:✨ star:⭐ star2:🌟 zap:⚡ tada:🎉 confetti_ball:🎊 ' +
+    'balloon:🎈 gift:🎁 trophy:🏆 medal:🏅 first_place_medal:🥇 dart:🎯 rocket:🚀 airplane:✈️ car:🚗 bike:🚲 ' +
+    'runner:🏃 running:🏃 walking:🚶 weight_lifter:🏋️ muscle_flex:💪 soccer:⚽ basketball:🏀 tennis:🎾 ' +
+    'coffee:☕ tea:🍵 beer:🍺 beers:🍻 wine_glass:🍷 champagne:🍾 pizza:🍕 hamburger:🍔 cake:🍰 birthday:🎂 ' +
+    'doughnut:🍩 cookie:🍪 apple:🍎 avocado:🥑 sun_with_face:🌞 sunny:☀️ cloud:☁️ rain_cloud:🌧️ snowflake:❄️ ' +
+    'rainbow:🌈 ocean:🌊 earth_africa:🌍 earth_americas:🌎 globe_with_meridians:🌐 christmas_tree:🎄 ' +
+    'seedling:🌱 herb:🌿 four_leaf_clover:🍀 sunflower:🌻 rose:🌹 dog:🐶 cat:🐱 unicorn_face:🦄 panda_face:🐼 ' +
+    'bug:🐛 bee:🐝 snail:🐌 turtle:🐢 snake:🐍 sloth:🦥 white_check_mark:✅ heavy_check_mark:✔️ ballot_box_with_check:☑️ ' +
+    'x:❌ negative_squared_cross_mark:❎ warning:⚠️ no_entry:⛔ no_entry_sign:🚫 rotating_light:🚨 ' +
+    'exclamation:❗ heavy_exclamation_mark:❗ question:❓ grey_question:❔ bangbang:‼️ interrobang:⁉️ ' +
+    'red_circle:🔴 large_green_circle:🟢 large_yellow_circle:🟡 large_blue_circle:🔵 white_circle:⚪ black_circle:⚫ ' +
+    'arrow_right:➡️ arrow_left:⬅️ arrow_up:⬆️ arrow_down:⬇️ arrow_forward:▶️ arrows_counterclockwise:🔄 ' +
+    'repeat:🔁 heavy_plus_sign:➕ heavy_minus_sign:➖ hourglass:⌛ hourglass_flowing_sand:⏳ alarm_clock:⏰ ' +
+    'stopwatch:⏱️ calendar:📆 date:📅 spiral_calendar_pad:🗓️ memo:📝 pencil:📝 pencil2:✏️ pushpin:📌 ' +
+    'round_pushpin:📍 paperclip:📎 link:🔗 lock:🔒 unlock:🔓 key:🔑 bell:🔔 mega:📣 loudspeaker:📢 ' +
+    'speech_balloon:💬 thought_balloon:💭 email:📧 envelope:✉️ inbox_tray:📥 outbox_tray:📤 package:📦 ' +
+    'chart_with_upwards_trend:📈 chart_with_downwards_trend:📉 bar_chart:📊 clipboard:📋 books:📚 book:📖 ' +
+    'bookmark:🔖 mag:🔍 mag_right:🔎 bulb:💡 gear:⚙️ wrench:🔧 hammer:🔨 hammer_and_wrench:🛠️ toolbox:🧰 ' +
+    'test_tube:🧪 microscope:🔬 computer:💻 desktop_computer:🖥️ keyboard:⌨️ iphone:📱 phone:☎️ ' +
+    'floppy_disk:💾 cd:💿 battery:🔋 electric_plug:🔌 moneybag:💰 money_with_wings:💸 dollar:💵 euro:💶 ' +
+    'credit_card:💳 shopping_trolley:🛒 house:🏠 office:🏢 construction:🚧 checkered_flag:🏁 triangular_flag_on_post:🚩 ' +
+    'flag-us:🇺🇸 flag-gb:🇬🇧 flag-de:🇩🇪 flag-it:🇮🇹 flag-at:🇦🇹 ok:🆗 new:🆕 free:🆓 cool:🆒 sos:🆘 ' +
+    'zzz:💤 sweat_drops:💦 droplet:💧 dash:💨 poop:💩 hankey:💩 point_up_2:👆 nail_care:💅 selfie:🤳 ' +
+    'man-shrugging:🤷‍♂️ woman-shrugging:🤷‍♀️ man-facepalming:🤦‍♂️ woman-facepalming:🤦‍♀️ ' +
+    'slightly_smiling:🙂 simple_smile:🙂 heart_hands:🫶 rofl:🤣 partying_face:🥳 cold_sweat:😰 hot_face:🥵 ' +
+    'cold_face:🥶 face_with_monocle:🧐 money_mouth_face:🤑 lying_face:🤥 zipper_mouth_face:🤐 ' +
+    'arrow_heading_up:⤴️ arrow_heading_down:⤵️ information_source:ℹ️ copyright:©️ registered:®️ tm:™️')
+    .split(' ').map(pair => { const at = pair.lastIndexOf(':'); return [pair.slice(0, at), pair.slice(at + 1)] }))
+
+  const SAFE = /^(https?:\/\/|mailto:)[^\s<>"']+$/i
+  const PUNCT = ' \t\n.,;:!?()[]{}"\'-…/'
+
+  // Inline text, one line or several (code blocks and quotes are taken apart before).
+  function inline(text) {
+    const out = []
+    // `code`, <links|label> and <@mentions> first: nothing inside them is formatted.
+    const re = /`([^`\n]+)`|<((?:https?:\/\/|mailto:)[^|>\s]+)(?:\|([^>]+))?>|<@([A-Z0-9]+)(?:\|([^>]+))?>|<#([A-Z0-9]+)(?:\|([^>]*))?>|<!(here|channel|everyone)(?:\|[^>]*)?>/g
+    let at = 0
+    for (const m of text.matchAll(re)) {
+      if (m.index > at) out.push(...emphasis(text.slice(at, m.index)))
+      if (m[1] !== undefined) out.push({ t: 'code', c: [{ t: 'text', v: m[1] }] })
+      else if (m[2] !== undefined) out.push({ t: 'a', href: m[2], c: m[3] !== undefined ? leaves(m[3]) : [{ t: 'text', v: m[2] }] })
+      else if (m[4] !== undefined) out.push({ t: 'mention', v: `@${m[5] ?? m[4]}` })
+      else if (m[6] !== undefined) out.push({ t: 'mention', v: `#${m[7] || m[6]}` })
+      else out.push({ t: 'mention', v: `@${m[8]}` })
+      at = m.index + m[0].length
+    }
+    if (at < text.length) out.push(...emphasis(text.slice(at)))
+    return out
+  }
+
+  // *bold*, _italic_, ~strike~ as Slack reads them: the marks hug the words and sit at word edges, within one line.
+  function emphasis(text) {
+    const KINDS = { '*': 'b', _: 'i', '~': 's' }
+    for (let i = 0; i < text.length; i++) {
+      const mark = text[i]
+      if (!KINDS[mark] || (i > 0 && !PUNCT.includes(text[i - 1]) && !KINDS[text[i - 1]])) continue
+      if (!text[i + 1] || /\s/.test(text[i + 1]) || text[i + 1] === mark) continue
+      for (let j = i + 2; j < text.length; j++) {
+        if (text[j] === '\n') break
+        if (text[j] !== mark || /\s/.test(text[j - 1])) continue
+        if (j + 1 < text.length && !PUNCT.includes(text[j + 1]) && !KINDS[text[j + 1]]) continue
+        return [...leaves(text.slice(0, i)), { t: KINDS[mark], c: emphasis(text.slice(i + 1, j)) }, ...emphasis(text.slice(j + 1))]
+      }
+    }
+    return leaves(text)
+  }
+
+  // Plain text with :shortcodes: (skin tones dropped) and bare links.
+  function leaves(text) {
+    const out = []
+    const re = /:([a-z0-9_+\-]+):(?::skin-tone-[2-6]:)?|https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)]/gi
+    let at = 0
+    for (const m of text.matchAll(re)) {
+      let node = null
+      if (m[1] !== undefined) node = EMOJI[m[1].toLowerCase()] ? { t: 'emoji', v: EMOJI[m[1].toLowerCase()], name: m[1] } : null
+      else node = { t: 'a', href: m[0], c: [{ t: 'text', v: m[0] }] }
+      if (!node) continue
+      if (m.index > at) out.push({ t: 'text', v: text.slice(at, m.index) })
+      out.push(node)
+      at = m.index + m[0].length
+    }
+    if (at < text.length) out.push({ t: 'text', v: text.slice(at) })
+    return out
+  }
+
+  // Blocks: ```code``` (taken as is) and runs of "> " lines; the rest keeps its line breaks.
+  function parse(text) {
+    const out = []
+    const parts = String(text ?? '').split(/```/)
+    parts.forEach((part, n) => {
+      if (n % 2 && n < parts.length - 1) { out.push({ t: 'pre', c: [{ t: 'text', v: part.replace(/^\n|\n$/g, '') }] }); return }
+      const piece = n % 2 ? '```' + part : part   // an unclosed ``` stays text
+      let quote = null
+      let plain = []
+      const flush = () => { if (plain.length) out.push(...inline(plain.join('\n'))); plain = [] }
+      piece.split('\n').forEach((line, i, lines) => {
+        const q = /^(>|&gt;) ?(.*)$/.exec(line)
+        if (q) {
+          if (!quote) { flush(); quote = { t: 'quote', c: [] }; out.push(quote) } else quote.c.push({ t: 'text', v: '\n' })
+          quote.c.push(...inline(q[2]))
+          return
+        }
+        if (quote) { quote = null; if (!line && i < lines.length - 1) return }
+        plain.push(line)
+      })
+      flush()
+    })
+    return out
+  }
+
+  const TAGS = { b: 'strong', i: 'em', s: 'del', code: 'code', pre: 'pre', quote: 'blockquote', mention: 'span', emoji: 'span' }
+  function toDom(nodes, doc = document) {
+    const fragment = doc.createDocumentFragment()
+    for (const node of nodes) {
+      if (node.t === 'text') { fragment.append(doc.createTextNode(node.v)); continue }
+      if (node.t === 'a') {
+        const a = doc.createElement('a')
+        if (SAFE.test(node.href)) Object.assign(a, { href: node.href, target: '_blank', rel: 'noopener noreferrer' })
+        a.append(toDom(node.c, doc))
+        fragment.append(a)
+        continue
+      }
+      const el = doc.createElement(TAGS[node.t] ?? 'span')
+      if (node.t === 'mention') { el.className = 'slack-mention'; el.textContent = node.v }
+      else if (node.t === 'emoji') { el.className = 'slack-emoji'; el.title = `:${node.name}:`; el.textContent = node.v }
+      else el.append(toDom(node.c, doc))
+      fragment.append(el)
+    }
+    return fragment
+  }
+
+  return { parse, toDom, EMOJI }
+})();
+
 // The message drafts panel: messages an agent drafted for the user (the draft_message tool, agent_tower/drafts.py)
 // beside its terminal, newest first, each with its text to edit and Copy, Stage and Done. Stage has the Tower type
 // "[stage draft #12] …" into the session once it is idle, and the agent stages it with its Slack tool and reports back;
@@ -22,6 +176,8 @@
 
   const EDIT = 'drafts-edit-'
   const CLOSED = 'drafts-closed'
+  const OPENED = 'drafts-opened'   // the agents' open requests this browser has acted on
+  const handledOpens = () => { try { return JSON.parse(localStorage.getItem(OPENED) || '[]') } catch { return [] } }
   const closed = new Set()    // draft ids on screen when the user closed the panel: a new one opens it again
   try { for (const id of JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) closed.add(id) } catch {}
   const finished = new Set()  // put away here; a poll that started before may still list them
@@ -33,6 +189,7 @@
   let loading = null
   const fields = new Map()    // draft id -> its textarea, kept over redraws so the cursor stays
   const busy = new Set()
+  const editing = new Set()   // drafts whose text field is open under the preview
 
   const offered = () => {
     const d = tab?.drafts
@@ -67,7 +224,7 @@
 
   // ---------------------------------------------------------------- drawing
 
-  const STATE = { draft: 'Draft', staging: 'Staging…', staged: 'Staged', failed: 'Not staged' }
+  const STATE = { draft: 'Draft', staging: 'Staging…', shortening: 'Shortening…', staged: 'Staged', failed: 'Not done' }
 
   function render() {
     const scroll = panel.querySelector('.questions-list')?.scrollTop ?? 0
@@ -93,8 +250,11 @@
       text.addEventListener('input', () => {
         const now = list.find(x => x.id === d.id)
         if (now) keepEdit(now, text.value)
-        const revert = text.closest('.drafts-item')?.querySelector('.drafts-revert')
+        const item = text.closest('.drafts-item')
+        const revert = item?.querySelector('.drafts-revert')
         if (revert) revert.hidden = text.value === now?.text
+        const preview = item?.querySelector('.drafts-preview')
+        if (preview) preview.replaceChildren(SlackPreview.toDom(SlackPreview.parse(text.value)))   // follows the typing
       })
       fields.set(d.id, text)
       text.value = value
@@ -112,6 +272,7 @@
     const status = h('p', { className: 'drafts-status' })
     status.setAttribute('role', 'status')
     if (d.state === 'staging') status.textContent = 'Typed into the session when the agent is idle; it stages it and reports back here.'
+    else if (d.state === 'shortening') status.textContent = 'Asked the agent for a shorter version; it replaces the text here.'
     else if (d.state === 'staged') {
       status.append('Staged in Slack. ')
       if (d.link) status.append(h('a', { href: d.link, target: '_blank', rel: 'noopener' }, ...withIcon('external', 'Open in Slack')))
@@ -121,21 +282,40 @@
     }
     const copy = h('button', { type: 'button', className: 'drafts-copy' }, ...withIcon('copy', 'Copy'))
     copy.addEventListener('click', () => copyText(text, copy))
-    const stage = h('button', { type: 'button', className: 'questions-go drafts-stage', disabled: busy.has(d.id) || d.state === 'staging' },
-      ...withIcon('send', d.state === 'draft' ? 'Stage' : 'Stage again'))
+    const waiting = busy.has(d.id) || d.state === 'staging' || d.state === 'shortening'
+    const stage = h('button', { type: 'button', className: 'questions-go drafts-stage', disabled: waiting },
+      ...withIcon('send', d.state === 'staged' ? 'Stage again' : 'Stage'))
     stage.title = 'Have the agent stage it as a Slack draft'
     stage.addEventListener('click', () => act('stage', d, text.value))
+    const shorter = h('button', { type: 'button', className: 'drafts-shorter', disabled: waiting }, ...withIcon('shorter', 'Shorter'))
+    shorter.title = 'Ask the agent to rewrite it shorter'
+    shorter.addEventListener('click', () => act('shorten', d, text.value))
+    // As Slack shows it: emoji for :shortcodes:, *bold*, _italic_, links. The raw text is what Copy and Stage send.
+    const preview = h('div', { className: 'drafts-preview' })
+    preview.append(SlackPreview.toDom(SlackPreview.parse(text.value)))
+    preview.setAttribute('aria-label', `Preview of ${d.title}`)
+    const open = editing.has(d.id)
+    text.hidden = !open
+    const edit = h('button', { type: 'button', className: 'questions-choice drafts-edit' }, ...withIcon(open ? 'check' : 'pencil', open ? 'Close text' : 'Edit text'))
+    edit.setAttribute('aria-expanded', String(open))
+    edit.addEventListener('click', () => {
+      if (editing.has(d.id)) editing.delete(d.id)
+      else editing.add(d.id)
+      render()
+      if (editing.has(d.id)) fields.get(d.id)?.focus({ preventScroll: true })
+    })
     const done = h('button', { type: 'button', className: 'questions-quiet', textContent: 'Done', disabled: busy.has(d.id) })
     done.title = 'Put it away; the agent is not told'
     done.addEventListener('click', () => act('done', d))
     const revert = h('button', { type: 'button', className: 'questions-choice drafts-revert', textContent: 'Undo my edits', hidden: text.value === d.text })
-    revert.addEventListener('click', () => { text.value = d.text; dropEdit(d.id); revert.hidden = true })
+    revert.addEventListener('click', () => { text.value = d.text; dropEdit(d.id); render() })
     const item = h('article', { className: 'drafts-item' },
       h('div', { className: 'drafts-top' }, h('h3', { textContent: d.title }), state),
       h('p', { className: 'drafts-to' }, h('span', { textContent: 'To ' }), h('b', { textContent: d.target })),
       d.note ? h('p', { className: 'questions-why', textContent: d.note }) : null,
-      text, revert, status.childNodes.length || status.textContent ? status : null,
-      h('div', { className: 'drafts-actions' }, copy, done, stage))
+      preview, text, h('div', { className: 'drafts-tools' }, edit, revert),
+      status.childNodes.length || status.textContent ? status : null,
+      h('div', { className: 'drafts-actions' }, copy, shorter, done, stage))
     item.dataset.id = String(d.id)
     return item
   }
@@ -151,13 +331,15 @@
       ok = true
     } catch {
       const keep = [text.selectionStart, text.selectionEnd]
-      const readOnly = text.readOnly
+      const readOnly = text.readOnly, hidden = text.hidden
+      text.hidden = false    // a hidden field can't be selected
       text.readOnly = true   // no keyboard on a phone
       text.focus({ preventScroll: true })
       text.setSelectionRange(0, value.length)
       try { ok = document.execCommand('copy') } catch { ok = false }
       text.setSelectionRange(...keep)
       text.readOnly = readOnly
+      text.hidden = hidden
       text.blur()
     }
     const label = button.querySelector('span')
@@ -177,7 +359,7 @@
     chipText() {
       const d = offered()
       if (!d) return ''
-      return list.some(x => x.state === 'failed') ? 'Draft not staged' : plural(d.count)
+      return list.some(x => x.state === 'failed') ? 'Draft needs a look' : plural(d.count)
     },
     covers() { if (list.length) render() },
   })
@@ -257,6 +439,15 @@
       if (list.length) hide()
       wanted = false
     }
+    // An agent asked for the panel to open again (`agent-tower drafts open`): once per request and browser, recent ones only.
+    const asked = tab?.drafts?.open
+    if (asked && Date.now() / 1000 - asked < 600 && !handledOpens().includes(asked)) {
+      try { localStorage.setItem(OPENED, JSON.stringify([...handledOpens(), asked].slice(-50))) } catch {}
+      wanted = true
+      for (const id of tab.drafts.ids) closed.delete(id)
+      try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed])) } catch {}
+      if (list.length) { side.raise(); place() }
+    }
     if (pending && pending === tab?.id) {
       pending = null
       wanted = true
@@ -280,10 +471,10 @@
 
   async function act(action, d, text) {
     if (busy.has(d.id)) return
-    if (action === 'stage' && !text.trim()) { say('The text is empty.'); return }
+    if (action !== 'done' && !text.trim()) { say('The text is empty.'); return }
     busy.add(d.id)
     render()
-    const result = await post({ action, id: d.id, ...(action === 'stage' ? { text } : {}) })
+    const result = await post({ action, id: d.id, ...(action === 'done' ? {} : { text }) })
     busy.delete(d.id)
     if (action === 'done' && (result.ok || result.gone)) {
       finished.add(d.id)
@@ -293,7 +484,7 @@
       else render()
     } else if (result.ok) {
       const now = list.find(x => x.id === d.id)
-      if (now) Object.assign(now, { state: 'staging', error: null, link: null })
+      if (now) Object.assign(now, { state: action === 'shorten' ? 'shortening' : 'staging', error: null, link: null })
       render()
     } else render()
     say(result.text)

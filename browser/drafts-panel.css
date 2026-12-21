@@ -16,13 +16,13 @@
   min-height: 88px; max-height: 55vh; margin-top: 10px; font: 14.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
 }
-.drafts-panel .drafts-revert { margin-top: 6px; }
+
 .drafts-revert[hidden] { display: none; }
 .drafts-panel .drafts-status { margin-top: 8px; color: #aeb6c2; font-size: 13px; }
 .drafts-status a { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; color: #cfed94; }
 .drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .drafts-panel .drafts-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.drafts-panel .drafts-actions .questions-go { flex: 1; }
+.drafts-panel .drafts-actions .questions-go { flex: 1 1 auto; }
 .drafts-panel .drafts-copied { color: #b6e3a8; border-color: #4d6b45; }
 .drafts-panel .ti { width: 16px; height: 16px; flex: none; }
 /* Over the terminal (a phone): big targets, the text at a readable size; 16px keeps iOS from zooming in. */
@@ -30,3 +30,22 @@
 .questions-cover.drafts-panel .drafts-actions button { min-height: 48px; font-size: 16px; }
 .questions-chip.drafts-chip { background: #9ec5f0; white-space: nowrap; }
 .drafts-panel .drafts-status.questions-problem { color: #f4afab; }
+/* The preview, as Slack shows the message: its own emoji, mrkdwn, links. */
+.drafts-preview {
+  margin-top: 10px; padding: 10px 12px; color: #eaedf2; background: #0f1115; border: 1px solid #2a2f37; border-radius: 7px;
+  font: 15px/1.5 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.drafts-preview:empty::before { content: 'Empty'; color: #8a93a0; }
+.drafts-preview a { color: #9ec5f0; }
+.drafts-preview code { padding: 1px 4px; color: #f4afab; background: #20242b; border: 1px solid #353a43; border-radius: 4px; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.drafts-preview pre { margin: 4px 0; padding: 8px 10px; background: #20242b; border: 1px solid #353a43; border-radius: 5px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.drafts-preview blockquote { margin: 2px 0; padding-left: 10px; border-left: 3px solid #4a515c; }
+.drafts-preview .slack-mention { padding: 0 2px; color: #9ec5f0; background: #1d2a3a; border-radius: 3px; }
+.drafts-preview .slack-emoji { font-size: 1.15em; line-height: 1; }
+.drafts-panel textarea[hidden] { display: none; }
+.drafts-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.drafts-panel .drafts-tools button { display: inline-flex; align-items: center; gap: 6px; }
+.drafts-panel .drafts-tools .ti { width: 14px; height: 14px; }
+.questions-cover.drafts-panel .drafts-preview { font-size: 16px; }
+.drafts-panel .drafts-tools button[hidden] { display: none; }
+.questions-cover.drafts-panel .drafts-actions .questions-go { flex-basis: 100%; }

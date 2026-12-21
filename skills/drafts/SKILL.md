@@ -1,13 +1,13 @@
 ---
 name: drafts
-description: Put every message you draft for the user (Slack replies, DMs, channel posts, nudges) in the drafts panel beside this session (Agent Tower's draft_message tool), where they copy it or press Stage, and stage it with your Slack draft tool when a message starting [stage draft #N] arrives. Use whenever you draft, rewrite or stage a message for the user to send, when they say "draft", "stage it", "shorter", "give me the text", or when a message starts with [stage draft #N].
+description: Put every message you draft for the user (Slack replies, DMs, channel posts, nudges) in the drafts panel beside this session (Agent Tower's draft_message tool), where they copy it or press Stage or Shorter; stage it with your Slack draft tool when a message starting [stage draft #N] arrives, and rewrite it shorter when [shorten draft #N] arrives. Use whenever you draft, rewrite or stage a message for the user to send, when they say "draft", "stage it", "shorter", "give me the text", or when a message starts with [stage draft #N] or [shorten draft #N].
 ---
 
 # Message drafts
 
 The user sends the messages you draft for them, and copying them out of the terminal is slow (worse on a phone). So a
-draft goes into a panel beside this session: title, who it is for, the text (editable), and **Copy**, **Stage** and
-**Done**. `draft_message` returns at once; the user acts when they get to it.
+draft goes into a panel beside this session: title, who it is for, a preview as Slack shows it (emoji for
+`:shortcodes:`, *bold*, _italic_, links), the text to edit, and **Copy**, **Shorter**, **Done** and **Stage**. `draft_message` returns at once; the user acts when they get to it.
 
 Slack's draft tool keeps only one unsent draft per conversation, so staging often fails while an older draft sits in
 "Drafts & Sent". The panel shows that failure, and the text stays there to copy.
@@ -31,6 +31,10 @@ draft_message(drafts=[
 - `note`: one line the user should know before sending (what you assumed, what to check). Not the message.
 - Rewriting one ("shorter", "less formal"): call it again with that draft's `id` (from the first result) and the new text.
   `replace=true` puts the other open drafts away; `drafts=[]` with `replace=true` withdraws them all.
+- The user closed the panel and wants it back ("open again"): `draft_message(drafts=[], open=true)`, or
+  `agent-tower drafts open`. It opens in their tab without changing a draft.
+- `agent-tower drafts show N --json` gives `target` and `channel_id`; `draft_message` takes those names as well as
+  `to` and `slack_channel_id`, so a draft read back can be sent again as it is.
 - In your reply, say in one line that the draft is in the panel. You may still show a short text in the chat.
 - `ok: false` with "no tab": there is no browser terminal for this session; put the draft in your reply instead.
 
@@ -52,3 +56,12 @@ line, exactly.
    panel shows it.
 
 Without the MCP tool: `agent-tower drafts result 12 --staged --link URL` or `--failed --reason TEXT`.
+
+## 3. Shorter
+
+`[shorten draft #12] to DM Jason Bryant: <text>` is the user pressing Shorter (a long text comes as the same
+`agent-tower drafts show 12` pointer). Rewrite that text shorter in the user's style (`slack-style` for Christian's
+Slack messages): keep the facts, the target, and an AI disclosure line if the text has one. Then call
+`draft_message(drafts=[{"id": 12, "title": …, "to": …, "text": "<shorter text>", …}])` with the same id and target.
+The panel shows the new text and the draft is a draft again. **Don't stage it.** If you can't shorten it, report
+`draft_result(id=12, staged=false, reason="…")`.

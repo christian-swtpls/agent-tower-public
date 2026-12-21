@@ -746,7 +746,7 @@ def _merge_drafts(each):
     if not found:
         return None
     return {"count": sum(d["count"] for d in found), "ids": sorted((i for d in found for i in d["ids"]), reverse=True),
-            "key": ",".join(d["key"] for d in found)}
+            "key": ",".join(d["key"] for d in found), "open": max((d.get("open") or 0 for d in found), default=0) or None}
 
 
 _window_panes_cache = (0.0, None, {})
@@ -1925,13 +1925,13 @@ def tower_questions(action, set_id=None, pane=None, answers=None):
 
 def tower_drafts(action, ids=None, text=None):
     """`agent-tower drafts`: the drafts a session put beside its terminal (show), and what the user did with one
-    (stage with the edited text, done). The Tower decides; its `text` is shown to the user."""
+    (stage or shorten with the edited text, done). The Tower decides; its `text` is shown to the user."""
     global _tower_cache
     if not isinstance(ids, list) or not ids or len(ids) > 40 or any(type(i) is not int or i < 1 for i in ids):
         return HTTPStatus.BAD_REQUEST, {"text": "Unknown draft."}
     if action == "show":
         args = ["show", *map(str, ids), "--json"]
-    elif action in ("stage", "done") and len(ids) == 1 and (action == "done" or isinstance(text, str)):
+    elif action in ("stage", "shorten", "done") and len(ids) == 1 and (action == "done" or isinstance(text, str)):
         args = [action, str(ids[0])]
     else:
         return HTTPStatus.BAD_REQUEST, {"text": "Unknown drafts action."}

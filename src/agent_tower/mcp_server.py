@@ -242,7 +242,8 @@ def ask_user(ctx: Context, questions: list[dict | str], replace: bool = False, a
 
 
 @mcp.tool()
-def draft_message(ctx: Context, drafts: list[dict], replace: bool = False, agent_key: str | None = None) -> dict:
+def draft_message(ctx: Context, drafts: list[dict], replace: bool = False, open: bool = False,
+                  agent_key: str | None = None) -> dict:
     """Put messages you drafted for the user (Slack replies, DMs) in a panel beside this session's terminal (see the
     drafts skill), where they can edit, Copy or Stage them. Always use it for a Slack draft, also when you stage it
     yourself. It returns at once. Each draft: {"title": "Reply to Jason" (a few words), "to": "DM Jason Bryant" (who it
@@ -251,11 +252,20 @@ def draft_message(ctx: Context, drafts: list[dict], replace: bool = False, agent
     open; the newest shows first. Give a draft's "id" to replace its text (e.g. after "shorter").
     Stage pressed in the panel arrives as the user's next message: "[stage draft #12] to DM Jason Bryant: <text>" (or
     a command to read a long text with). Then call your Slack draft tool with exactly that text and report the outcome
-    with draft_result. replace=true puts the other open drafts away; with [] it withdraws them all."""
+    with draft_result. Shorter pressed arrives as "[shorten draft #12] to …: <text>": rewrite it shorter and call
+    draft_message again with "id": 12 (don't stage it). replace=true puts the other open drafts away; with [] it
+    withdraws them all. open=true with drafts=[] opens the panel again for the user (e.g. "open again") without
+    changing a draft."""
     from . import drafts as d
     with _conn() as conn:
         try:
-            return d.add_for(conn, _session(conn, _key(conn, agent_key, ctx)), drafts, replace=replace)
+            key = _session(conn, _key(conn, agent_key, ctx))
+            if open and not drafts and not replace:
+                return d.reopen(conn, key)
+            out = d.add_for(conn, key, drafts, replace=replace)
+            if open and out.get("ok") and out.get("ids"):
+                d.reopen(conn, key)
+            return out
         except ValueError as error:
             return {"ok": False, "error": str(error)}
 
