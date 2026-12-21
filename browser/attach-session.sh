@@ -30,6 +30,9 @@ current=$(/usr/bin/tmux show-options -gqv "$seen")
 if [ -z "$current" ] || ! /usr/bin/tmux list-windows -t "=$session:" -F '#{window_id}' | grep -qxF "$current"; then
   current=$(/usr/bin/tmux display-message -p -t "=$session:" '#{window_id}')
 fi
-# destroy-unattached is set once attached: set on a detached session it would destroy it at once.
-exec /usr/bin/tmux new-session -t "=$session" -s "$view" \; set-option destroy-unattached on \; \
-  set-hook session-window-changed "set-option -gF $seen '#{window_id}'" \; select-window -t "$current"
+# The view is made detached and put on its tab first, then attached: attaching first showed the session's tab
+# for a moment before switching. destroy-unattached is set once attached: on a detached session it would destroy
+# it at once.
+/usr/bin/tmux new-session -d -t "=$session" -s "$view" \; select-window -t "=$view:$current" \; \
+  set-hook -t "$view" session-window-changed "set-option -gF $seen '#{window_id}'"
+exec /usr/bin/tmux attach-session -t "=$view" \; set-option -t "$view" destroy-unattached on
