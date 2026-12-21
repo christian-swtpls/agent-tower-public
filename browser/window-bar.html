@@ -503,6 +503,36 @@
     }
   })
   const terminalContainer = document.getElementById('terminal-container')
+
+  // Phone keyboards: picking a suggestion (or autocorrect) replaces the word being typed. xterm.js then sends the
+  // whole textarea again, so the text doubles. On touch screens the page sends text itself instead: what changed
+  // since the last send, as deletes back to the first differing character plus the new tail. Keys like Enter,
+  // arrows and Ctrl stay with xterm; it clears its textarea on Enter, Ctrl-C and blur, so the record resets there.
+  const phoneInput = { sent: '' }
+  function phoneInputSync(input) {
+    const value = input.value
+    const sent = phoneInput.sent
+    let same = 0
+    while (same < sent.length && same < value.length && sent[same] === value[same]) same++
+    const data = '\x7f'.repeat([...sent.slice(same)].length) + value.slice(same)
+    phoneInput.sent = value
+    if (data) window.term?.input(data, true)
+  }
+  if (touchScreen.matches) {
+    const helper = event => event.target?.matches?.('.xterm-helper-textarea')
+    const swallow = event => { if (helper(event)) { event.stopPropagation(); return true } return false }
+    terminalContainer.addEventListener('input', event => { if (swallow(event)) phoneInputSync(event.target) }, true)
+    for (const type of ['compositionstart', 'compositionupdate', 'compositionend'])
+      terminalContainer.addEventListener(type, event => {
+        if (swallow(event) && type === 'compositionend') phoneInputSync(event.target)
+      }, true)
+    terminalContainer.addEventListener('keydown', event => {
+      if (!helper(event)) return
+      if (event.keyCode === 229 || event.isComposing) { event.stopPropagation(); return }   // text: handled above
+      setTimeout(() => { event.target.value = ''; phoneInput.sent = '' })   // a key xterm sends itself
+    }, true)
+    terminalContainer.addEventListener('blur', event => { if (helper(event)) phoneInput.sent = '' }, true)
+  }
   new MutationObserver(applyKeyboardMode).observe(terminalContainer ?? document.body, { childList: true, subtree: true })
 
   // xterm ignores touch panning while tmux has mouse reporting enabled, so a one-finger swipe in any tab
