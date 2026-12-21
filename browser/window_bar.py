@@ -903,6 +903,23 @@ def type_when_idle(pane, command, still_wanted=lambda: True, timeout=1800, settl
     return False
 
 
+def to_bottom(address):
+    """The phone's "to bottom" button: back to the newest output of the tab at `address`. Leaves tmux's scrollback
+    (copy mode) when the pane is in it; in a Claude pane it presses Ctrl+End, the key Claude's own "Jump to bottom"
+    hint names (a phone keyboard has no End key). Returns why nothing was done, or None."""
+    row = run_tmux("display", "-p", "-t", address, "#{pane_id}\t#{pane_current_command}\t#{pane_in_mode}").strip()
+    pane, command, in_mode = (row.split("\t") + ["", ""])[:3]
+    if not PANE_ID.fullmatch(pane):
+        return "That tab is no longer available."
+    if in_mode == "1":
+        run_tmux("send-keys", "-t", pane, "-X", "cancel")
+    elif agent_behind(pane, command) == "claude":
+        run_tmux("send-keys", "-t", pane, "C-End")
+    else:
+        return "Already at the bottom."
+    return None
+
+
 # Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs, e.g. the LOLA seed's)
 # with the user still there to answer its questions in the side pane, and the tab closes once that turn is over and
 # no question is open. The window option marks the tab while it waits; "Keep tab open" unsets it and stops the wait.
@@ -1630,6 +1647,10 @@ def apply_window_action(session, current, payload):
         run_tmux("set-option", "-w", "-u", "-t", address, CLOSING)
     elif action == "voice":
         refused = voice_input(address, payload)
+        if refused:
+            return HTTPStatus.CONFLICT, {"error": refused}
+    elif action == "bottom":
+        refused = to_bottom(address)
         if refused:
             return HTTPStatus.CONFLICT, {"error": refused}
     elif action == "close_group":
