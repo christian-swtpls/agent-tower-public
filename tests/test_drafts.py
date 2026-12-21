@@ -242,14 +242,15 @@ const fs = require('fs')
 global.window = {}
 global.document = { getElementById: () => null }
 eval(fs.readFileSync(process.argv[1], 'utf8'))
-const out = JSON.parse(process.argv[2]).map(text => window.SlackPreview.parse(text))
+const how = process.argv[3] || 'parse'
+const out = JSON.parse(process.argv[2]).map(text => window.SlackPreview[how](text))
 console.log(JSON.stringify(out))
 """
 
 
-def preview(*texts):
+def preview(*texts, how="parse"):
     import subprocess
-    r = subprocess.run([NODE, "-e", PREVIEW, str(Path(window_bar.__file__).parent / "drafts-panel.js"), json.dumps(texts)],
+    r = subprocess.run([NODE, "-e", PREVIEW, str(Path(window_bar.__file__).parent / "drafts-panel.js"), json.dumps(texts), how],
                        capture_output=True, text=True, check=True)
     return json.loads(r.stdout)
 
@@ -332,3 +333,39 @@ def test_open_in_slack_goes_to_the_conversation_and_its_thread():
 def test_the_panel_gets_the_open_link(conn):
     draft_id = drafts.add(conn, "s1", [THREAD])["ids"][0]
     assert drafts.public(drafts.load(conn, draft_id))["open_link"] == "https://slack.com/app_redirect?channel=C0123ABCD"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_markdown_bold_reads_as_bold_and_a_code_block_ends_its_own_line():
+    got = [flat(p) for p in preview("**bold** ~~gone~~ *one*", "before\n```\ncode\n```\nafter")]
+    assert got == ["<b>bold</b> <s>gone</s> <b>one</b>", "before\n<pre>code</pre>after"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_stage_hands_the_slack_draft_tool_markdown_that_shows_like_the_preview():
+    assert preview(
+        "*ship it* _today_ ~maybe~ `*raw*` 2*3*4 :rocket: cc <@U123|ana>",
+        "see <https://x.example/a|the doc> or https://x.example/b",
+        "> quoted *line*\nafter",
+        "before\n```\n*raw*\n```\nafter",
+        "**already** markdown", how="toMarkdown") == [
+        "**ship it** _today_ ~~maybe~~ `*raw*` 2*3*4 :rocket: cc <@U123|ana>",
+        "see [the doc](https://x.example/a) or https://x.example/b",
+        "> quoted **line**\n\nafter",
+        "before\n```\n*raw*\n```\nafter",
+        "**already** markdown"]
+
+
+def test_drafts_still_show_on_a_database_without_the_panel_opens_table(conn):
+    draft_id = drafts.add(conn, "s1", [JASON])["ids"][0]
+    conn.execute("DROP TABLE draft_panel_opens")
+    got = drafts.by_session(conn)["s1"]
+    assert got["ids"] == [draft_id] and got["open"] is None
+
+
+def test_a_failed_shorten_is_not_called_staged(conn, spawned):
+    draft_id = drafts.add(conn, "s1", [JASON])["ids"][0]
+    drafts.stage(conn, draft_id, "hi", spawn=spawned[1], shorten=True)
+    drafts.result(conn, draft_id, False, reason="it is one line already")
+    shown = drafts.render(drafts.load(conn, draft_id))
+    assert "Text as the user last sent it" in shown and "Text the user staged" not in shown
