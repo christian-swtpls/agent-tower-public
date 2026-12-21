@@ -505,6 +505,39 @@
   })
   const terminalContainer = document.getElementById('terminal-container')
 
+  // ttyd's connection popups. A phone drops the terminal's connection whenever the browser goes to the background,
+  // and ttyd then flashes "Connection Closed", "Reconnecting...", "Reconnected" on every return. They stay hidden
+  // unless reconnecting takes longer than RECONNECT_QUIET_MS. "Press ⏎ to Reconnect" (a clean close, as after a
+  // restart) reconnects by reloading the page once it is visible, no Enter needed.
+  const RECONNECT_QUIET_MS = 3000
+  const connection = { timer: 0, shown: null }
+  function connectionOverlay() {
+    const node = [...(window.term?.element?.children ?? [])].find(el => el.tagName === 'DIV' && el.style.borderRadius === '15px')
+    const text = node?.isConnected && node.style.opacity !== '0' ? node.textContent.trim() : ''
+    if (!node) { connection.shown = null; return }
+    if (text === connection.shown) return
+    connection.shown = text
+    window.clearTimeout(connection.timer)
+    if (/^Press .* to Reconnect$/.test(text)) {
+      node.style.visibility = 'hidden'
+      const reload = () => {
+        if (document.hidden) { document.addEventListener('visibilitychange', reload, { once: true }); return }
+        let last = 0
+        try { last = Number(sessionStorage.getItem('tower-reconnect-reload')) || 0 } catch {}
+        if (Date.now() - last < 15000) { node.style.visibility = ''; return }   // reloaded just now: ask after all
+        try { sessionStorage.setItem('tower-reconnect-reload', String(Date.now())) } catch {}
+        location.reload()
+      }
+      connection.timer = window.setTimeout(reload, 1000)
+    } else if (/^(Connection Closed|Reconnecting\.\.\.)$/.test(text)) {
+      node.style.visibility = 'hidden'
+      connection.timer = window.setTimeout(() => { node.style.visibility = '' }, RECONNECT_QUIET_MS)
+    } else {
+      node.style.visibility = text === 'Reconnected' ? 'hidden' : ''
+    }
+  }
+  new MutationObserver(connectionOverlay).observe(terminalContainer, { childList: true, subtree: true, characterData: true })
+
   // Phone keyboards: picking a suggestion (or autocorrect) replaces the word being typed. xterm.js then sends the
   // whole textarea again, so the text doubles. On touch screens the page sends text itself instead: what changed
   // since the last send, as deletes back to the first differing character plus the new tail. Keys like Enter,
