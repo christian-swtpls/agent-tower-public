@@ -1485,6 +1485,29 @@ def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
     assert keys(voice_pane["calls"]) == [("Escape",)]
 
 
+def bottom(voice_pane, in_mode):
+    voice_pane["calls"].clear()
+    real = window_bar.run_tmux
+
+    def with_mode(*args):
+        if args[0] == "display":
+            return f"%5\t{voice_pane['command']}\t{in_mode}\n"
+        return real(*args)
+    window_bar.run_tmux = with_mode
+    try:
+        return act({"action": "bottom", "window": "@2"})[0], keys(voice_pane["calls"])
+    finally:
+        window_bar.run_tmux = real
+
+
+def test_to_bottom_leaves_scrollback_or_presses_ctrl_end_in_claude(voice_pane):
+    assert bottom(voice_pane, "1") == (HTTPStatus.OK, [("-X", "cancel")])
+    assert bottom(voice_pane, "0") == (HTTPStatus.OK, [("C-End",)])
+    voice_pane["command"] = "bash"
+    assert bottom(voice_pane, "1") == (HTTPStatus.OK, [("-X", "cancel")])
+    assert bottom(voice_pane, "0") == (HTTPStatus.CONFLICT, [])   # nothing typed into a shell
+
+
 def test_update_button_runs_releases_only(monkeypatch, tmp_path):
     """Tower control's Update button: latest or a release tag, never a branch (that pins the tower to it)."""
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")

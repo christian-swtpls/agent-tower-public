@@ -1818,6 +1818,32 @@
     photoPick.value = ''
   })
   statusRow.insertBefore(photo, sessionMic)
+  // Back to the newest output: leaves tmux's scrollback, or presses Ctrl+End for Claude's "Jump to bottom", which a
+  // phone keyboard can't type (window_bar.py to_bottom).
+  const toBottom = document.createElement('button')
+  toBottom.type = 'button'
+  toBottom.className = 'phone-terminal-bottom'
+  toBottom.replaceChildren(TowerIcons.icon('to-bottom'))
+  toBottom.title = 'Jump to the bottom of this tab'
+  toBottom.setAttribute('aria-label', toBottom.title)
+  toBottom.addEventListener('pointerdown', event => event.preventDefault())   // keep the keyboard as it is
+  toBottom.addEventListener('click', async () => {
+    const target = voiceWindow()
+    if (!target) return
+    try {
+      const response = await fetch('/tmux-windows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ window: target.id, action: 'bottom', ...(session ? { session } : {}) }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
+      render(data)
+    } catch (error) {
+      flashStatus(error.message)
+    }
+  })
+  statusRow.insertBefore(toBottom, photo)
   // The server takes PNG, JPEG, GIF and WebP up to 20 MB: anything else (an iPhone's HEIC) is drawn again as a JPEG.
   async function asUploadable(file) {
     if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) && file.size <= 19 * 1024 * 1024) return file
