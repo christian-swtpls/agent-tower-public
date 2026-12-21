@@ -403,7 +403,6 @@
   }
   function count(id) {
     if (id === 'cron') return data?.jobs?.length || ''
-    if (id === 'overview') return info.home?.needs_you?.length || ''
     return ''
   }
 
@@ -540,9 +539,7 @@
   function overviewSection() {
     const home = info.home
     if (!home) return h('div', {}, pending('home'))
-    const notes = home.needs_you ?? []
-    const asking = new Set(notes.map(n => n.session))
-    const recent = (home.recent ?? []).filter(s => !asking.has(s.id)).slice(0, Math.max(0, OVERVIEW_ROWS - notes.length))
+    const recent = (home.recent ?? []).slice(0, OVERVIEW_ROWS)
     const tower = home.tower
     const jobs = data?.jobs ?? []
     const upcoming = jobs.filter(j => !j.paused && j.next_run).sort((a, b) => a.next_run.localeCompare(b.next_run))
@@ -550,16 +547,7 @@
     const reportedJobs = jobs.filter(reportAlert)
     return h('div', { class: 'tc-overview' },
       h('div', { class: 'tc-stack' },
-      card('Needs you', notes.length ? `${notes.length} open or unread` : 'nothing open or unread',
-        notes.length ? h('ul', { class: 'tc-list' }, notes.slice(0, 12).map(n => h('li', {},
-          h('span', { class: 'tc-kind ' + (n.kind === 'permission' || n.kind.startsWith('question') ? 'tc-kind-skipped' : '') },
-            n.kind.replace('_', ' ')),
-          h('span', { class: 'tc-li-main' }, goToTab(n.tab, n.window) || h('b', {}, n.tab), ' ',
-            h('span', { class: 'tc-muted' }, (n.body || '').slice(0, 160))),
-          h('span', { class: 'tc-age' }, ago(n.created_at))))) : null,
-        notes.length > 12 ? h('p', { class: 'tc-muted' }, `+ ${notes.length - 12} more`) : null,
-        recent.length ? [h('h3', { class: 'tc-subhead' }, 'Recent sessions'),
-          h('ul', { class: 'tc-list tc-recent' }, recent.map(recentRow))] : null),
+      recent.length ? card('Recent sessions', null, h('ul', { class: 'tc-list tc-recent' }, recent.map(recentRow))) : null,
       tokensCard()),
       h('div', { class: 'tc-stack' },
       card('Tower', null, h('dl', { class: 'tc-dl' },
