@@ -173,6 +173,9 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-rows td:nth-child(2) { width: 1%; white-space: nowrap; }
 .tc-rows td:nth-child(3) { overflow-wrap: anywhere; }
 .tc-card { overflow: hidden; }
+/* An open menu (mute, ⋯) hangs out of its card instead of being cut off at the card's edge. */
+.tc-card:has(.tc-menu-list), .tc-job-open:has(.tc-menu-list) { overflow: visible; }
+.tc-menu-title { white-space: nowrap; }
 .tc-log td:last-child { overflow-wrap: anywhere; }
 @media (max-width: 760px) { .tc-rows td:nth-child(2) { white-space: normal; } }
 .tc-bird { width: 60px; height: 48px; image-rendering: pixelated; border-radius: 8px; background: #1b1e24; flex: none; }
