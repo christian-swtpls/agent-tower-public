@@ -256,12 +256,13 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 }
 .phone-terminal-keyboard:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 /* Voice in the running session (window-bar.html: Control + Option + V or this button). */
-.phone-terminal-mic {
+.phone-terminal-mic, .phone-terminal-photo {
   flex: none; min-width: 32px; min-height: 32px; padding: 0 4px; border: 0; border-radius: 6px;
   background: none; color: #eaedf2; font: 18px system-ui, sans-serif; cursor: pointer; opacity: .75; touch-action: manipulation;
 }
 .phone-terminal-mic[hidden] { display: none; }
-.phone-terminal-mic:hover, .phone-terminal-mic[aria-pressed="true"] { opacity: 1; }
+.phone-terminal-mic:hover, .phone-terminal-mic[aria-pressed="true"], .phone-terminal-photo:hover { opacity: 1; }
+.phone-terminal-photo:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 .phone-terminal-mic[aria-pressed="true"] { background: #3a2626; animation: phone-tab-mic-pulse 1.2s ease-in-out infinite; }
 .phone-terminal-mic:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 .voice-panel {

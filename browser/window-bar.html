@@ -1718,6 +1718,35 @@
   sessionMic.setAttribute('aria-pressed', 'false')
   sessionMic.hidden = !Recognition
   statusRow.insertBefore(sessionMic, status)
+  // A photo or screenshot for this tab, from the phone's library or camera (or a file on a computer): its path goes
+  // into the prompt, as with a pasted image.
+  const photo = document.createElement('button')
+  photo.type = 'button'
+  photo.className = 'phone-terminal-photo'
+  photo.replaceChildren(TowerIcons.icon('image'))
+  photo.title = 'Add a screenshot or photo to this tab'
+  photo.setAttribute('aria-label', photo.title)
+  const photoPick = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true })
+  photo.addEventListener('click', () => photoPick.click())
+  photoPick.addEventListener('change', async () => {
+    for (const file of [...photoPick.files]) await sendImage(await asUploadable(file), true)
+    photoPick.value = ''
+  })
+  statusRow.insertBefore(photo, sessionMic)
+  // The server takes PNG, JPEG, GIF and WebP up to 20 MB: anything else (an iPhone's HEIC) is drawn again as a JPEG.
+  async function asUploadable(file) {
+    if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) && file.size <= 19 * 1024 * 1024) return file
+    try {
+      const bitmap = await createImageBitmap(file)
+      const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height))
+      const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) })
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not read that image')), 'image/jpeg', 0.9))
+    } catch {
+      return file   // the server says why it cannot take it
+    }
+  }
+  statusRow.append(photoPick)
   // Notifications on this device: a bell in the status row (it is about the device, not a tab). Its state and words
   // come from showPushState, which still fills the menu's (hidden) notify button.
   const bell = document.createElement('button')
@@ -2007,18 +2036,23 @@
     if (!image) return
     event.preventDefault()
     event.stopImmediatePropagation()
+    sendImage(image)
+  }, { capture: true })
+  // Upload an image and let the server paste its path into the open tab (a paste, or the photo button).
+  async function sendImage(image, tell = false) {
     setStatus('Uploading image…', 'busy')
     try {
       const response = await fetch('/paste-image' + sessionQuery(), {
-        method: 'POST', headers: { 'Content-Type': image.type }, body: image,
+        method: 'POST', headers: { 'Content-Type': image.type || 'image/png' }, body: image,
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not paste the image')
       clearStatusOf('busy')
+      if (tell) flashStatus(`Image added to ${TowerIcons.name(windows.find(window => window.active)?.name ?? 'this tab')}: press Enter to send`, 'ok')
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Could not paste the image', 'error')
     }
-  }, { capture: true })
+  }
 
   // Copies made inside the terminal (tmux mouse selection, Claude Code's selection) arrive as
   // OSC 52 escape sequences, which ttyd's xterm.js ignores. Put them on the browser clipboard.
