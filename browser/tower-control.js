@@ -791,7 +791,9 @@
   // With a job, a reopened session opens as one of the job's tabs: "⏰ <job>", in the cron group.
   const sessionLink = (id, text, job) => h('button', { type: 'button', class: 'tc-link',
     title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: 'claude', id, cron: job?.name })) }, text)
-  const openTabOf = job => job.window && bar.querySelector(`button[data-window="${job.window}"]`)
+  // A run's tab: in your bar once you opened it, else still in the hidden patrol session, brought over on click.
+  const openTabOf = job => job.window && (bar.querySelector(`button[data-window="${job.window}"]`)
+    || { click: () => document.dispatchEvent(new CustomEvent('phone-tabs:bring', { detail: { window: job.window } })) })
   const goLink = (target, text) => h('button', { type: 'button', class: 'tc-link', onclick: stop(() => { leave(); target.click() }) }, text)
   // The job's latest outcome: running, paused, else its newest run (group), else its last report.
   function latest(job) {
@@ -1183,7 +1185,7 @@
         job.muted ? h('span', { class: 'tc-muted' }, `muted ${muteWords(job.muted)} · `)
           : job.waiting ? h('span', { class: 'tc-job-acts' }, `${job.waiting} waiting on you · `) : null,
         rowText(job, now),
-        target ? h('span', { class: 'tc-job-tab' }, ' · ', goLink(target, 'tab open → go')) : null),
+        target ? h('span', { class: 'tc-job-tab' }, ' · ', goLink(target, 'open the run')) : null),
       h('span', { class: 'tc-job-when', title: job.when }, job.when_text,
         job.paused || !job.next_run ? '' : ' · next ' + short(job.next_run)),
       deleteButton(job),
