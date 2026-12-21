@@ -235,12 +235,30 @@
   function markLogo() {
     drawCronTab()
     cronTab.classList.toggle('tower-control-active', showing && tab === 'cron')
+    // The phone bar's logo: a dot per patrol in the colour of its line in Patrols.
+    document.dispatchEvent(new CustomEvent('tower-control:patrols', { detail: data ? patrolDots() : null }))
     const home = bar.querySelector('button.phone-tab-home')
     if (!home) return
-    const jobs = data?.jobs ?? []
-    home.classList.toggle('tower-control-alert',
-      Boolean(data && (data.failed || data.problems?.length || (jobs.length && !data.scheduler))))
+    const level = alertLevel()
+    home.classList.toggle('tower-control-alert', Boolean(level))
+    home.dataset.alert = level
     home.classList.toggle('tower-control-active', showing && tab !== 'cron')
+  }
+  // How bad the worst patrol is: 'fail' (a run failed in the last day, a fail report, a bad jobs.toml, no scheduler),
+  // 'warn' (a warn report), else ''. Muted patrols don't count, as in the server's `failed`.
+  function alertLevel() {
+    if (!data) return ''
+    const jobs = data.jobs ?? []
+    if (data.problems?.length || (jobs.length && !data.scheduler)) return 'fail'
+    if (!data.failed) return ''
+    const dots = jobs.filter(job => !job.muted).map(job => latest(job).status)
+    return dots.some(dot => dot === 'fail' || dot === 'failed') ? 'fail' : 'warn'
+  }
+  function patrolDots() {
+    return (data.jobs ?? []).map(job => {
+      const now = latest(job)
+      return { name: job.name, dot: job.muted ? 'muted' : now.dot, word: job.muted ? 'muted' : now.word || STATUS_WORDS.none }
+    })
   }
 
   // ---- the page: sub-tabs ------------------------------------------------------------------------------
@@ -413,8 +431,10 @@
       button('Terminal home pane', toTerminal, '', 'The Tower home pane in the terminal, as before'))
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
-      class: t.id === 'cron' && data && (data.failed || data.problems?.length) ? 'tc-nav-alert' : '',
-    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
+    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id),
+      // Patrols that need a look: their number joined to the count, in the colour of the worst one.
+      t.id === 'cron' && alertLevel() ? h('span', { class: 'tc-count-alert tc-count-' + alertLevel(),
+        title: `${data.failed || 'Some'} need${data.failed === 1 ? 's' : ''} a look` }, data.failed || '!') : null) : null,
       t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
       system: systemSection }[tab]()

@@ -51,8 +51,16 @@
 
   // ---------------------------------------------------------------- the bar
 
+  const patrolDots = h('span', { class: 'pb-patrols', 'aria-hidden': 'true' })
   const home = h('button', { type: 'button', class: 'pb-home', 'aria-label': 'Tower home', onclick: () => strip.querySelector('.phone-tab-home')?.click() },
-    h('img', { src: '/icon.svg', alt: '' }))
+    h('img', { src: '/icon.svg', alt: '' }), patrolDots)
+  // A dot per patrol under the logo, coloured as its line in Patrols (tower-control.js sends them with each poll).
+  document.addEventListener('tower-control:patrols', event => {
+    const jobs = event.detail ?? []
+    patrolDots.replaceChildren(...jobs.map(job => { const dot = h('span', {}); dot.dataset.dot = job.dot; return dot }))
+    patrolDots.classList.toggle('pb-patrols-many', jobs.length > 6)
+    home.setAttribute('aria-label', jobs.length ? `Tower home. Patrols: ${jobs.map(job => `${job.name} ${job.word}`).join(', ')}` : 'Tower home')
+  })
   const currentName = h('span', { class: 'pb-current-name' })
   const currentDot = h('span', { class: 'pb-dot', 'aria-hidden': 'true' })
   const currentSub = h('span', { class: 'pb-current-sub' })
