@@ -665,6 +665,9 @@ def cron_tab_name(job):
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
+PATROL_SESSION = "_patrols"   # as agent_tower.cron.PATROL_SESSION: where patrol runs work, out of your tabs
+
+
 def cron_anchor(session):
     """The last cron tab of the session (@cron or a ◷ name), so a new one opens beside it; None when there is none."""
     try:
@@ -1560,6 +1563,20 @@ def apply_window_action(session, current, payload):
         before = current[adjacent]["id"] if action == "left" else (current[adjacent + 1]["id"]
                                                                       if adjacent + 1 < len(current) else None)
         move_before(session, current, target, before)
+    elif action == "bring":
+        # A patrol run's tab, from the hidden patrol session into this one, beside the other patrol tabs: yours now.
+        run = payload.get("patrol_window")
+        if not (isinstance(run, str) and re.fullmatch(r"@\d+", run)):
+            return HTTPStatus.BAD_REQUEST, {"error": "Choose a patrol run."}
+        try:
+            hidden = run_tmux("list-windows", "-t", f"={PATROL_SESSION}", "-F", "#{window_id}").split()
+        except (subprocess.SubprocessError, OSError):
+            hidden = []
+        if run not in hidden:
+            return HTTPStatus.NOT_FOUND, {"error": "That run's tab is gone."}
+        run_tmux("move-window", "-a", "-s", f"={PATROL_SESSION}:{run}", "-t", cron_anchor(session) or address)
+        run_tmux("set-option", "-w", "-t", f"={session}:{run}", "@cron_by_hand", "1")
+        run_tmux("select-window", "-t", f"={session}:{run}")
     elif action == "reorder":
         remaining = [window["id"] for window in current if window["id"] != target]
         if "before" not in payload or payload["before"] not in [None, *remaining]:
@@ -2095,6 +2112,7 @@ def handler(default_session, origin):
                     spaces = session_workspaces()
                     mine = {name for name, space in spaces.items() if space == spaces.get(current, "")}
                     names = [name for name in names if base_session(name) in mine]
+                    names = [name for name in names if name != PATROL_SESSION]   # patrol runs' own session
                     self.send(HTTPStatus.OK, {"sessions": [name for name in names if VIEW_SEP not in name],
                                               "views": [name for name in names if VIEW_SEP in name],
                                               "default": default_session, **session_attention(mine)})

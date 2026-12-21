@@ -1447,15 +1447,19 @@ def cron_anchor(session: str, tmux: Tmux) -> str | None:
     return cron[-1] if cron else windows[0][0] if windows else None
 
 
+PATROL_SESSION = "_patrols"   # a detached tmux session the page never lists: patrol runs work there, out of your tabs
+
+
 def open_tab(name: str, folder: str, command: str, tmux: Tmux) -> tuple[str, str]:
-    """A new tab in the scheduler's tmux session, not selected, right after the other cron tabs (so they stay
-    together on the left, the user's own tabs keep their order), that types `command` into its shell, so the tab
-    stays when the agent exits. Returns (window id, pane id)."""
-    session = current_session(tmux)
-    anchor = cron_anchor(session, tmux)
-    where = ("-a", "-t", anchor) if anchor else ("-t", f"={session}:")
-    out = tmux("new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", *where,
-               "-n", tab_name(name), "-c", folder).strip()
+    """A new tab for a run in PATROL_SESSION (made when missing), so a run never adds a tab to yours: you bring
+    one in from the Patrols page when you want to watch it. Types `command` into its shell, so the tab stays when
+    the agent exits. Returns (window id, pane id)."""
+    fmt = ("-P", "-F", "#{window_id}\t#{pane_id}", "-n", tab_name(name), "-c", folder)
+    try:
+        tmux("has-session", "-t", f"={PATROL_SESSION}")
+        out = tmux("new-window", "-d", *fmt, "-t", f"={PATROL_SESSION}:").strip()
+    except (subprocess.SubprocessError, OSError):
+        out = tmux("new-session", "-d", "-s", PATROL_SESSION, "-x", "200", "-y", "50", *fmt).strip()
     window, _, pane = out.partition("\t")
     mark_cron_tab(window, name, tmux)
     tmux("send-keys", "-t", pane, "-l", command)

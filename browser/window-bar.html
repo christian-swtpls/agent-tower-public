@@ -1513,10 +1513,17 @@
     if (active && tool && id) perform(active.id, 'resume', cron ? { tool, id, cron } : { tool, id })
   })
 
+  // Tower control's "open" on a patrol run: its tab comes over from the hidden patrol session.
+  document.addEventListener('phone-tabs:bring', event => {
+    const run = event.detail?.window
+    const active = windows.find(window => window.active) ?? windows[0]
+    if (active && run) perform(active.id, 'bring', { patrol_window: run })
+  })
+
   async function perform(id, action, fields = {}) {
     if (switching) return
     // Anything that shows a terminal tab leaves the browser view first, so focus lands in a visible terminal.
-    if (action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')) {
+    if (action === 'select' || action.startsWith('new') || action === 'resume' || action === 'bring' || action.startsWith('split')) {
       document.dispatchEvent(new Event('phone-tabs:terminal'))
     }
     switching = true

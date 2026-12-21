@@ -181,7 +181,7 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     what = runner.run(job(folder=str(tmp_path)), now=1000.0)
     assert what.startswith("started")
     new = next(c for c in tmux.calls if c[0] == "new-window")
-    assert "-d" in new and new[new.index("-t") + 1] == "=main:" and new[new.index("-c") + 1] == str(tmp_path)
+    assert "-d" in new and new[new.index("-t") + 1] == "=_patrols:" and new[new.index("-c") + 1] == str(tmp_path)
     assert new[new.index("-n") + 1] == "◷ hi"
     [command] = tmux.typed()
     [run] = cron.read_state(cfg.home)["hi"]["runs"]
@@ -541,23 +541,34 @@ def test_a_long_tab_name_is_cut_to_48_characters_and_keeps_the_clock():
     assert len(cron.tab_name("y" * 46)) == 48 and cron.tab_name("y" * 46) == "◷ " + "y" * 46
 
 
-def test_a_cron_tab_opens_after_the_other_cron_tabs_and_is_tagged(cfg, tmp_path, monkeypatch):
-    monkeypatch.delenv("TMUX_PANE", raising=False)
-    tmux = FakeTmux()
-    tmux.windows = "@1\t\tTower\n@2\tboard\t⏰ board\n@7\t\t⏰ old\n@3\t\tmy tab\n"
-    cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
-    new = next(c for c in tmux.calls if c[0] == "new-window")
-    assert "-a" in new and new[new.index("-t") + 1] == "@7"
-    assert ("set-option", "-w", "-t", "@91", "@cron", "hi") in tmux.calls
-
-
-def test_the_first_cron_tab_opens_after_the_tower_tab(cfg, tmp_path, monkeypatch):
+def test_a_run_opens_in_the_hidden_patrol_session_not_among_your_tabs(cfg, tmp_path, monkeypatch):
     monkeypatch.delenv("TMUX_PANE", raising=False)
     tmux = FakeTmux()
     tmux.windows = "@1\t\tTower\n@3\t\tmy tab\n"
     cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
     new = next(c for c in tmux.calls if c[0] == "new-window")
-    assert "-a" in new and new[new.index("-t") + 1] == "@1"
+    assert "-d" in new and new[new.index("-t") + 1] == f"={cron.PATROL_SESSION}:" and "-a" not in new
+    assert ("set-option", "-w", "-t", "@91", "@cron", "hi") in tmux.calls
+
+
+def test_the_first_run_makes_the_hidden_patrol_session(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    class NoSession(FakeTmux):
+        def __call__(self, *args):
+            if args[0] == "has-session":
+                self.calls.append(args)
+                raise cron.subprocess.CalledProcessError(1, "tmux")
+            if args[0] == "new-session":
+                self.calls.append(args)
+                self.panes["%80"] = ("bash", "$ ")
+                return "@80\t%80\n"
+            return super().__call__(*args)
+    tmux = NoSession()
+    what = cron.Runner(cfg.home, cfg.db, tmux).run(job(folder=str(tmp_path)), now=1000.0)
+    assert what.startswith("started") and "@80 %80" in what
+    new = next(c for c in tmux.calls if c[0] == "new-session")
+    assert "-d" in new and new[new.index("-s") + 1] == cron.PATROL_SESSION and new[new.index("-n") + 1] == "◷ hi"
+    assert not [c for c in tmux.calls if c[0] == "new-window"]
 
 
 def test_peek_shows_the_open_tabs_screen(cfg, tmp_path, monkeypatch):
