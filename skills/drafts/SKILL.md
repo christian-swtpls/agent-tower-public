@@ -25,7 +25,8 @@ draft_message(drafts=[
    "note": "The numbers are from the 14:00 dashboard", "slack_channel_id": "C0123ABCD", "thread_ts": "1734567890.123456"}])
 ```
 
-- `text` is the message exactly as it would be sent (Slack markdown, `<@U…>` mentions). A burst of several messages is
+- `text` is the message in Slack's own marks, as the user would type it: `*bold*`, `_italic_`, `~strike~`,
+  `<https://…|label>`, `<@U…>` mentions. The panel previews and copies it that way. A burst of several messages is
   several drafts, newest-first order in the list (the first one given shows on top).
 - `to` names the target in words; add `slack_channel_id` and `thread_ts` when you know them, so Stage needs no lookup.
 - `note`: one line the user should know before sending (what you assumed, what to check). Not the message.
@@ -47,13 +48,16 @@ multi-line text comes as a pointer instead: run `agent-tower drafts show 12` and
 line, exactly.
 
 1. Call your Slack draft tool (`slack_send_message_draft`) with exactly that text and the draft's channel (and
-   `thread_ts`). Don't rewrite it: the user's edits win. **Never send.**
+   `thread_ts`). Don't rewrite it: the user's edits win, and Stage already turned it into the standard markdown that
+   tool reads (`**bold**`, `_italic_`, `~~strike~~`, `[label](url)`). **Never send.**
 2. Report the outcome with `draft_result`, every time:
    - `draft_result(id=12, staged=true, link="https://…slack.com/…")` (the link if the tool gave one)
    - `draft_result(id=12, staged=false, reason="an older draft exists in this DM: delete it in Slack's Drafts & Sent, then Stage again")`
      Say what the user can do about it, in their words, not the API error.
 3. If you staged a draft on your own (the user said "stage it" in the chat), report it with `draft_result` too, so the
    panel shows it.
+   Then convert it yourself first: `*bold*` → `**bold**`, `~strike~` → `~~strike~~`, `<url|label>` → `[label](url)`
+   (the tool reads `*x*` as italic).
 
 Without the MCP tool: `agent-tower drafts result 12 --staged --link URL` or `--failed --reason TEXT`.
 

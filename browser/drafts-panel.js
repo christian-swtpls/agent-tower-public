@@ -1,6 +1,8 @@
 // How Slack would show a draft: its mrkdwn (*bold*, _italic_, ~strike~, `code`, ```blocks```, > quotes, <links|label>,
 // <@mentions>) and :shortcodes: as emoji (a built-in map of common ones; unknown ones stay as typed). parse() gives a
 // tree of plain objects; toDom() builds nodes from it with textContent only, so no text of a draft is ever read as HTML.
+// toMarkdown() writes the same tree as the standard markdown the Slack draft tool reads (**bold**, _italic_,
+// ~~strike~~, [label](url)), so what Stage hands the agent looks in Slack the way the preview shows it.
 // The Tower's own chrome draws no emoji; message content shows what the recipient will see.
 window.SlackPreview = (() => {
   const EMOJI = Object.fromEntries(('smile:😄 smiley:😃 grinning:😀 grin:😁 joy:😂 rolling_on_the_floor_laughing:🤣 laughing:😆 ' +
@@ -59,9 +61,9 @@ window.SlackPreview = (() => {
       if (m.index > at) out.push(...emphasis(text.slice(at, m.index)))
       if (m[1] !== undefined) out.push({ t: 'code', c: [{ t: 'text', v: m[1] }] })
       else if (m[2] !== undefined) out.push({ t: 'a', href: m[2], c: m[3] !== undefined ? leaves(m[3]) : [{ t: 'text', v: m[2] }] })
-      else if (m[4] !== undefined) out.push({ t: 'mention', v: `@${m[5] ?? m[4]}` })
-      else if (m[6] !== undefined) out.push({ t: 'mention', v: `#${m[7] || m[6]}` })
-      else out.push({ t: 'mention', v: `@${m[8]}` })
+      else if (m[4] !== undefined) out.push({ t: 'mention', v: `@${m[5] ?? m[4]}`, raw: m[0] })
+      else if (m[6] !== undefined) out.push({ t: 'mention', v: `#${m[7] || m[6]}`, raw: m[0] })
+      else out.push({ t: 'mention', v: `@${m[8]}`, raw: m[0] })
       at = m.index + m[0].length
     }
     if (at < text.length) out.push(...emphasis(text.slice(at)))
@@ -69,17 +71,20 @@ window.SlackPreview = (() => {
   }
 
   // *bold*, _italic_, ~strike~ as Slack reads them: the marks hug the words and sit at word edges, within one line.
+  // **bold** and ~~strike~~ (markdown, as an agent may write them) mean the same.
   function emphasis(text) {
     const KINDS = { '*': 'b', _: 'i', '~': 's' }
     for (let i = 0; i < text.length; i++) {
       const mark = text[i]
       if (!KINDS[mark] || (i > 0 && !PUNCT.includes(text[i - 1]) && !KINDS[text[i - 1]])) continue
-      if (!text[i + 1] || /\s/.test(text[i + 1]) || text[i + 1] === mark) continue
-      for (let j = i + 2; j < text.length; j++) {
+      const marks = mark !== '_' && text[i + 1] === mark ? mark + mark : mark
+      const w = marks.length
+      if (!text[i + w] || /\s/.test(text[i + w]) || text[i + w] === mark) continue
+      for (let j = i + w + 1; j < text.length; j++) {
         if (text[j] === '\n') break
-        if (text[j] !== mark || /\s/.test(text[j - 1])) continue
-        if (j + 1 < text.length && !PUNCT.includes(text[j + 1]) && !KINDS[text[j + 1]]) continue
-        return [...leaves(text.slice(0, i)), { t: KINDS[mark], c: emphasis(text.slice(i + 1, j)) }, ...emphasis(text.slice(j + 1))]
+        if (text.slice(j, j + w) !== marks || /\s/.test(text[j - 1])) continue
+        if (j + w < text.length && !PUNCT.includes(text[j + w]) && !KINDS[text[j + w]]) continue
+        return [...leaves(text.slice(0, i)), { t: KINDS[mark], c: emphasis(text.slice(i + w, j)) }, ...emphasis(text.slice(j + w))]
       }
     }
     return leaves(text)
@@ -92,7 +97,7 @@ window.SlackPreview = (() => {
     let at = 0
     for (const m of text.matchAll(re)) {
       let node = null
-      if (m[1] !== undefined) node = EMOJI[m[1].toLowerCase()] ? { t: 'emoji', v: EMOJI[m[1].toLowerCase()], name: m[1] } : null
+      if (m[1] !== undefined) node = EMOJI[m[1].toLowerCase()] ? { t: 'emoji', v: EMOJI[m[1].toLowerCase()], name: m[1], raw: m[0] } : null
       else node = { t: 'a', href: m[0], c: [{ t: 'text', v: m[0] }] }
       if (!node) continue
       if (m.index > at) out.push({ t: 'text', v: text.slice(at, m.index) })
@@ -109,7 +114,8 @@ window.SlackPreview = (() => {
     const parts = String(text ?? '').split(/```/)
     parts.forEach((part, n) => {
       if (n % 2 && n < parts.length - 1) { out.push({ t: 'pre', c: [{ t: 'text', v: part.replace(/^\n|\n$/g, '') }] }); return }
-      const piece = n % 2 ? '```' + part : part   // an unclosed ``` stays text
+      let piece = n % 2 ? '```' + part : part   // an unclosed ``` stays text
+      if (n && out.at(-1)?.t === 'pre') piece = piece.replace(/^\n/, '')   // the block ends its own line
       let quote = null
       let plain = []
       const flush = () => { if (plain.length) out.push(...inline(plain.join('\n'))); plain = [] }
@@ -149,7 +155,26 @@ window.SlackPreview = (() => {
     return fragment
   }
 
-  return { parse, toDom, EMOJI }
+  // The tree as standard markdown, for the Slack draft tool (it reads *x* as italic, **x** as bold).
+  function markdown(nodes) {
+    let out = ''
+    nodes.forEach((node, n) => {
+      const inner = () => markdown(node.c)
+      if (node.t === 'text') out += node.v
+      else if (node.t === 'b') out += `**${inner()}**`
+      else if (node.t === 'i') out += `_${inner()}_`
+      else if (node.t === 's') out += `~~${inner()}~~`
+      else if (node.t === 'code') out += '`' + inner() + '`'
+      else if (node.t === 'pre') out += (out && !out.endsWith('\n') ? '\n' : '') + '```\n' + inner() + '\n```' + (n < nodes.length - 1 ? '\n' : '')
+      else if (node.t === 'quote') out += inner().split('\n').map(line => `> ${line}`).join('\n') + (n < nodes.length - 1 ? '\n\n' : '')
+      else if (node.t === 'a') { const label = inner(); out += label === node.href ? node.href : `[${label}](${node.href})` }
+      else out += node.raw ?? node.v   // mentions and emoji as written
+    })
+    return out
+  }
+  const toMarkdown = text => markdown(parse(text))
+
+  return { parse, toDom, toMarkdown, EMOJI }
 })();
 
 // The message drafts panel: messages an agent drafted for the user (the draft_message tool, agent_tower/drafts.py)
@@ -248,20 +273,28 @@ window.SlackPreview = (() => {
       text = h('textarea', { rows: 3, spellcheck: true, maxLength: 12000 })
       text.setAttribute('aria-label', `Text of ${d.title}`)
       text.addEventListener('input', () => {
-        const now = list.find(x => x.id === d.id)
-        if (now) keepEdit(now, text.value)
+        // Kept against the text this field was opened on: if the agent rewrote it meanwhile, its new text wins.
+        keepEdit({ id: d.id, text: text.dataset.base }, text.value)
         const item = text.closest('.drafts-item')
         const revert = item?.querySelector('.drafts-revert')
-        if (revert) revert.hidden = text.value === now?.text
+        if (revert) revert.hidden = text.value === text.dataset.base
         const preview = item?.querySelector('.drafts-preview')
         if (preview) preview.replaceChildren(SlackPreview.toDom(SlackPreview.parse(text.value)))   // follows the typing
       })
+      // The agent rewrote it while the user was typing here: its text shows once they leave the field.
+      text.addEventListener('blur', () => window.setTimeout(() => {
+        const now = list.find(x => x.id === d.id)
+        if (!now || document.activeElement === text || text.dataset.base === now.text) return
+        render()
+        say('The agent rewrote this draft: its new text replaced your edits.')
+      }))
       fields.set(d.id, text)
       text.value = value
+      text.dataset.base = d.text
     } else if (text.dataset.base !== d.text && document.activeElement !== text) {
       text.value = value   // the agent rewrote it
+      text.dataset.base = d.text
     }
-    text.dataset.base = d.text
     return text
   }
 
@@ -309,8 +342,8 @@ window.SlackPreview = (() => {
     const done = h('button', { type: 'button', className: 'questions-quiet', textContent: 'Done', disabled: busy.has(d.id) })
     done.title = 'Put it away; the agent is not told'
     done.addEventListener('click', () => act('done', d))
-    const revert = h('button', { type: 'button', className: 'questions-choice drafts-revert', textContent: 'Undo my edits', hidden: text.value === d.text })
-    revert.addEventListener('click', () => { text.value = d.text; dropEdit(d.id); render() })
+    const revert = h('button', { type: 'button', className: 'questions-choice drafts-revert', textContent: 'Undo my edits', hidden: text.value === text.dataset.base })
+    revert.addEventListener('click', () => { text.value = text.dataset.base; dropEdit(d.id); render() })
     const item = h('article', { className: 'drafts-item' },
       h('div', { className: 'drafts-top' }, h('h3', { textContent: d.title }), state),
       h('p', { className: 'drafts-to' }, h('span', { textContent: 'To ' }), h('b', { textContent: d.target })),
@@ -476,7 +509,9 @@ window.SlackPreview = (() => {
     if (action !== 'done' && !text.trim()) { say('The text is empty.'); return }
     busy.add(d.id)
     render()
-    const result = await post({ action, id: d.id, ...(action === 'done' ? {} : { text }) })
+    // Stage: as markdown for the Slack draft tool. Shorter: as written, the agent rewrites it in the same marks.
+    const sent = action === 'stage' ? SlackPreview.toMarkdown(text) : text
+    const result = await post({ action, id: d.id, ...(action === 'done' ? {} : { text: sent }) })
     busy.delete(d.id)
     if (action === 'done' && (result.ok || result.gone)) {
       finished.add(d.id)

@@ -110,9 +110,12 @@ def by_session(conn: sqlite3.Connection) -> dict[str, dict]:
     try:
         rows = conn.execute(f"SELECT id, session_key, state, updated_at FROM message_drafts WHERE state IN {OPEN}"
                             " ORDER BY id DESC").fetchall()
-        opens = dict(conn.execute("SELECT session_key, at FROM draft_panel_opens").fetchall())
     except sqlite3.OperationalError:   # a read-only connection to a database older than the table
         return out
+    try:
+        opens = dict(conn.execute("SELECT session_key, at FROM draft_panel_opens").fetchall())
+    except sqlite3.OperationalError:   # older than that table only: the drafts still show
+        opens = {}
     for r in rows:
         s = out.setdefault(r["session_key"], {"count": 0, "ids": [], "key": ""})
         s["count"] += 1
@@ -205,8 +208,8 @@ def render(d: dict) -> str:
         lines.append(f"Staged: {d['link']}")
     if d["error"]:
         lines.append(f"Failed: {d['error']}")
-    which = ("Text the user wants shorter" if d["state"] == "shortening" else "Text the user staged") \
-        if d["staged_text"] else "Text"
+    which = {"shortening": "Text the user wants shorter", "staging": "Text the user staged"}.get(
+        d["state"], "Text as the user last sent it") if d["staged_text"] else "Text"
     return "\n".join(lines) + f"\n{which} (everything below this line, exactly):\n" + (d["staged_text"] or d["text"])
 
 
