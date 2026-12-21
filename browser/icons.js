@@ -1,4 +1,4 @@
-// The Tower's icons: one line family (24 px grid, 1.75 stroke, round ends, no fills) in the text colour, instead of
+// The Tower's icons (some shapes after Lucide, ISC licence): one line family (24 px grid, 1.75 stroke, round ends, no fills) in the text colour, instead of
 // emoji and assorted Unicode marks. Loaded before every other script of the page.
 //
 //   TowerIcons.icon(name, label?)  an <svg class="ti ti-NAME">; with a label it is an image, else hidden from readers
@@ -23,7 +23,8 @@ window.TowerIcons = (() => {
     sessions: ['M8 8h12v12H8z', 'M5 16V5a1 1 0 0 1 1-1h10'],
     bars: ['M6 20v-6', 'M12 20V8', 'M18 20V4'],
     bell: ['M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z', 'M10 20.5a2 2 0 0 0 4 0'],
-    'bell-off': ['M6 9a6 6 0 0 1 9.4-5', 'M18 10c.3 5 2.5 7 2.5 7H9', 'M10 20.5a2 2 0 0 0 4 0', 'M3 3l18 18'],
+    'bell-off': ['M10.3 21a2 2 0 0 0 3.4 0', 'M17 17H4a1 1 0 0 1-.7-1.7C5.6 14 6 12.5 6 8a6 6 0 0 1 .3-1.7', 'M2 2l20 20',
+      'M8.7 3A6 6 0 0 1 18 8c0 2.7.8 4.7 1.7 6.1'],
     mic: ['M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z', 'M5 11a7 7 0 0 0 14 0', 'M12 18v3'],
     keyboard: ['M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z', 'M7 10h.01', 'M11 10h.01',
       'M15 10h.01', 'M8 14h8'],
@@ -49,8 +50,9 @@ window.TowerIcons = (() => {
     phone: ['M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z', 'M11 18h2'],
     circle: [C],
     square: ['M5 5h14v14H5z'],
-    pointer: ['M5 3l14 7-6 2-2 6z'],
-    touch: ['M9 11V5a2 2 0 0 1 4 0v6', 'M13 10a2 2 0 0 1 4 0v3a7 7 0 0 1-7 7h-.5a5 5 0 0 1-4-2l-2.3-3.2a1.6 1.6 0 0 1 2.6-1.9L9 15'],
+    pointer: ['M4 4.7a.5.5 0 0 1 .7-.7l16 6.5a.5.5 0 0 1-.1 1l-6.1 1.6a2 2 0 0 0-1.4 1.4l-1.6 6.1a.5.5 0 0 1-1 .1z'],
+    touch: ['M22 14a8 8 0 0 1-8 8', 'M18 11v-1a2 2 0 0 0-4 0', 'M14 10V9a2 2 0 0 0-4 0v1', 'M10 9.5V4a2 2 0 0 0-4 0v10',
+      'M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15'],
     blocked: [C, 'M5.6 5.6l12.8 12.8'],
     image: ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4', 'M15.5 9.5h.01'],
   }
