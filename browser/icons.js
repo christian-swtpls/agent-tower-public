@@ -52,6 +52,7 @@ window.TowerIcons = (() => {
     pointer: ['M5 3l14 7-6 2-2 6z'],
     touch: ['M9 11V5a2 2 0 0 1 4 0v6', 'M13 10a2 2 0 0 1 4 0v3a7 7 0 0 1-7 7h-.5a5 5 0 0 1-4-2l-2.3-3.2a1.6 1.6 0 0 1 2.6-1.9L9 15'],
     blocked: [C, 'M5.6 5.6l12.8 12.8'],
+    image: ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4', 'M15.5 9.5h.01'],
   }
   // The marks the server, agents and older code write, and the icon each one is drawn as.
   const MARKS = {
