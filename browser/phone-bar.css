@@ -2,12 +2,12 @@
 .pb-bar, .pb-banner { display: none; }
 body.phone-compact .phone-terminal-toolbar > :not(.pb-bar):not(.phone-status-row):not(.phone-terminal-keyboard) { display: none; }
 body.phone-compact .pb-bar {
-  display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; min-height: 52px; box-sizing: border-box;
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; min-height: 62px; box-sizing: border-box;
   padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
   border-bottom: 1px solid #353a43; touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
 .pb-bar > button {
-  flex: none; height: 40px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
+  flex: none; height: 50px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
   color: #eaedf2; font: 650 14px system-ui, sans-serif; cursor: pointer; touch-action: manipulation;
 }
 .pb-bar > button:focus-visible, .pb-sheet button:focus-visible, .pb-banner button:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
@@ -20,6 +20,7 @@ body.phone-compact .pb-bar {
 .pb-current-top { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .pb-current-name, .pb-current-sub { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-current-sub { font: 400 11px system-ui, sans-serif; color: #aab1bb; }
+.pb-current-doing { color: #8b929c; }
 .pb-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: transparent; }
 .pb-dot[data-state="working"] { background: #7fb3ff; animation: phone-tab-working-pulse 1.4s ease-in-out infinite; }
 .pb-dot[data-state="needs"] { background: #f5d547; }

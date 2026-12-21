@@ -56,8 +56,9 @@
   const currentName = h('span', { class: 'pb-current-name' })
   const currentDot = h('span', { class: 'pb-dot', 'aria-hidden': 'true' })
   const currentSub = h('span', { class: 'pb-current-sub' })
+  const currentDoing = h('span', { class: 'pb-current-sub pb-current-doing' })
   const current = h('button', { type: 'button', class: 'pb-current', 'aria-haspopup': 'dialog' },
-    h('span', { class: 'pb-current-top' }, currentName, currentDot), currentSub)
+    h('span', { class: 'pb-current-top' }, currentName, currentDot), currentSub, currentDoing)
   const meterBars = Object.fromEntries(['cpu', 'mem', 'disk'].map(key => [key, h('span', { class: 'pb-meter-bar' })]))
   const meter = h('button', { type: 'button', class: 'pb-meter', 'aria-haspopup': 'dialog' },
     ...Object.values(meterBars).map(bar => h('span', { class: 'pb-meter-slot' }, bar)))
@@ -73,20 +74,24 @@
     if (chrome) {
       TowerIcons.set(currentName, '🌐 Chrome')
       TowerIcons.set(currentSub, 'Tap for sessions')
+      TowerIcons.set(currentDoing, '\u00a0')
       currentDot.dataset.state = ''
       current.className = 'pb-current'
     } else if (active && !active.home) {
       TowerIcons.set(currentName, (active.cron ? '⏰ ' : '') + tabName(active))
-      TowerIcons.set(currentSub, [model(active), active.doing || (active.needs_input ? active.line : '')].filter(Boolean).join(' · ') || STATE_WORDS[state(active)])
+      // As a tab on the desktop strip: the name, then what it wants (else the model), then what runs now.
+      TowerIcons.set(currentSub, (active.needs_input && active.line) || model(active) || STATE_WORDS[state(active)])
+      TowerIcons.set(currentDoing, active.doing || STATE_WORDS[state(active)])
       currentDot.dataset.state = state(active)
       current.className = 'pb-current' + colorClass(active)
     } else {
       TowerIcons.set(currentName, 'Tower home')
       TowerIcons.set(currentSub, 'Tap for sessions')
+      TowerIcons.set(currentDoing, '\u00a0')
       currentDot.dataset.state = ''
       current.className = 'pb-current'
     }
-    current.setAttribute('aria-label', `${currentName.textContent}. ${currentSub.textContent}. Show all sessions`)
+    current.setAttribute('aria-label', `${currentName.textContent}. ${currentSub.textContent}. ${currentDoing.textContent.trim()}. Show all sessions`)
     const all = sessions()
     const waiting = all.filter(window => window.needs_input && !window.active)
     countNumber.textContent = all.length > 99 ? '∞' : String(all.length)
