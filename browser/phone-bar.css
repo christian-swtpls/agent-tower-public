@@ -50,16 +50,6 @@ body.phone-compact .phone-status-row {
   min-height: 48px; border: 1px solid #3c424c; border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008;
 }
 body.phone-compact .phone-status-bell { display: none; }
-/* The photo button: hidden on a phone until a swipe up on the mic (phone-bar.js), then a round button above it. */
-body.phone-compact .phone-terminal-mic { touch-action: none; }
-body.phone-compact .phone-terminal-photo {
-  position: absolute; right: 0; bottom: calc(100% + 10px); width: 48px; height: 48px; padding: 0; border: 1px solid #3c424c;
-  border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008; opacity: 0; transform: translateY(12px) scale(.8);
-  pointer-events: none; visibility: hidden; transition: opacity .15s, transform .15s, visibility 0s .15s; display: grid; place-items: center;
-}
-body.phone-compact .phone-status-row.pb-photo-open .phone-terminal-photo { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity .15s, transform .15s; }
-body.phone-compact .phone-terminal-photo svg.ti { width: 22px; height: 22px; }
-@media (prefers-reduced-motion: reduce) { body.phone-compact .phone-terminal-photo { transition: none; } }
 
 /* Sheets: the session grid and the machine. Full height on a phone. */
 .pb-sheet {
