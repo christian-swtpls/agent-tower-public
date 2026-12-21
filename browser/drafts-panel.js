@@ -275,7 +275,6 @@ window.SlackPreview = (() => {
     else if (d.state === 'shortening') status.textContent = 'Asked the agent for a shorter version; it replaces the text here.'
     else if (d.state === 'staged') {
       status.append('Staged in Slack. ')
-      if (d.link) status.append(h('a', { href: d.link, target: '_blank', rel: 'noopener' }, ...withIcon('external', 'Open in Slack')))
     } else if (d.state === 'failed') {
       status.classList.add('questions-problem')
       status.textContent = d.error || 'Staging failed.'
@@ -304,6 +303,9 @@ window.SlackPreview = (() => {
       render()
       if (editing.has(d.id)) fields.get(d.id)?.focus({ preventScroll: true })
     })
+    // Open in Slack: the draft's conversation (its thread for a reply), where a staged draft waits in the message box.
+    const slack = d.open_link ? h('a', { className: 'drafts-open' + (d.state === 'staged' ? ' drafts-open-staged' : ''), href: d.open_link, target: '_blank', rel: 'noopener noreferrer' },
+      ...withIcon('external', d.state === 'staged' ? 'Open draft in Slack' : 'Open in Slack')) : null
     const done = h('button', { type: 'button', className: 'questions-quiet', textContent: 'Done', disabled: busy.has(d.id) })
     done.title = 'Put it away; the agent is not told'
     done.addEventListener('click', () => act('done', d))
@@ -315,7 +317,7 @@ window.SlackPreview = (() => {
       d.note ? h('p', { className: 'questions-why', textContent: d.note }) : null,
       preview, text, h('div', { className: 'drafts-tools' }, edit, revert),
       status.childNodes.length || status.textContent ? status : null,
-      h('div', { className: 'drafts-actions' }, copy, shorter, done, stage))
+      h('div', { className: 'drafts-actions' }, copy, shorter, slack, done, stage))
     item.dataset.id = String(d.id)
     return item
   }
