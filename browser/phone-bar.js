@@ -139,7 +139,34 @@
     }
   }, true)
   compactBar.addEventListener('pointercancel', () => { swipe = null })
-  current.addEventListener('click', () => openGrid())
+  // Hold the open session's chip for its tab menu, as on a tab of the strip; a tap still shows the grid.
+  let chipHold = 0
+  let chipHeld = false
+  let chipStart = null
+  const cancelChipHold = () => { window.clearTimeout(chipHold); chipStart = null }
+  current.addEventListener('pointerdown', event => {
+    chipHeld = false
+    cancelChipHold()
+    if (!event.isPrimary || event.button !== 0) return
+    const active = sessions().find(window => window.active)
+    if (!active) return
+    chipStart = { x: event.clientX, y: event.clientY, id: event.pointerId }
+    chipHold = window.setTimeout(() => {
+      chipStart = null
+      chipHeld = true
+      navigator.vibrate?.(10)
+      tabButton(active.id)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    }, 500)
+  })
+  current.addEventListener('pointermove', event => {
+    if (chipStart?.id === event.pointerId && Math.hypot(event.clientX - chipStart.x, event.clientY - chipStart.y) > 10) cancelChipHold()
+  })
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) current.addEventListener(type, cancelChipHold)
+  current.addEventListener('contextmenu', event => event.preventDefault())
+  current.addEventListener('click', () => {
+    if (chipHeld) { chipHeld = false; return }
+    openGrid()
+  })
   count.addEventListener('click', () => openGrid())
 
   // ---------------------------------------------------------------- the grid
@@ -147,12 +174,36 @@
   const grid = h('dialog', { class: 'pb-sheet pb-grid', 'aria-label': 'Sessions' })
   document.body.append(grid)
   let peekTimer = 0
+  // The grid redraws on every session update and preview refresh (every 1-2.5 s). Redrawing under a finger swaps the
+  // card it pressed for a new one, so the tap never becomes a click and a hold can lose its card: wait until the
+  // finger is up and its click has landed, then redraw once.
+  let pressing = false
+  let redrawLater = false
+  let releaseTimer = 0
+  grid.addEventListener('pointerdown', () => { pressing = true; window.clearTimeout(releaseTimer) }, true)
+  for (const type of ['pointerup', 'pointercancel']) {
+    window.addEventListener(type, () => {
+      if (!pressing) return
+      window.clearTimeout(releaseTimer)
+      releaseTimer = window.setTimeout(() => {
+        pressing = false
+        if (redrawLater) refreshGrid()
+      }, 400)
+    }, true)
+  }
+  grid.addEventListener('close', () => { pressing = false; redrawLater = false; window.clearTimeout(releaseTimer) })
+  function refreshGrid() {
+    redrawLater = false
+    if (!grid.open || drag) return
+    if (pressing) { redrawLater = true; return }
+    renderGrid()
+  }
   async function loadPeeks() {
     try {
       const response = await fetch(`/tmux-windows?${sessionQuery}${sessionQuery ? '&' : ''}peek=1`, { cache: 'no-store' })
       if (response.ok) peeks = await response.json()
     } catch {}
-    if (grid.open && !drag) renderGrid()
+    refreshGrid()
   }
   function openGrid() {
     renderGrid()
@@ -485,7 +536,7 @@
     windows = event.detail ?? []
     renderBar()
     checkBanner()
-    if (grid.open && !drag) renderGrid()
+    refreshGrid()
   })
   new MutationObserver(renderBar).observe(document.body, { attributeFilter: ['class'] })
 })()
