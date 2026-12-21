@@ -414,7 +414,6 @@
     draw()
   }
   function count(id) {
-    if (id === 'cron') return data?.jobs?.length || ''
     return ''
   }
 
@@ -425,10 +424,7 @@
       button('Terminal home pane', toTerminal, '', 'The Tower home pane in the terminal, as before'))
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
-    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id),
-      // Patrols that need a look: their number joined to the count, in the colour of the worst one.
-      t.id === 'cron' && alertLevel() ? h('span', { class: 'tc-count-alert tc-count-' + alertLevel(),
-        title: `${data.failed || 'Some'} need${data.failed === 1 ? 's' : ''} a look` }, data.failed || '!') : null) : null,
+    }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
       t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
       system: systemSection }[tab]()
