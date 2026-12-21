@@ -21,6 +21,7 @@
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
     <p class="phone-tab-section" data-section="agent" hidden>Its agent</p>
     <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
+    <button type="button" data-action="drafts" hidden><span>Message drafts</span></button>
     <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
@@ -723,11 +724,15 @@
     const questionsButton = menu.querySelector('[data-action="questions"]')
     questionsButton.hidden = !windows[index].questions && !windows[index].agent
     questionsButton.querySelector('span').textContent = window.questionsPanel?.label(windows[index]) ?? ''
+    // Its message drafts (drafts-panel.js), to copy or stage.
+    const draftsButton = menu.querySelector('[data-action="drafts"]')
+    draftsButton.hidden = !windows[index].drafts
+    draftsButton.querySelector('span').textContent = window.draftsPanel?.label(windows[index]) ?? ''
     const daguButton = menu.querySelector('[data-action="dagu"]')
     daguButton.hidden = !windows[index].dagu
     daguButton.querySelector('span').textContent = window.daguPanel?.label(windows[index]) ?? ''
     // "Its agent": shown when one of its items is
-    menu.querySelector('[data-section="agent"]').hidden = questionsButton.hidden && daguButton.hidden
+    menu.querySelector('[data-section="agent"]').hidden = questionsButton.hidden && daguButton.hidden && draftsButton.hidden
       && menu.querySelector('[data-action="keep-open"]').hidden
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
@@ -799,6 +804,14 @@
     if (menu.open) menu.close()
     if (!tab?.dagu) return
     window.daguPanel.open(tab)
+    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
+  }
+
+  // Another tab's drafts open once that tab is selected.
+  function openDrafts(tab) {
+    if (menu.open) menu.close()
+    if (!tab?.drafts) return
+    window.draftsPanel.open(tab)
     if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
@@ -1003,6 +1016,8 @@
       openQuestions(windows.find(window => window.id === menuId))
     } else if (action === 'dagu') {
       openWorkflow(windows.find(window => window.id === menuId))
+    } else if (action === 'drafts') {
+      openDrafts(windows.find(window => window.id === menuId))
     } else if (action === 'web-view') {
       const id = menuId
       menu.close()

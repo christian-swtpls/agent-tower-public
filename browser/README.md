@@ -34,6 +34,11 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   ✕ closes it and keeps your answers in this browser; the chip, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
   Ctrl/Cmd+Enter sends. With no questions open, the same key asks the agent for its open ones. Answers that could not
   be typed into the session stay in the panel with **Send again**.
+- **Drafts panel** (`drafts-panel.js`): messages an agent drafted for you (`draft_message`), newest first, beside or
+  over the terminal like the questions panel: the text to edit, **Copy** (the clipboard API on https and localhost,
+  else a copy from the selected field, which also works over plain http on a phone), **Stage** (typed into the
+  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. A new draft
+  opens it again after ✕; the blue chip or the tab menu's **Message drafts** brings it back.
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 

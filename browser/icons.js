@@ -38,6 +38,8 @@ window.TowerIcons = (() => {
     plus: ['M12 5v14', 'M5 12h14'],
     external: ['M7 17L17 7', 'M9 7h8v8'],
     pencil: ['M4 20h4L19 9l-4-4L4 16z', 'M13.5 6.5l4 4'],
+    copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
+    send: ['M21 3L10 14', 'M21 3l-7 18-4-7-7-4z'],
     trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v6', 'M14 11v6'],
     stop: ['M7 7h10v10H7z'],
     redo: ['M20 12a8 8 0 1 1-2.3-5.7', 'M20 4v5h-5'],

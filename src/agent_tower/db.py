@@ -308,6 +308,27 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS question_sets_session ON question_sets(session_key, state);
     """,
+    # 19: message drafts agents put beside the session for the user to copy or stage (drafts.py)
+    """
+    CREATE TABLE IF NOT EXISTS message_drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: "[stage draft #12]" names it
+        session_key TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        title TEXT NOT NULL,
+        target TEXT NOT NULL,               -- who it is for, in words: "DM Jason Bryant", "#prod-ai thread"
+        channel_id TEXT,                    -- for the agent's Slack tool, if it knows them
+        thread_ts TEXT,
+        note TEXT,
+        text TEXT NOT NULL,                 -- as the agent wrote it
+        staged_text TEXT,                   -- as the user sent it to be staged (edited in the panel)
+        state TEXT NOT NULL,                -- draft | staging | staged | failed | done
+        link TEXT,                          -- staged: where it is in Slack
+        error TEXT,                         -- failed: why, in words the user can act on
+        closed_at REAL
+    );
+    CREATE INDEX IF NOT EXISTS message_drafts_session ON message_drafts(session_key, state);
+    """,
 ]
 
 

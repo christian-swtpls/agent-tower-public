@@ -370,6 +370,13 @@ Agents can ping your phone and desktop with Web Push, through the browser termin
   Each `ask_user` with new questions also sends one push (kind `question`, no rule needed: the tab's name, how many
   are open and the first new one); tapping it opens that tab with its questions panel open, also if you had closed it.
   Withdrawing them or asking the same ones again pushes nothing.
+- **Copy or stage the messages an agent drafts for you:** agents put Slack replies and DMs in a drafts panel beside
+  the session (`draft_message` MCP tool, the [drafts skill](skills/drafts/SKILL.md)), newest first: title, who it is
+  for, the text to edit, and **Copy**, **Stage** and **Done**. Stage types `[stage draft #12] to DM Jason: …` into the
+  session once it is idle (a long text as a command to read it with); the agent stages it with its Slack tool and
+  reports back (`draft_result`), and the draft shows staged (with its link) or not staged (with the reason, e.g. an
+  older draft in that DM). Edits are kept per browser until the draft is put away. The tab menu's **Message drafts**
+  brings a closed panel back.
 - **See an agent's plan:** `/side-plan` (the [side-plan skill](skills/side-plan/SKILL.md)) opens the [plan pane](#plan-pane) beside
   the agent. The skill also has agents send and update their step list on work with 3 or more steps.
 - **Rules the Tower checks from hooks** (`ping_rules` MCP tool, `agent-tower ping on|off|list`): `input` (a prompt is
