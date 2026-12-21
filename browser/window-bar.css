@@ -619,7 +619,9 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 @media (hover: hover) and (pointer: fine) { .phone-tab-menu .phone-tab-cancel { display: none; } }
 @media not ((hover: hover) and (pointer: fine)) { .phone-tab-menu .phone-tab-esc { display: none; } }
 /* the notifications bell in the status row */
+/* colour set here: a button's default text colour is black, and the icon draws in it (currentColor) */
 .phone-status-bell { background: none; border: 0; padding: 0 4px; cursor: pointer; font-size: 13px; line-height: 1;
-  opacity: .75; }
+  color: #eaedf2; opacity: .75; }
+.phone-status-bell:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 .phone-status-bell:hover { opacity: 1; }
 .phone-status-bell:disabled { opacity: .35; cursor: default; }

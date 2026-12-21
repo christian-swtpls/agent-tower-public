@@ -338,8 +338,8 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 
 /* A visible delete on each job (two steps, as in the edit form) */
 .tc-del-btn { width: 30px; height: 28px; border-radius: 7px; border: 1px solid transparent; background: none; cursor: pointer;
-  font-size: 14px; line-height: 1; opacity: .55; filter: grayscale(1); }
-.tc-del-btn:hover, .tc-del-btn[aria-expanded="true"] { opacity: 1; filter: none; border-color: #5c2b28; background: #2a1715; }
+  font-size: 14px; line-height: 1; color: #eaedf2; opacity: .55; filter: grayscale(1); }
+.tc-del-btn:hover, .tc-del-btn[aria-expanded="true"] { opacity: 1; filter: none; color: #ff8a80; border-color: #5c2b28; background: #2a1715; }
 .tc-del-btn:focus-visible { outline: 2px solid #9fd3ff; }
 .tc-del-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 4px 10px 26px; padding: 8px 12px;
   border: 1px solid #5c2b28; background: #1f1312; border-radius: 9px; font-size: 13px; }
