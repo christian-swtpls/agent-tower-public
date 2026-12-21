@@ -126,11 +126,6 @@
 /* Sub-tabs and the sections other than Cron */
 .tc-nav button { flex: none; }   /* a narrow screen scrolls the sub-tabs rather than squeezing one onto the next */
 .tc-nav .tc-count { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: #262b33; color: #b9bec6; font-size: 11px; }
-/* Patrols that need a look: the count itself takes the colour of the worst one */
-.tc-nav .tc-count:has(.tc-count-alert) { padding-right: 0; }
-.tc-nav .tc-count-alert { display: inline-block; margin-left: 5px; padding: 0 6px; border-radius: 0 99px 99px 0; font-weight: 700; }
-.tc-nav .tc-count-warn { background: #f5d37a; color: #231c05; }
-.tc-nav .tc-count-fail { background: #ff8a80; color: #2a0c0b; }
 .tc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; align-items: start; }
 .tc-card { padding: 14px 16px; border: 1px solid #262b33; border-radius: 12px; background: #14171c; margin-bottom: 16px; }
 .tc-grid .tc-card { margin-bottom: 0; }
