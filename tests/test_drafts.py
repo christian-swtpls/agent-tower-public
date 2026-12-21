@@ -313,3 +313,22 @@ def test_the_tab_opens_again_for_the_newest_request_of_its_panes():
                                        {"count": 1, "ids": [3], "key": "b", "open": None}])
     assert merged["open"] == 50.0 and merged["ids"] == [3, 2]
     assert window_bar._merge_drafts([{"count": 1, "ids": [2], "key": "a"}])["open"] is None
+
+
+def test_open_in_slack_goes_to_the_conversation_and_its_thread():
+    ts = "1734567890.123456"
+    link = drafts.open_link
+    assert link({"channel_id": None, "thread_ts": None, "link": None}) is None   # nowhere to go
+    assert link({"channel_id": "D0123ABCD", "thread_ts": None, "link": None}) == "https://slack.com/app_redirect?channel=D0123ABCD"
+    staged = {"channel_id": "C0123ABCD", "thread_ts": ts, "link": "https://sweatpals.slack.com/archives/C0123ABCD"}
+    assert link(staged) == f"https://sweatpals.slack.com/archives/C0123ABCD/p1734567890123456?thread_ts={ts}&cid=C0123ABCD"
+    assert link({**staged, "thread_ts": None}) == "https://sweatpals.slack.com/archives/C0123ABCD"
+    assert link({**staged, "link": "https://app.slack.com/client/T1/C0123ABCD"}) == f"https://app.slack.com/client/T1/C0123ABCD/thread/C0123ABCD-{ts}"
+    # Only Slack addresses: an agent's odd link falls back to the channel
+    assert link({**staged, "link": "javascript:alert(1)"}) == "https://slack.com/app_redirect?channel=C0123ABCD"
+    assert link({**staged, "link": "https://evil.example/archives/C1"}) == "https://slack.com/app_redirect?channel=C0123ABCD"
+
+
+def test_the_panel_gets_the_open_link(conn):
+    draft_id = drafts.add(conn, "s1", [THREAD])["ids"][0]
+    assert drafts.public(drafts.load(conn, draft_id))["open_link"] == "https://slack.com/app_redirect?channel=C0123ABCD"

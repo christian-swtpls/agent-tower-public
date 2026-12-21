@@ -23,6 +23,11 @@
 .drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .drafts-panel .drafts-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .drafts-panel .drafts-actions .questions-go { flex: 1 1 auto; }
+/* Open in Slack: a link that looks like the buttons next to it; green once the draft is staged there. */
+.drafts-panel .drafts-open { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px;
+  color: #eaedf2; background: #272c34; border: 1px solid #3c424c; border-radius: 7px; font: 600 14px system-ui, sans-serif; text-decoration: none; }
+.drafts-panel .drafts-open-staged { color: #b6e3a8; border-color: #4d6b45; }
+.questions-cover.drafts-panel .drafts-actions .drafts-open { min-height: 48px; font-size: 16px; box-sizing: border-box; }
 .drafts-panel .drafts-copied { color: #b6e3a8; border-color: #4d6b45; }
 .drafts-panel .ti { width: 16px; height: 16px; flex: none; }
 /* Over the terminal (a phone): big targets, the text at a readable size; 16px keeps iOS from zooming in. */

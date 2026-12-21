@@ -306,9 +306,31 @@ def add_for(conn, key: str, drafts, *, replace: bool = False) -> dict:
     return out
 
 
+SLACK_ARCHIVES = re.compile(r"https://([a-z0-9-]+)\.slack\.com/archives/([A-Z0-9]+)(?:[/?#].*)?")
+SLACK_CLIENT = re.compile(r"https://app\.slack\.com/client/(T[A-Z0-9]+)/([A-Z0-9]+)(?:[/?#].*)?")
+
+
+def open_link(d: dict) -> str | None:
+    """Where the panel's Open in Slack button goes: the draft's conversation, in its thread for a thread reply (where
+    the staged draft sits in the reply box). Built from the staged link when there is one, else from the channel id.
+    Only Slack addresses: the link comes from an agent."""
+    channel, ts, link = d.get("channel_id"), d.get("thread_ts"), d.get("link") or ""
+    if m := SLACK_ARCHIVES.fullmatch(link):
+        if ts:
+            return f"https://{m[1]}.slack.com/archives/{m[2]}/p{ts.replace('.', '')}?thread_ts={ts}&cid={m[2]}"
+        return f"https://{m[1]}.slack.com/archives/{m[2]}"
+    if m := SLACK_CLIENT.fullmatch(link):
+        return f"https://app.slack.com/client/{m[1]}/{m[2]}" + (f"/thread/{m[2]}-{ts}" if ts else "")
+    if channel and CHANNEL.fullmatch(channel):
+        return f"https://slack.com/app_redirect?channel={channel}"
+    return None
+
+
 def public(d: dict) -> dict:
-    return {k: d[k] for k in ("id", "state", "title", "target", "channel_id", "thread_ts", "note", "text",
-                              "staged_text", "link", "error", "created_at", "updated_at")}
+    out = {k: d[k] for k in ("id", "state", "title", "target", "channel_id", "thread_ts", "note", "text",
+                             "staged_text", "link", "error", "created_at", "updated_at")}
+    out["open_link"] = open_link(d)
+    return out
 
 
 # ---------------------------------------------------------------- agent-tower drafts
