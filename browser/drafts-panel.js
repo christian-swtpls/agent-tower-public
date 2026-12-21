@@ -262,10 +262,12 @@ window.SlackPreview = (() => {
 
   function render() {
     const scroll = panel.querySelector('.questions-list')?.scrollTop ?? 0
-    const close = h('button', { type: 'button', className: 'questions-close', title: 'Close, keep the drafts' })
+    // ✕ discards: every draft in the panel is put away for good (as Done; the agent is not told). Escape only hides.
+    const close = h('button', { type: 'button', className: 'questions-close',
+      title: list.length === 1 ? 'Discard this draft' : `Discard these ${list.length} drafts` })
     close.append(TowerIcons.icon('x'))
     close.setAttribute('aria-label', close.title)
-    close.addEventListener('click', () => api.close())
+    close.addEventListener('click', () => api.discard())
     const head = h('header', {}, h('div', {},
       h('h2', { id: 'drafts-title', textContent: list.length === 1 ? 'Message draft' : `${plural(list.length)}` }),
       h('p', { textContent: tab?.name ?? '' })), close)
@@ -398,6 +400,7 @@ window.SlackPreview = (() => {
   const isOpen = () => list.length > 0 && (wanted || list.some(d => !closed.has(d.id)))
   const side = window.sidePanel.add({
     name: 'drafts', panel, chip,
+    dismiss: () => api.discard(),   // the chip's ✕ discards too
     chipKey: () => offered()?.key ?? '',
     ready: isOpen,
     chipText() {
@@ -551,6 +554,15 @@ window.SlackPreview = (() => {
       for (const id of target.drafts?.ids ?? []) closed.delete(id)
       if (list.length) { side.raise(); place(); panel.focus({ preventScroll: true }) }
       else sync()
+    },
+    // Put away the drafts this panel has loaded (those of the tab on screen), never others by id: false when there
+    // are none, and the chip's ✕ then only hides.
+    discard() {
+      const all = list.filter(d => !busy.has(d.id))
+      if (!all.length) return false
+      api.close()
+      for (const d of all) act('done', d)
+      return true
     },
     close() {
       if (!list.length) return

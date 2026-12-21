@@ -37,8 +37,9 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 - **Drafts panel** (`drafts-panel.js`): messages an agent drafted for you (`draft_message`), newest first, beside or
   over the terminal like the questions panel: the text to edit, **Copy** (the clipboard API on https and localhost,
   else a copy from the selected field, which also works over plain http on a phone), **Stage** (typed into the
-  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. A new draft
-  opens it again after ✕; the blue chip or the tab menu's **Message drafts** brings it back. Each draft shows a
+  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. ✕ (on the panel or
+  its chip) discards every draft in it for good, as Done does (the agent is not told); Escape only hides the panel, and
+  the blue chip or the tab menu's **Message drafts** brings it back. Each draft shows a
   preview as Slack would (emoji for `:shortcodes:` from a built-in map, mrkdwn, links; built with text nodes only, never
   as HTML), with the raw text under **Edit text**; Copy and Stage send the raw text. **Shorter** types
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
