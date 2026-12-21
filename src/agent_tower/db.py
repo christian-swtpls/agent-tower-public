@@ -329,6 +329,13 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS message_drafts_session ON message_drafts(session_key, state);
     """,
+    # 20: when an agent last asked for a session's drafts panel to open again (drafts.py, `agent-tower drafts open`)
+    """
+    CREATE TABLE IF NOT EXISTS draft_panel_opens (
+        session_key TEXT PRIMARY KEY,
+        at REAL NOT NULL
+    );
+    """,
 ]
 
 
