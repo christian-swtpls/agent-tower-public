@@ -4,8 +4,18 @@ body.phone-compact .phone-terminal-toolbar > :not(.pb-bar):not(.phone-status-row
 body.phone-compact .pb-bar {
   display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; min-height: 62px; box-sizing: border-box;
   padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
-  border-bottom: 1px solid #353a43; touch-action: pan-y; user-select: none; -webkit-user-select: none;
+  touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
+/* The line under the bar runs under the whole toolbar, the keyboard button (home tab) included. */
+body.phone-compact .phone-terminal-toolbar { border-bottom: 1px solid #353a43; }
+/* The keyboard button (only on the home tab, where the keyboard is off by default): a box like the bar's buttons. */
+body.phone-compact .phone-terminal-keyboard {
+  align-self: center; width: 46px; min-width: 0; height: 50px; padding: 0; margin: 0 0 0 max(8px, env(safe-area-inset-left));
+  border: 1px solid #3c424c; border-radius: 8px; display: grid; place-items: center;
+}
+body.phone-compact .phone-terminal-keyboard[hidden] { display: none; }
+body.phone-compact .phone-terminal-keyboard svg.ti { width: 22px; height: 22px; }
+body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-left: 6px; }
 .pb-bar > button {
   flex: none; height: 50px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
   color: #eaedf2; font: 650 14px system-ui, sans-serif; cursor: pointer; touch-action: manipulation;
@@ -33,13 +43,13 @@ body.phone-compact .pb-bar {
 .pb-meter-bar { width: 6px; height: 8%; background: #7fb3ff; border-radius: 1px; transition: height .4s; }
 .pb-meter-bar[data-level="raised"] { background: #e0b45a; }
 .pb-meter-bar[data-level="high"] { background: #ff5c57; }
-.pb-bar > .pb-count { width: 48px; padding: 0; border: 0; background: transparent; position: relative; }
+.pb-bar > .pb-count { width: 50px; padding: 0; position: relative; }   /* a box like its neighbours */
 .pb-count-box {
-  position: absolute; left: 9px; top: 10px; width: 30px; height: 30px; box-sizing: border-box; border: 2px solid #eaedf2;
-  border-radius: 7px; display: grid; place-items: center; font: 700 14px system-ui, sans-serif;
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 26px; height: 26px; box-sizing: border-box;
+  border: 2px solid #eaedf2; border-radius: 6px; display: grid; place-items: center; font: 700 13px system-ui, sans-serif;
 }
 .pb-count-badge {
-  position: absolute; right: 0; top: 0; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box; border-radius: 9px;
+  position: absolute; right: -5px; top: -5px; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box; border-radius: 9px;
   background: #f5d547; color: #20291a; font: 700 11px/17px system-ui, sans-serif; text-align: center;
 }
 .pb-count-badge.pb-long { background: #ff5c57; color: #2a0c0b; }
