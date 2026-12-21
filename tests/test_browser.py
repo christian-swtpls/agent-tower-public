@@ -500,6 +500,16 @@ def test_resume_lists_both_tools_newest_first_and_skips_noise(history):
     assert codex["label"] == "shadow" and "window moe" in codex["search"]
 
 
+def test_resume_leaves_out_patrol_runs(history):
+    run = "22222222-2222-3333-4444-555555555555"
+    prompt = "(Scheduled run of cron job 'slack-actions'. This is a fresh session: ...)"
+    (history / f"claude/-home-me-repo/{run}.jsonl").write_text(json.dumps(
+        {"type": "user", "cwd": str(history), "message": {"role": "user", "content": prompt}}) + "\n")
+    resume._claude_cache.clear()
+    assert run not in [item["id"] for item in resume.all_sessions()]
+    assert resume.find("claude", run)   # the Patrols page still opens it
+
+
 def test_tab_name_skips_default_titles_and_is_tmux_safe():
     assert resume.tab_name({"tool": "claude", "title": "claude", "objective": "a;b\nc", "first_prompt": ""}) == "a b c"
     assert len(resume.tab_name({"tool": "codex", "title": "x" * 80})) == 48
