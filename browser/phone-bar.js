@@ -461,6 +461,52 @@
     seenWaiting = ids
   }
 
+  // ---------------------------------------------------------------- photo: swipe up on the mic
+  // On a phone the photo button stays out of the way: a swipe up on the mic brings it out above the mic; it goes
+  // away after a pick, a tap elsewhere or a few seconds.
+  const statusRow = document.querySelector('.phone-status-row')
+  const mic = statusRow?.querySelector('.phone-terminal-mic')
+  const photoButton = statusRow?.querySelector('.phone-terminal-photo')
+  let photoTimer = 0
+  const hidePhoto = () => { window.clearTimeout(photoTimer); statusRow?.classList.remove('pb-photo-open') }
+  function showPhoto() {
+    statusRow.classList.add('pb-photo-open')
+    window.clearTimeout(photoTimer)
+    photoTimer = window.setTimeout(hidePhoto, 6000)
+    navigator.vibrate?.(10)
+  }
+  if (mic && photoButton) {
+    let start = null
+    let swiped = false
+    mic.addEventListener('pointerdown', event => {
+      if (!document.body.classList.contains('phone-compact')) return
+      start = { x: event.clientX, y: event.clientY, id: event.pointerId }
+      swiped = false
+    })
+    mic.addEventListener('pointermove', event => {
+      if (!start || event.pointerId !== start.id || swiped) return
+      const dy = event.clientY - start.y
+      if (dy < -28 && Math.abs(event.clientX - start.x) < Math.abs(dy)) {
+        swiped = true
+        showPhoto()
+      }
+    })
+    const end = () => { start = null }
+    mic.addEventListener('pointerup', end)
+    mic.addEventListener('pointercancel', end)
+    // The tap that ends a swipe is not a tap on the mic.
+    mic.addEventListener('click', event => {
+      if (!swiped) return
+      swiped = false
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, { capture: true })
+    photoButton.addEventListener('click', () => window.setTimeout(hidePhoto, 0))
+    document.addEventListener('pointerdown', event => {
+      if (statusRow.classList.contains('pb-photo-open') && !event.target.closest?.('.phone-terminal-photo, .phone-terminal-mic')) hidePhoto()
+    }, { capture: true })
+  }
+
   // ---------------------------------------------------------------- wiring
 
   function applyMode() {
@@ -468,6 +514,7 @@
     if (!narrow.matches) {
       for (const dialog of [grid, machine]) if (dialog.open) dialog.close()
       hideBanner()
+      hidePhoto()
     }
     window.dispatchEvent(new Event('resize'))   // the terminal refits to the new bar height
   }

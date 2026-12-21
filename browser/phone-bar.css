@@ -7,16 +7,15 @@ body.phone-compact .pb-bar {
   border-bottom: 1px solid #353a43; touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
 .pb-bar > button {
-  flex: none; height: 40px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
+  flex: none; height: 50px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
   color: #eaedf2; font: 650 14px system-ui, sans-serif; cursor: pointer; touch-action: manipulation;
 }
 .pb-bar > button:focus-visible, .pb-sheet button:focus-visible, .pb-banner button:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
-.pb-home { width: 40px; padding: 0; display: grid; place-items: center; }
-.pb-home img { width: 22px; height: 22px; }
+.pb-home { width: 46px; padding: 0; display: grid; place-items: center; }
+.pb-home img { width: 26px; height: 26px; }
 .pb-bar > .pb-current {
   flex: 1; min-width: 0; padding: 0 10px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   background: #20242b; text-align: left; line-height: 1.2;
-  height: 50px;   /* three lines; the buttons beside it keep 40 px */
 }
 .pb-current-top { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .pb-current-name, .pb-current-sub { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -29,15 +28,15 @@ body.phone-compact .pb-bar {
 .pb-dot[data-state="unread"] { background: #ffffff; }
 .pb-dot[data-state="idle"] { background: #6b717b; }
 @media (prefers-reduced-motion: reduce) { .pb-dot[data-state="working"] { animation: none; } }
-.pb-meter { width: 38px; padding: 0 0 8px; display: flex; justify-content: center; align-items: flex-end; gap: 3px; }
-.pb-meter-slot { width: 5px; height: 20px; display: flex; align-items: flex-end; background: #343a44; border-radius: 1px; }
-.pb-meter-bar { width: 5px; height: 8%; background: #7fb3ff; border-radius: 1px; transition: height .4s; }
+.pb-meter { width: 44px; padding: 0 0 11px; display: flex; justify-content: center; align-items: flex-end; gap: 3px; }
+.pb-meter-slot { width: 6px; height: 26px; display: flex; align-items: flex-end; background: #343a44; border-radius: 1px; }
+.pb-meter-bar { width: 6px; height: 8%; background: #7fb3ff; border-radius: 1px; transition: height .4s; }
 .pb-meter-bar[data-level="raised"] { background: #e0b45a; }
 .pb-meter-bar[data-level="high"] { background: #ff5c57; }
-.pb-bar > .pb-count { width: 42px; padding: 0; border: 0; background: transparent; position: relative; }
+.pb-bar > .pb-count { width: 48px; padding: 0; border: 0; background: transparent; position: relative; }
 .pb-count-box {
-  position: absolute; left: 9px; top: 9px; width: 23px; height: 23px; box-sizing: border-box; border: 2px solid #eaedf2;
-  border-radius: 5px; display: grid; place-items: center; font: 700 12px system-ui, sans-serif;
+  position: absolute; left: 9px; top: 10px; width: 30px; height: 30px; box-sizing: border-box; border: 2px solid #eaedf2;
+  border-radius: 7px; display: grid; place-items: center; font: 700 14px system-ui, sans-serif;
 }
 .pb-count-badge {
   position: absolute; right: 0; top: 0; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box; border-radius: 9px;
@@ -51,6 +50,16 @@ body.phone-compact .phone-status-row {
   min-height: 48px; border: 1px solid #3c424c; border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008;
 }
 body.phone-compact .phone-status-bell { display: none; }
+/* The photo button: hidden on a phone until a swipe up on the mic (phone-bar.js), then a round button above it. */
+body.phone-compact .phone-terminal-mic { touch-action: none; }
+body.phone-compact .phone-terminal-photo {
+  position: absolute; right: 0; bottom: calc(100% + 10px); width: 48px; height: 48px; padding: 0; border: 1px solid #3c424c;
+  border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008; opacity: 0; transform: translateY(12px) scale(.8);
+  pointer-events: none; visibility: hidden; transition: opacity .15s, transform .15s, visibility 0s .15s; display: grid; place-items: center;
+}
+body.phone-compact .phone-status-row.pb-photo-open .phone-terminal-photo { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity .15s, transform .15s; }
+body.phone-compact .phone-terminal-photo svg.ti { width: 22px; height: 22px; }
+@media (prefers-reduced-motion: reduce) { body.phone-compact .phone-terminal-photo { transition: none; } }
 
 /* Sheets: the session grid and the machine. Full height on a phone. */
 .pb-sheet {
