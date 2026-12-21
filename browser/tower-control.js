@@ -235,8 +235,8 @@
   function markLogo() {
     drawCronTab()
     cronTab.classList.toggle('tower-control-active', showing && tab === 'cron')
-    // The phone bar's logo: a dot per patrol in the colour of its line in Patrols.
-    document.dispatchEvent(new CustomEvent('tower-control:patrols', { detail: data ? patrolDots() : null }))
+    // The phone bar's logo: how many rows "Waiting on you" has.
+    document.dispatchEvent(new CustomEvent('tower-control:waiting', { detail: data ? waitingCount() : 0 }))
     const home = bar.querySelector('button.phone-tab-home')
     if (!home) return
     const level = alertLevel()
@@ -253,12 +253,6 @@
     if (!data.failed) return ''
     const dots = jobs.filter(job => !job.muted).map(job => latest(job).status)
     return dots.some(dot => dot === 'fail' || dot === 'failed') ? 'fail' : 'warn'
-  }
-  function patrolDots() {
-    return (data.jobs ?? []).map(job => {
-      const now = latest(job)
-      return { name: job.name, dot: job.muted ? 'muted' : now.dot, word: job.muted ? 'muted' : now.word || STATUS_WORDS.none }
-    })
   }
 
   // ---- the page: sub-tabs ------------------------------------------------------------------------------
