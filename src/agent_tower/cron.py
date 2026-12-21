@@ -19,7 +19,7 @@ Jobs live in ~/.config/agent-tower/jobs.toml (AGENT_TOWER_JOBS overrides it), re
 
 The scheduler runs inside the Tower home pane (the logo tab; `agent-tower cron` runs it alone where there is no
 home pane). One scheduler per tower: a lock in the Tower's home; another home pane takes over if the first one stops.
-Job tabs are named "⏰ <job name>", carry the tmux window option @cron = job name (also set on a tab a resume
+Job tabs are named "◷ <job name>", carry the tmux window option @cron = job name (also set on a tab a resume
 prompt is typed into) and open right after the other cron tabs; the browser bar shows them as one group on its left. In the browser terminal the logo tab opens Tower control
 (browser/tower-control.js, via `agent-tower cron list|save|peek|…`): the jobs, a form to add or edit them, a read-only
 peek at a job's session (its tab's screen, or its transcript's last turns once the tab is closed), the run log.
@@ -1413,15 +1413,16 @@ def current_session(tmux: Tmux) -> str:
     return tmux("display-message", "-p", *(("-t", pane) if pane else ()), "#{session_name}").strip()
 
 
-CLOCK = "⏰"    # in front of every tab cron opens or starts, so a scheduled tab stands out from the user's own
+CLOCK = "◷"    # in front of every tab cron opens or starts, so a scheduled tab stands out from the user's own
+CLOCKS = (CLOCK, "⏰")   # and the mark older versions used, still recognised on tabs they opened
 TAB_MAX = 48
 
 
 def tab_name(text: str) -> str:
-    """A cron tab's name: "⏰ " + the job name (once), cut to TAB_MAX characters with the ⏰ kept."""
+    """A cron tab's name: "◷ " + the job name (once), cut to TAB_MAX characters with the ◷ kept."""
     text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(text).split())).strip() or "cron"
-    if text.startswith(CLOCK):
-        text = text[len(CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    if text.startswith(CLOCKS):
+        text = text[1:].lstrip("\ufe0f").strip() or "cron"
     text = f"{CLOCK} {text}"
     return (text[:TAB_MAX - 1] + "…") if len(text) > TAB_MAX else text
 
@@ -1435,14 +1436,14 @@ def mark_cron_tab(window: str, job: str, tmux: Tmux) -> None:
 
 
 def cron_anchor(session: str, tmux: Tmux) -> str | None:
-    """The window a new cron tab opens after: the last cron tab (@cron or a ⏰ name), else the session's first
+    """The window a new cron tab opens after: the last cron tab (@cron or a ◷ name), else the session's first
     window (the Tower tab, pinned first). None when the session's windows can't be listed."""
     try:
         rows = tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
     except (subprocess.SubprocessError, OSError):
         return None
     windows = [row.split("\t", 2) for row in rows if row.count("\t") >= 2]
-    cron = [w[0] for w in windows if w[1].strip() or w[2].lstrip().startswith(CLOCK)]
+    cron = [w[0] for w in windows if w[1].strip() or w[2].lstrip().startswith(CLOCKS)]
     return cron[-1] if cron else windows[0][0] if windows else None
 
 
@@ -2035,7 +2036,7 @@ def render(home: Path, tmux: Tmux, scheduling: bool, now: float | None = None, w
     state = read_state(home)
     zone = time.strftime("%Z")
     who = "scheduler running" if scheduling else "another scheduler (the Tower home tab) runs the jobs"
-    lines = [f"⏰ CRON  {who} · {path} · times in {zone} · now {now_dt:%a %H:%M}", ""]
+    lines = [f"{CLOCK} PATROLS  {who} · {path} · times in {zone} · now {now_dt:%a %H:%M}", ""]
     lines.append(f"{'JOB':22} {'WHEN':16} {'MODE':6} {'NEXT':12} {'LAST':12} RESULT")
     for job in jobs:
         st = state.get(job.name, {})
@@ -2050,7 +2051,7 @@ def render(home: Path, tmux: Tmux, scheduling: bool, now: float | None = None, w
                      "MCP tool)")
     if problems:
         lines += ["", "PROBLEMS in jobs.toml (these entries do not run; the others do)"]
-        lines += [f"  ✗ {p}"[:width] for p in problems]
+        lines += [f"  × {p}"[:width] for p in problems]
     lines += ["", f"LOG  {Path(home) / LOG_FILE}"]
     lines += [f"  {line}"[:width] for line in read_log(home, 12)] or ["  nothing has run yet"]
     lines += ["", "Every run is a normal agent session and costs tokens like one. Ctrl-C stops the scheduler."]
@@ -2674,7 +2675,7 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
     if not Path(folder).is_dir():
         folder = str(Path.home())
     subject = re.sub(r"^(Reply to|Send your reply to|Answer)\s+", "", f.get("what", "").split(":")[0].strip()) or name
-    tab = tab_name(subject)   # "⏰ Oleksii": in the patrols' group in the bar, one emoji only
+    tab = tab_name(subject)   # "◷ Oleksii": in the patrols' group in the bar, one mark only
     session = str(uuid.uuid4())
     command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
                f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")

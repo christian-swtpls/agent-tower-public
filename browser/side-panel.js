@@ -89,8 +89,9 @@
       client.name ??= String(clients.length)
       client.chip.classList.add('side-chip')
       const shut = client.shut = Object.assign(document.createElement('button'),
-        { type: 'button', className: 'side-chip-close', textContent: '✕', title: 'Hide this', hidden: true })
+        { type: 'button', className: 'side-chip-close', title: 'Hide this', hidden: true })
       shut.setAttribute('aria-label', shut.title)
+      shut.append(TowerIcons.icon('x'))
       shut.addEventListener('click', event => {
         event.stopPropagation()
         hidden = [...hidden.filter(key => key !== keyOf(client)), keyOf(client)].slice(-200)

@@ -1,0 +1,18 @@
+/* The Tower's icons (icons.js): line drawings in the text colour, sized with the text around them. */
+svg.ti {
+  width: 1.15em; height: 1.15em; vertical-align: -0.22em; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+}
+button > svg.ti:only-child { width: 1.25em; height: 1.25em; vertical-align: middle; }
+.phone-tab-mark { display: inline-flex; margin-left: 4px; opacity: .8; }
+.phone-tab-mark svg.ti { width: .95em; height: .95em; }
+.phone-tab-count svg.ti { width: .95em; height: .95em; margin-right: 1px; }
+/* Chevrons drawn by CSS (::before), the same line in a mask so they take the text colour. */
+.tc-runlog-toggle::before, .tc-act-summary summary::before {
+  content: ''; display: inline-block; width: .85em; height: .85em; margin-right: .3em; vertical-align: -0.05em;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform .12s;
+}
+.tc-runlog-toggle[aria-expanded="true"]::before, .tc-act-summary[open] summary::before { transform: rotate(90deg); }

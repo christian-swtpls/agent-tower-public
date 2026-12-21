@@ -182,11 +182,11 @@ def test_open_starts_claude_in_a_new_background_tab(cfg, tmp_path, monkeypatch):
     assert what.startswith("started")
     new = next(c for c in tmux.calls if c[0] == "new-window")
     assert "-d" in new and new[new.index("-t") + 1] == "=main:" and new[new.index("-c") + 1] == str(tmp_path)
-    assert new[new.index("-n") + 1] == "⏰ hi"
+    assert new[new.index("-n") + 1] == "◷ hi"
     [command] = tmux.typed()
     [run] = cron.read_state(cfg.home)["hi"]["runs"]
     assert run["at"] == 1000.0 and run["result"] == what
-    assert command.startswith(f"claude --session-id {run['session']} -n '⏰ hi' \"$(cat ") and "cron-prompts" in command
+    assert command.startswith(f"claude --session-id {run['session']} -n '◷ hi' \"$(cat ") and "cron-prompts" in command
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
     assert open(prompt_file).read() == cron.fresh_prompt("hi", "say hi and stop", {})
     st = cron.read_state(cfg.home)["hi"]
@@ -279,7 +279,7 @@ def test_resume_with_the_tab_closed_opens_claude_resume_in_its_folder(cfg, tmp_p
     assert what.startswith("resumed")
     new = next(c for c in tmux.calls if c[0] == "new-window")
     assert new[new.index("-c") + 1] == str(tmp_path)
-    assert new[new.index("-n") + 1].startswith("⏰ ")
+    assert new[new.index("-n") + 1].startswith("◷ ")
     assert tmux.typed()[0].startswith(f"claude --resume {SID} \"$(cat ")
 
 
@@ -524,20 +524,21 @@ def test_a_typed_prompt_gets_a_short_grace_not_the_start_up_one(cfg, monkeypatch
 
 
 def test_tab_name_puts_a_clock_in_front_of_the_job_name():
-    assert cron.tab_name("willhaben-piano-inbox") == "⏰ willhaben-piano-inbox"
-    assert cron.tab_name("") == "⏰ cron"
+    assert cron.tab_name("willhaben-piano-inbox") == "◷ willhaben-piano-inbox"
+    assert cron.tab_name("") == "◷ cron"
 
 
 def test_tab_name_never_doubles_the_clock():
-    assert cron.tab_name("⏰ willhaben-piano-inbox") == "⏰ willhaben-piano-inbox"
-    assert cron.tab_name("⏰willhaben") == "⏰ willhaben"
-    assert cron.tab_name("⏰\ufe0f x") == "⏰ x"
+    assert cron.tab_name("◷ willhaben-piano-inbox") == "◷ willhaben-piano-inbox"
+    assert cron.tab_name("⏰ willhaben-piano-inbox") == "◷ willhaben-piano-inbox"   # the older mark is replaced
+    assert cron.tab_name("◷willhaben") == "◷ willhaben"
+    assert cron.tab_name("⏰\ufe0f x") == "◷ x"
 
 
 def test_a_long_tab_name_is_cut_to_48_characters_and_keeps_the_clock():
     name = cron.tab_name("x" * 60)
-    assert len(name) == 48 and name.startswith("⏰ ") and name.endswith("…")
-    assert len(cron.tab_name("y" * 46)) == 48 and cron.tab_name("y" * 46) == "⏰ " + "y" * 46
+    assert len(name) == 48 and name.startswith("◷ ") and name.endswith("…")
+    assert len(cron.tab_name("y" * 46)) == 48 and cron.tab_name("y" * 46) == "◷ " + "y" * 46
 
 
 def test_a_cron_tab_opens_after_the_other_cron_tabs_and_is_tagged(cfg, tmp_path, monkeypatch):

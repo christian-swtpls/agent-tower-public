@@ -110,7 +110,7 @@ class SystemScreen(Screen):
             t.append("  checking…", style="dim")
         else:
             warn = sum(1 for r in self.rows if r.level == "warn")
-            t.append(f"  ⚑ {warn} to look at" if warn else "  all fine", style="bold yellow" if warn else "green")
+            t.append(f"  ! {warn} to look at" if warn else "  all fine", style="bold yellow" if warn else "green")
             t.append(f"   checked {human_age(time.time() - self.loaded_at)} ago · r = check now", style="dim")
         self.query_one("#system-header", Static).update(t)
 
@@ -194,8 +194,8 @@ def styled_status(v: AgentView) -> Text:
     return t
 
 
-RUN_STYLE = {"running": ("◷", "bold green"), "stalled": ("⚠", "bold magenta"), "finished": ("✓", "dim green"),
-             "failed": ("✗", "bold red"), "stopped": ("■", "dim"), "lost": ("?", "dim")}
+RUN_STYLE = {"running": ("◷", "bold green"), "stalled": ("!", "bold magenta"), "finished": ("✓", "dim green"),
+             "failed": ("×", "bold red"), "stopped": ("×", "dim"), "lost": ("?", "dim")}
 
 
 def run_status(rv: RunView) -> Text:
@@ -252,7 +252,7 @@ STATUS_REPORT_PROMPT = ("[agent-tower] Status check: call agent_status_update no
                         "next_action and waiting_for (CLI fallback: agent-tower update), then carry on.")
 
 # (button id, label, action) for the clickable action bar under the header
-ACTIONS = [("goto", "▶ go to pane", "goto_pane"), ("continue", "↵ continue", "nudge_continue"),
+ACTIONS = [("goto", "→ go to pane", "goto_pane"), ("continue", "↵ continue", "nudge_continue"),
            ("report", "? status report", "nudge_report"), ("needs", "◆ needs you", "needs_you"),
            ("kill", "✕ kill", "kill"), ("refresh", "⟳ refresh", "refresh")]
 COMPACT_ACTION_LABELS = {"goto": "Go", "continue": "Next", "report": "Ask",
@@ -524,7 +524,7 @@ class Tower(App):
         header = self.query_one("#header", Static)
         t = Text(no_wrap=True, overflow="ellipsis")
         if self._compact:
-            t.append(" ▲ TOWER ", style="bold reverse")
+            t.append(" TOWER ", style="bold reverse")
             if self.update_notice():
                 t.append(" ↑ ", style="bold black on cyan")
             if c["needs_user"]:
@@ -535,7 +535,7 @@ class Tower(App):
             header.update(t)
             return
 
-        t.append(" ▲ AGENT TOWER ", style="bold reverse")
+        t.append(" AGENT TOWER ", style="bold reverse")
         t.append_text(tab_strip("Agents"))
         notice = self.update_notice()
         if notice:
@@ -557,7 +557,7 @@ class Tower(App):
         att = c["attention"] + stalled
         if training or stalled:
             t.append(f"   ◷ {training} training", style="bold green" if training else "dim")
-        t.append(f"   ⚑ {att} need attention", style="bold yellow" if att else "dim")
+        t.append(f"   ! {att} need attention", style="bold yellow" if att else "dim")
         if not self.show_old and self.flt != "completed":
             hidden = sum(1 for v in self.by_key.values() if not v.is_active)
             if hidden:
@@ -606,7 +606,7 @@ class Tower(App):
             wait = None
             top = next((x for x in v.signals if x.code not in ("needs-input", "children", "waiting-child")), None)
             if v.open_blockers:
-                wait = Text("■ " + v.open_blockers[-1]["description"], style="red", overflow="ellipsis", no_wrap=True)
+                wait = Text("! " + v.open_blockers[-1]["description"], style="red", overflow="ellipsis", no_wrap=True)
             elif v.background:
                 first = v.background[0]
                 more = f" +{len(v.background) - 1}" if len(v.background) > 1 else ""
@@ -620,13 +620,13 @@ class Tower(App):
             elif r["observed_wait"] and v.status in ("idle", "waiting"):
                 wait = Text(r["observed_wait"], style="dim", overflow="ellipsis", no_wrap=True)
             elif top is not None:
-                wait = Text(f"⚑ {top.text}", style=LEVEL_STYLE[top.level], overflow="ellipsis", no_wrap=True)
+                wait = Text(f"! {top.text}", style=LEVEL_STYLE[top.level], overflow="ellipsis", no_wrap=True)
             elif v.running_children and v.status in ("working", "idle"):
                 wait = Text(f"{v.running_children} subagent(s)", style="cyan")
             obs = None
             running = time.time() - v.in_tool["since"] if v.in_tool else 0
             if v.in_tool and running >= 30:   # one tool call still running: say so, and for how long
-                obs = Text(f"⏳ {human_age(running)} {v.in_tool['tool']}", style="bold cyan")
+                obs = Text(f"◷ {human_age(running)} {v.in_tool['tool']}", style="bold cyan")
                 if v.in_tool["detail"]:
                     obs.append(f" {v.in_tool['detail']}", style="cyan")
                 obs.overflow = "ellipsis"
@@ -672,7 +672,7 @@ class Tower(App):
         att = None
         if rv.signals:
             level, text = rv.signals[0]
-            att = Text(f"⚑ {text}", style=LEVEL_STYLE[level], overflow="ellipsis", no_wrap=True)
+            att = Text(f"! {text}", style=LEVEL_STYLE[level], overflow="ellipsis", no_wrap=True)
         others = "  ".join(f"{k} {runs.fmt_metric(v)}" for k, v in rv.latest.items() if k != rv.pm)
         age = Text(human_age(time.time() - r["updated_at"]), style="magenta" if rv.status == "stalled" else "dim")
         best = Text(runs.describe_short(rv), overflow="ellipsis", no_wrap=True,
@@ -841,7 +841,7 @@ class Tower(App):
         if v.signals:
             st = Text()
             for x in v.signals:
-                st.append(f"⚑ {x.code:<13}", style=LEVEL_STYLE[x.level])
+                st.append(f"! {x.code:<13}", style=LEVEL_STYLE[x.level])
                 st.append(f" {x.text}\n")
             parts += [Text("SIGNALS", style="bold underline"), st]
         parts.append(activity)
@@ -875,7 +875,7 @@ class Tower(App):
         if tasks:
             tt = Text()
             for x in tasks:
-                mark = {"completed": ("✓", "green"), "failed": ("✗", "red")}.get(x["status"], ("○", "yellow"))
+                mark = {"completed": ("✓", "green"), "failed": ("×", "red")}.get(x["status"], ("○", "yellow"))
                 tt.append(f"{mark[0]} ", style=mark[1])
                 tt.append(x["title"])
                 if x["outcome"]:
@@ -926,7 +926,7 @@ class Tower(App):
         if rv.signals:
             st = Text()
             for level, text in rv.signals:
-                st.append(f"⚑ {text}\n", style=LEVEL_STYLE[level])
+                st.append(f"! {text}\n", style=LEVEL_STYLE[level])
             parts += [Text("SIGNALS", style="bold underline"), st]
         parts += [Text("METRICS", style="bold underline"), mt]
         return Group(*parts)

@@ -261,7 +261,7 @@ def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None 
         out["rules"] = push.list_rules(conn, None if everyone else k)
         out["devices"] = push.count_subscriptions(conn)
         if not out["devices"]:
-            out["warning"] = "no device has notifications on yet: tab menu → 🔔 Notifications on this device"
+            out["warning"] = "no device has notifications on yet: tab menu → Notifications on this device"
         return out
 
 

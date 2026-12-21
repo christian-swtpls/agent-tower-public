@@ -97,7 +97,7 @@ async def test_out_of_date_task_and_running_tool_render(conn, cfg):
     async with app.run_test(size=(220, 50)) as pilot:
         await pilot.pause()
         svg = app.export_screenshot().replace("&#160;", " ")
-        assert "↻40m" in svg and "⏳" in svg and "out of date" in svg and "running" in svg
+        assert "↻40m" in svg and "◷" in svg and "out of date" in svg and "running" in svg
 
 
 async def test_kill_needs_double_press_and_targets_session_pid(conn, cfg, monkeypatch):

@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hint", default="", help="a line under the links (what the user should do next)")
     p.add_argument("--footer", default="", help="more lines under it")
     p.add_argument("--copy", metavar="TEXT", help="no panel: put TEXT on the clipboard of the user's device")
-    p = sub.add_parser("notify", help="push a notification to the browser terminal's 🔔 devices")
+    p = sub.add_parser("notify", help="push a notification to the browser terminal's notification devices")
     p.add_argument("message")
     p.add_argument("--title")
     p.add_argument("--session", help="session key (default: the calling session, if any)")

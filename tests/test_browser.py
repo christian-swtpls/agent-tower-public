@@ -665,7 +665,7 @@ def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_pa
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -894,7 +894,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -1197,7 +1197,7 @@ def test_jupyter_tab_runs_under_its_apps_path_and_marks_the_window_as_a_web_tab(
     assert act({"action": "new", "window": "@1", "agent": "jupyter", "name": "a;b"})[0] == HTTPStatus.BAD_REQUEST
     assert act({"action": "new", "window": "@1", "agent": "jupyter"})[0] == HTTPStatus.OK
     new_window = next(call for call in tmux if call[0] == "new-window")
-    assert new_window[new_window.index("-n") + 1] == "📓 Jupyter"
+    assert new_window[new_window.index("-n") + 1] == "Jupyter"
     web = next(call for call in tmux if call[:1] == ("set-option",) and "@web" in call)[-1]
     token = web.split("token=")[1]
     assert web == f"/apps/41234/lab?token={token}" and len(token) == 32
@@ -1503,3 +1503,38 @@ def test_update_plan_is_reused_until_stale(monkeypatch, tmp_path):
     assert state["plan"]["code"]["newest"] == "v1.0.0" and not state["checking"] and spawned == []
     window_bar.update_state(refresh=True)
     assert spawned == [["tower-update", "--plan"]]
+
+
+def test_peek_keeps_what_is_above_an_agents_input_box(monkeypatch):
+    """The session grid's cards show a tab's last lines, without Claude's input box and status lines."""
+    agent = "\n".join(["older", "  Should I build the fix as the next PR?", "✻ Churned for 15s", "",
+                       "──────────────────────── collections ─", "❯ ", "────────────────────────────────────",
+                       "  Opus 5.5 · ctx 31%", "  ⏵⏵ auto mode on"]) + "\n"
+    shell = "$ ls\nREADME.md  src\n$ \n\n\n"
+
+    def fake(*args):
+        if args[0] == "list-windows":
+            return "@1\n@2\nnot-an-id\n"
+        return agent if args[-1] == "@1" else shell
+    monkeypatch.setattr(window_bar, "run_tmux", fake)
+    peeks = window_bar.peek("main")
+    assert peeks["@1"] == ["older", "  Should I build the fix as the next PR?", "✻ Churned for 15s"]
+    assert peeks["@2"] == ["$ ls", "README.md  src", "$"]
+    assert set(peeks) == {"@1", "@2"}
+
+
+def test_peek_keeps_the_last_lines_only(monkeypatch):
+    lines = [f"line {n}" for n in range(30)]
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *a: "@1\n" if a[0] == "list-windows" else "\n".join(lines))
+    assert window_bar.peek("main")["@1"] == lines[-window_bar.PEEK_LINES:]
+
+
+def test_load_history_samples_every_20_s_for_an_hour(monkeypatch):
+    monkeypatch.setattr(window_bar, "load_history", [])
+    sample = {"cpu": 10, "mem": 20, "disk": 30}
+    for t in range(0, 4000, 5):
+        window_bar.remember_load(sample, now=1000 + t)
+    samples = window_bar.load_history
+    assert all(b["t"] - a["t"] >= window_bar.LOAD_EVERY_S for a, b in zip(samples, samples[1:]))
+    assert samples[-1]["t"] - samples[0]["t"] <= window_bar.LOAD_KEEP_S
+    assert samples[-1] == {"t": 1000 + 3980, "cpu": 10, "mem": 20, "disk": 30}

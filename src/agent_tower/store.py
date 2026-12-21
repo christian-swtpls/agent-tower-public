@@ -405,7 +405,7 @@ def _summarize(ev: str, p: dict) -> str:
         d = tool_detail(p.get("tool_name"), p.get("tool_input")) or ""
         s = f"{short_tool(p.get('tool_name'))}: {d}"
         if ev == "PostToolUseFailure":
-            s += f"  ✗ {one_line(p.get('error'), 120)}"
+            s += f"  × {one_line(p.get('error'), 120)}"
         return s
     if ev == "UserPromptSubmit":
         return f"prompt: {p.get('prompt')}"
@@ -557,7 +557,7 @@ def task_complete(conn, key: str, task: str, outcome: str | None = None, success
         conn.execute(
             "INSERT INTO tasks(agent_key, title, status, outcome, source, created_at, completed_at) VALUES (?,?,?,?,?,?,?)",
             (key, clip(task, 500), "completed" if success else "failed", clip(outcome, 1500), "mcp", ts, ts))
-        _mcp_event(conn, key, "agent_task_complete", f"{'✓' if success else '✗'} {task}",
+        _mcp_event(conn, key, "agent_task_complete", f"{'✓' if success else '×'} {task}",
                    {"task": task, "outcome": outcome, "success": success}, ts)
     return {"ok": True}
 

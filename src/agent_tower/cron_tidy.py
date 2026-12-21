@@ -1,6 +1,6 @@
 """Close the tabs of finished cron runs, so hourly jobs don't pile up tabs.
 
-The scheduler (cron.py) calls `tidy` once a minute. It looks at cron tabs only (a window name that starts with ⏰, which
+The scheduler (cron.py) calls `tidy` once a minute. It looks at cron tabs only (a window name that starts with ◷ (or the older ⏰), which
 is also what the browser terminal lists as cron tabs, so a tab reopened after a restart counts too) and decides from
 what the hooks recorded, not from the job's prompt. Nothing is lost with the tab: the report stays with the job, and
 the session can be read (Peek) and resumed.
@@ -48,7 +48,7 @@ def cron_panes(tmux: cron.Tmux) -> list[dict]:
     for row in rows:   # a window shows once per tmux session of the group (one per open browser page)
         window, panes, viewers, pane, needs_you, by_hand, name = (row.split("\t", 6) + [""] * 7)[:7]
         # A tab you reopened from Tower control (@cron_by_hand) is yours: it stays until you close it.
-        if name.lstrip().startswith(cron.CLOCK) and panes == "1" and viewers == "0" and not needs_you.strip() \
+        if name.lstrip().startswith(cron.CLOCKS) and panes == "1" and viewers == "0" and not needs_you.strip() \
                 and by_hand.strip() != "1":
             out[pane] = {"window": window, "pane": pane, "name": name}
     return list(out.values())

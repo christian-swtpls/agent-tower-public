@@ -245,9 +245,29 @@ def system_load():
     cpu = 100 * (busy - last_busy) / (total - last_total) if last_total and total > last_total else 0
     machine = system_memory_and_disk()
     (disk, disk_total), (mem, mem_total) = machine["disk_gb"], machine["mem_gb"]
-    return {"disk": round(100 * disk / disk_total), "cpu": round(cpu), "mem": round(100 * mem / mem_total),
-            "load": [round(x, 2) for x in os.getloadavg()], "cpus": os.cpu_count(),
-            "disk_gb": [round(disk), round(disk_total)], "mem_gb": [round(mem, 1), round(mem_total, 1)]}
+    result = {"disk": round(100 * disk / disk_total), "cpu": round(cpu), "mem": round(100 * mem / mem_total),
+              "load": [round(x, 2) for x in os.getloadavg()], "cpus": os.cpu_count(),
+              "disk_gb": [round(disk), round(disk_total)], "mem_gb": [round(mem, 1), round(mem_total, 1)]}
+    remember_load(result)
+    return result
+
+
+# The last hour of CPU, RAM and disk for the phone's machine sheet (phone-bar.js): a sample every LOAD_EVERY_S, taken
+# from the pages' own polling of /system-load, so nothing runs while no page is open. Kept in memory only.
+LOAD_EVERY_S = 20
+LOAD_KEEP_S = 3600
+load_history = []
+load_history_lock = Lock()
+
+
+def remember_load(sample, now=None):
+    now = time.time() if now is None else now
+    with load_history_lock:
+        if load_history and now - load_history[-1]["t"] < LOAD_EVERY_S:
+            return
+        load_history.append({"t": round(now), "cpu": sample["cpu"], "mem": sample["mem"], "disk": sample["disk"]})
+        while load_history and load_history[0]["t"] < now - LOAD_KEEP_S:
+            load_history.pop(0)
 
 
 def load_by_tab(session):
@@ -472,6 +492,32 @@ def tower_update_label():
     return f"↑ {check['latest']}"
 
 
+PEEK_LINES = 8
+PEEK_RULE = re.compile(r"^[\s─━═│┃╭╮╰╯┌┐└┘├┤┬┴┼▔▁-]*$")   # box borders and blank lines carry nothing to read
+
+
+def peek(session):
+    """The last lines each tab's active pane shows, as plain text, for the phone's session grid (phone-bar.js).
+    Box borders and blank lines are dropped, so an agent's input box doesn't fill the card."""
+    result = {}
+    for item in run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}").split():
+        if not re.fullmatch(r"@[0-9]+", item):
+            continue
+        try:
+            screen = run_tmux("capture-pane", "-p", "-J", "-t", item).splitlines()
+        except (subprocess.SubprocessError, OSError):
+            continue
+        # An agent's screen ends in its input box (a rule, the prompt, a rule) and status lines: keep what is above.
+        # Its top border may carry the tab's name ("─── name ─"), so a border is a line that starts with ten ─.
+        rules = [at for at, line in enumerate(screen) if line.lstrip().startswith("─" * 10)]
+        if rules and len(screen) - rules[-1] <= 8:
+            screen = screen[:rules[-2] if len(rules) > 1 and rules[-1] - rules[-2] <= 6 else rules[-1]]
+        lines = [line.rstrip()[:120] for line in screen
+                 if not PEEK_RULE.match(line) and not line.lstrip().startswith("─" * 10)]
+        result[item] = lines[-PEEK_LINES:]
+    return result
+
+
 def windows(session, viewing=False):
     result = []
     update = tower_update_label()
@@ -508,7 +554,7 @@ def windows(session, viewing=False):
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
-                           cron=name.lstrip().startswith(CRON_CLOCK),
+                           cron=name.lstrip().startswith(CRON_CLOCKS),
                            # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
                            cron_by_hand=by_hand == "1",
                            web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
@@ -605,27 +651,28 @@ def group_tabs(tabs, window_panes, info):
     return ordered
 
 
-CRON_CLOCK = "⏰"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_CLOCK = "◷"          # agent_tower.cron.CLOCK: in front of every tab cron opens
+CRON_CLOCKS = (CRON_CLOCK, "⏰")   # agent_tower.cron.CLOCKS: the older mark too
 CRON_TAB_MAX = 48          # agent_tower.cron.TAB_MAX
 
 
 def cron_tab_name(job):
-    """A cron tab's name, as agent_tower.cron.tab_name: "⏰ <job>", cut to CRON_TAB_MAX with the ⏰ kept."""
+    """A cron tab's name, as agent_tower.cron.tab_name: "◷ <job>", cut to CRON_TAB_MAX with the ◷ kept."""
     text = re.sub(r"[;\x00-\x1f\x7f]+", " ", " ".join(str(job).split())).strip() or "cron"
-    if text.startswith(CRON_CLOCK):
-        text = text[len(CRON_CLOCK):].lstrip("\ufe0f").strip() or "cron"
+    if text.startswith(CRON_CLOCKS):
+        text = text[1:].lstrip("\ufe0f").strip() or "cron"
     text = f"{CRON_CLOCK} {text}"
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
 def cron_anchor(session):
-    """The last cron tab of the session (@cron or a ⏰ name), so a new one opens beside it; None when there is none."""
+    """The last cron tab of the session (@cron or a ◷ name), so a new one opens beside it; None when there is none."""
     try:
         rows = run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}\t#{@cron}\t#{window_name}").splitlines()
     except (subprocess.SubprocessError, OSError):
         return None
     cron = [w[0] for w in (row.split("\t", 2) for row in rows if row.count("\t") >= 2)
-            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCK)]
+            if w[1].strip() or w[2].lstrip().startswith(CRON_CLOCKS)]
     return f"={session}:{cron[-1]}" if cron else None
 RUNNING_CLIP = 120
 
@@ -1333,7 +1380,7 @@ def open_jupyter(session, address, name):
     except OSError:
         pass
     Thread(target=register_jupyter_mcp, args=(port, token), daemon=True).start()
-    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name or "📓 Jupyter",
+    created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", name or "Jupyter",
                        "-c", folder, "-t", address).strip()
     pane = f"={session}:{created}"
     run_tmux("set-option", "-w", "-t", pane, "@web", f"/apps/{port}/lab?token={token}")
@@ -1691,7 +1738,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "dagu-panel.js", "dagu-panel.css")
+              "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1712,9 +1759,9 @@ def page():
         if default not in html:
             print(f"window-bar: ttyd page has no {default!r}; a newer ttyd? (TERMINAL_OPTIONS)", file=sys.stderr)
         html = html.replace(default, wanted, 1)
-    css = "".join((ROOT / name).read_text() for name in ("window-bar.css", "chrome-window.css", "device-tabs.css",
+    css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "dagu-panel.css"))
+                                                                  "dagu-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1731,9 +1778,10 @@ def page():
     keyboard += ('<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#14161c">'
                  '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icon-192.png">'
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
-    bar = (ROOT / "window-bar.html").read_text() + "".join(
+    bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js"))
+                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js",
+                                                                         "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2014,6 +2062,10 @@ def handler(default_session, origin):
             elif url.path == "/system-load":
                 try:
                     by_tab = query.get("by") == ["tab"]
+                    if "history" in query:
+                        with load_history_lock:
+                            self.send(HTTPStatus.OK, {"now": round(time.time()), "samples": list(load_history)})
+                        return
                     self.send(HTTPStatus.OK, load_by_tab(resolve_session(query.get("session", [None])[0], default_session))
                               if by_tab else system_load())
                 except (subprocess.SubprocessError, OSError, ValueError, KeyError):
@@ -2070,6 +2122,9 @@ def handler(default_session, origin):
                     session = resolve_session(query.get("session", [None])[0], default_session)
                     if "layout" in query:   # the panes of one tab, for the page's close buttons
                         self.send(HTTPStatus.OK, pane_layout(session, query["layout"][0]))
+                        return
+                    if "peek" in query:   # the last lines of every tab, for the phone's session grid
+                        self.send(HTTPStatus.OK, peek(session))
                         return
                     self.send(HTTPStatus.OK, windows(session, viewing=query.get("viewing", ["0"])[0] == "1"))
                 except (subprocess.SubprocessError, OSError):

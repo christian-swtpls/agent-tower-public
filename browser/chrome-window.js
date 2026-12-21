@@ -10,7 +10,8 @@
   const tab = document.createElement('button')
   tab.type = 'button'
   tab.className = 'phone-chrome-tab'
-  tab.innerHTML = '🌐 Chrome<span class="phone-chrome-windows" role="button" hidden></span>'
+  tab.innerHTML = 'Chrome<span class="phone-chrome-windows" role="button" hidden></span>'
+  tab.prepend(TowerIcons.icon('globe'), ' ')
   tab.title = 'Shared Chrome window'
   const windowsBadge = tab.querySelector('.phone-chrome-windows')
   bar.insertBefore(tab, tabsEnd)
@@ -20,7 +21,7 @@
   const splitToggle = document.createElement('button')
   splitToggle.type = 'button'
   splitToggle.className = 'phone-chrome-split-toggle'
-  splitToggle.textContent = '◫'
+  splitToggle.replaceChildren(TowerIcons.icon('split'))
   splitToggle.title = 'Show Chrome beside the terminal (Ctrl+Alt+B)'
   splitToggle.setAttribute('aria-label', 'Chrome beside the terminal')
   splitToggle.setAttribute('aria-pressed', 'false')
@@ -430,7 +431,7 @@
     button.type = 'button'
     button.setAttribute('role', 'menuitem')
     button.className = className
-    button.textContent = text
+    TowerIcons.set(button, text)
     button.title = title
     button.addEventListener('click', event => { event.stopPropagation(); onClick() })
     return button
@@ -483,7 +484,7 @@
   function drawPicker() {
     const count = chromeWindowList.length
     windowsBadge.hidden = count < 1 && chromeTabList.length < 1
-    windowsBadge.textContent = count > 1 ? `⧉${count}` : '▾'
+    TowerIcons.set(windowsBadge, count > 1 ? `⧉${count}` : '▾')
     windowsBadge.title = count > 1 ? `Chrome has ${count} windows. Its windows and tabs`
       : 'Chrome\'s tabs, and who opened them'
     const byId = new Map(chromeTabList.map(page => [page.id, page]))
@@ -692,7 +693,8 @@
   controls.className = 'chrome-controls'
   controls.innerHTML = `
     <button type="button" class="chrome-mode-toggle" aria-pressed="false"></button>
-    <button type="button" class="chrome-keyboard" aria-label="Keyboard" title="Keyboard">⌨</button>`
+    <button type="button" class="chrome-keyboard" aria-label="Keyboard" title="Keyboard"></button>`
+  controls.querySelector('.chrome-keyboard').append(TowerIcons.icon('keyboard'))
   view.append(controls)
   const modeToggle = controls.querySelector('.chrome-mode-toggle')
   const cursorMark = document.createElement('div')
@@ -705,7 +707,7 @@
   let zoom = 1
 
   function showMode() {
-    modeToggle.textContent = trackpad ? '🖱 Trackpad' : '👆 Touch'
+    TowerIcons.set(modeToggle, trackpad ? '🖱 Trackpad' : '👆 Touch')
     modeToggle.setAttribute('aria-pressed', String(trackpad))
     modeToggle.title = trackpad ? 'Drag moves the cursor, tap clicks it. Tap for direct touch.'
       : 'Tap clicks where you tap, drag scrolls. Tap for trackpad.'

@@ -4,7 +4,7 @@ The browser tabs carry each session's state, so the tower tab shows the workspac
 
   header      seed and tower version, one line;  sign-ins on one line
   NEEDS YOU   open prompts and unread finished turns across tabs (the hooks' notifications)
-  SKILLS      skills changed in the last 14 days: ✚ new, ✱ changed, ✖ removed
+  SKILLS      skills changed in the last 14 days: + new, ~ changed, × removed
   CHANGES     seed commits (guide, memory, handover), tower updates, local memory edits not in the seed
               both sections name each row's source: seed (the team seed), tower, local, or the repo it lives in
   REPOS       the workspace's git checkouts: branch, uncommitted files, ahead/behind
@@ -77,7 +77,7 @@ def header(p: sysinfo.Paths, now: float, network: bool) -> list[str]:
     if update:
         line += f"  {YELLOW}{update.item.removeprefix('update ')} out: {update.detail}{RESET}"
     access = sysinfo.access_rows(p, now, check=network)
-    signs = "   ".join(f"{a.item} {GREEN + '✓' if a.level == 'ok' else RED + '✗'}{RESET} {DIM}{a.detail}{RESET}"
+    signs = "   ".join(f"{a.item} {GREEN + '✓' if a.level == 'ok' else RED + '×'}{RESET} {DIM}{a.detail}{RESET}"
                        for a in access)
     return [line, f"{BOLD}SIGN-INS{RESET}   {signs or DIM + 'not checked yet' + RESET}"]
 
@@ -97,7 +97,7 @@ def open_tab(conn, key: str) -> dict | None:
     return tab if tab.get("window") else None
 
 
-CLOCK = "⏰"   # cron.CLOCK: the name of every tab a patrol opens starts with it
+CLOCKS = ("◷", "⏰")   # cron.CLOCKS: the name of every tab a patrol opens starts with one
 # How the prompt of a patrol's run (cron.fresh_prompt) and of a work session on a focuson (cron.work_brief) starts
 PATROL_PROMPTS = ("(Scheduled run of cron job", "[work session #")
 
@@ -113,7 +113,7 @@ def needs_you(conn) -> list[dict]:
             tabs[key] = open_tab(conn, key)
         # A patrol's tab ("⏰ …") reaches the user through its focusons, and through the Patrols tab when it waits
         # for input: its turns are not theirs to read here.
-        if tabs[key] and not str(tabs[key]["name"] or "").startswith(CLOCK):
+        if tabs[key] and not str(tabs[key]["name"] or "").startswith(CLOCKS):
             out.append({**n, "tab": tabs[key]["name"], "window": tabs[key]["window"]})
     return out
 
@@ -140,7 +140,7 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
         if not tab and tool == "claude" and not Path(r["transcript_path"] or "/nowhere").exists():
             continue
         prompt = " ".join(r["first_prompt"].split())
-        if prompt.startswith(PATROL_PROMPTS) or str((tab or {}).get("name") or r["title"] or "").startswith(CLOCK):
+        if prompt.startswith(PATROL_PROMPTS) or str((tab or {}).get("name") or r["title"] or "").startswith(CLOCKS):
             continue   # a patrol's run: it reaches the user through its focusons, not as a session to go back to
         found[r["session_id"]] = {
             "id": r["session_id"], "tool": tool, "at": r["last_activity_at"], "tab": tab and tab["name"],
@@ -197,16 +197,16 @@ def skill_changes(p: sysinfo.Paths, now: float, days: int = DAYS) -> list[dict]:
                 if len(parts) < 2:
                     continue
                 row = found.setdefault(parts[0], {"skill": parts[0], "ts": c["ts"], "subject": c["subject"],
-                                                  "repo": root.name, "source": source, "mark": "✱"})
+                                                  "repo": root.name, "source": source, "mark": "~"})
                 if path.endswith("/SKILL.md") and status.startswith("D") and row["ts"] == c["ts"]:
-                    row["mark"] = "✖"
-                elif path.endswith("/SKILL.md") and status.startswith("A") and row["mark"] != "✖":
-                    row["mark"] = "✚"
+                    row["mark"] = "×"
+                elif path.endswith("/SKILL.md") and status.startswith("A") and row["mark"] != "×":
+                    row["mark"] = "+"
     for entry in local:
         changed = sysinfo._last_change(entry)
         if changed and now - changed < days * 86400:
             found.setdefault(entry.name, {"skill": entry.name, "ts": changed, "subject": "edited on this tower",
-                                          "repo": "local", "source": "local", "mark": "✱"})
+                                          "repo": "local", "source": "local", "mark": "~"})
     return sorted(found.values(), key=lambda r: -r["ts"])
 
 
@@ -295,12 +295,12 @@ def scheduled(cfg, now: float, width: int = 120) -> list[str]:
     if not s["jobs"] and not s["problems"]:
         return []
     paused = f", {s['paused']} paused" if s["paused"] else ""
-    lines = [f"{BOLD}SCHEDULED{RESET}  {DIM}{s['jobs']} cron job(s){paused} · Tower control (logo tab) · agent-tower cron list"
+    lines = [f"{BOLD}SCHEDULED{RESET}  {DIM}{s['jobs']} patrol(s){paused} · Tower control (logo tab) · agent-tower cron list"
              f"{RESET}"]
     for at, name in s["upcoming"][:4]:
         lines.append(f"   {at:%a %H:%M}  {name[:width - 15]}")
     for ts, name, result in s["failures"][:3]:
-        lines.append(f" {RED}✗{RESET} {name[:22]:22} {_age(now - ts):>4}  {result[:width - 32]}")
+        lines.append(f" {RED}×{RESET} {name[:22]:22} {_age(now - ts):>4}  {result[:width - 32]}")
     for p in s["problems"][:2]:
         lines.append(f" {YELLOW}!{RESET} {p[:width - 4]}")
     return lines + [""]
@@ -375,7 +375,7 @@ def render(conn, p: sysinfo.Paths, now: float, network: bool, width: int = 120, 
     if tabless:
         lines.append(f"{BOLD}NO TAB{RESET}  {DIM}resume from the tab bar's Resume list{RESET}")
         for s in tabless[:6]:
-            mark = f"{RED}✗{RESET}" if s["status"] == "dead" else "◌"
+            mark = f"{RED}×{RESET}" if s["status"] == "dead" else "◌"
             lines.append(f" {mark} {s['name'][:30]:30} {s['status']:10} {_age(s['age'])}")
         lines.append("")
 
