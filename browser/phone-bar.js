@@ -159,7 +159,7 @@
   // The tab menu opened from a card brings the grid back when it closes (a tab closed, renamed, recoloured, or
   // nothing done), unless what was picked leads somewhere else: a new tab, the page view, questions, a workflow.
   const tabMenu = document.querySelector('dialog.phone-tab-menu')
-  const LEAVES_GRID = new Set(['web-view', 'questions', 'dagu', 'close-learnings'])
+  const LEAVES_GRID = new Set(['web-view', 'questions', 'drafts', 'dagu', 'close-learnings'])
   let menuFromGrid = false
   let leftGrid = false
   tabMenu?.addEventListener('click', event => {

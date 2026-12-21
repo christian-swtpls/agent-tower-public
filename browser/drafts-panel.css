@@ -1,0 +1,32 @@
+/* The message drafts panel (drafts-panel.js): the questions panel's frame and buttons, one card per draft. */
+.drafts-item { padding: 14px 16px 16px; border-bottom: 1px solid #2a2f37; }
+.drafts-item:last-child { border-bottom: 0; }
+.drafts-top { display: flex; align-items: baseline; gap: 10px; }
+.drafts-top h3 { flex: 1; }
+.drafts-state {
+  flex: none; padding: 1px 8px; color: #aeb6c2; border: 1px solid #3c424c; border-radius: 10px;
+  font: 600 12px/1.5 system-ui, sans-serif; white-space: nowrap;
+}
+.drafts-state[data-state="staging"] { color: #f5d547; border-color: #6b5f2a; }
+.drafts-state[data-state="staged"] { color: #b6e3a8; border-color: #4d6b45; }
+.drafts-state[data-state="failed"] { color: #f4afab; border-color: #7a4240; }
+.drafts-panel .drafts-to { margin-top: 2px; color: #aeb6c2; font-size: 13px; }
+.drafts-to b { color: #eaedf2; font-weight: 600; }
+.drafts-panel textarea {
+  min-height: 88px; max-height: 55vh; margin-top: 10px; font: 14.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}
+.drafts-panel .drafts-revert { margin-top: 6px; }
+.drafts-revert[hidden] { display: none; }
+.drafts-panel .drafts-status { margin-top: 8px; color: #aeb6c2; font-size: 13px; }
+.drafts-status a { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; color: #cfed94; }
+.drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.drafts-panel .drafts-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.drafts-panel .drafts-actions .questions-go { flex: 1; }
+.drafts-panel .drafts-copied { color: #b6e3a8; border-color: #4d6b45; }
+.drafts-panel .ti { width: 16px; height: 16px; flex: none; }
+/* Over the terminal (a phone): big targets, the text at a readable size; 16px keeps iOS from zooming in. */
+.questions-cover.drafts-panel textarea { font-size: 16px; min-height: 120px; }
+.questions-cover.drafts-panel .drafts-actions button { min-height: 48px; font-size: 16px; }
+.questions-chip.drafts-chip { background: #9ec5f0; white-space: nowrap; }
+.drafts-panel .drafts-status.questions-problem { color: #f4afab; }

@@ -130,6 +130,7 @@ def tower_panes():
                               "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
                               "blockers": blockers, "questions": item.get("questions"), "dagu": item.get("dagu"),
+                              "drafts": item.get("drafts"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
@@ -731,10 +732,21 @@ def tab_state(session, window):
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
             # Its list of questions for the user (questions-panel.js), and whether there is an agent to ask for one.
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
+            # Its message drafts, to copy or stage (drafts-panel.js).
+            "drafts": _merge_drafts(f.get("drafts") for f in found),
             # The Dagu runs beside it (dagu-panel.js).
             "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
+
+
+def _merge_drafts(each):
+    """The drafts of every agent pane in the tab as one: {count, ids, key}, or None."""
+    found = [d for d in each if d]
+    if not found:
+        return None
+    return {"count": sum(d["count"] for d in found), "ids": sorted((i for d in found for i in d["ids"]), reverse=True),
+            "key": ",".join(d["key"] for d in found)}
 
 
 _window_panes_cache = (0.0, None, {})
@@ -1755,7 +1767,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1778,7 +1790,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "dagu-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "dagu-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1797,7 +1809,7 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "side-panel.js", "questions-panel.js", "dagu-panel.js",
+                                                                         "side-panel.js", "questions-panel.js", "drafts-panel.js", "dagu-panel.js",
                                                                          "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
@@ -1908,6 +1920,28 @@ def tower_questions(action, set_id=None, pane=None, answers=None):
     except (subprocess.SubprocessError, OSError, ValueError):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. Your answers are still here."}
     _tower_cache = (0.0, _tower_cache[1])   # the next poll shows the tab without its dot
+    return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
+
+
+def tower_drafts(action, ids=None, text=None):
+    """`agent-tower drafts`: the drafts a session put beside its terminal (show), and what the user did with one
+    (stage with the edited text, done). The Tower decides; its `text` is shown to the user."""
+    global _tower_cache
+    if not isinstance(ids, list) or not ids or len(ids) > 40 or any(type(i) is not int or i < 1 for i in ids):
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown draft."}
+    if action == "show":
+        args = ["show", *map(str, ids), "--json"]
+    elif action in ("stage", "done") and len(ids) == 1 and (action == "done" or isinstance(text, str)):
+        args = [action, str(ids[0])]
+    else:
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown drafts action."}
+    try:
+        r = subprocess.run([TOWER, "drafts", *args], input=json.dumps({"text": text}), capture_output=True,
+                           text=True, timeout=15)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. The draft is still here."}
+    _tower_cache = (0.0, _tower_cache[1])   # the next poll shows the new state
     return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
 
 
@@ -2131,6 +2165,10 @@ def handler(default_session, origin):
             elif url.path == "/questions":
                 set_id = query.get("id", [""])[0]
                 self.send(*tower_questions("show", int(set_id) if re.fullmatch(r"[0-9]{1,12}", set_id) else None))
+            elif url.path == "/drafts":
+                ids = query.get("ids", [""])[0]
+                self.send(*tower_drafts("show", [int(i) for i in ids.split(",")]
+                                        if re.fullmatch(r"[0-9]{1,12}(,[0-9]{1,12}){0,39}", ids) else None))
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
@@ -2202,6 +2240,9 @@ def handler(default_session, origin):
                 return
             if url.path == "/questions":
                 self.questions_action()
+                return
+            if url.path == "/drafts":
+                self.drafts_action()
                 return
             if url.path == "/dagu":
                 self.dagu_action()
@@ -2282,6 +2323,23 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.CONFLICT, {"text": "No agent runs in this tab."})
                     return
             self.send(*tower_questions(action, payload.get("id"), pane, payload.get("answers")))
+
+        def drafts_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 262144:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            action = payload.get("action")
+            self.send(*tower_drafts(None if action == "show" else action, [payload.get("id")], payload.get("text")))
 
         def dagu_action(self):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

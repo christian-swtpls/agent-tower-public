@@ -242,6 +242,36 @@ def ask_user(ctx: Context, questions: list[dict | str], replace: bool = False, a
 
 
 @mcp.tool()
+def draft_message(ctx: Context, drafts: list[dict], replace: bool = False, agent_key: str | None = None) -> dict:
+    """Put messages you drafted for the user (Slack replies, DMs) in a panel beside this session's terminal (see the
+    drafts skill), where they can edit, Copy or Stage them. Always use it for a Slack draft, also when you stage it
+    yourself. It returns at once. Each draft: {"title": "Reply to Jason" (a few words), "to": "DM Jason Bryant" (who it
+    is for, in words), "text": the message exactly as it would be sent (Slack markdown), "note": optional one line for
+    the user, "slack_channel_id": "D0123ABCD" and "thread_ts": "1734567890.123456" if you know them}. Several may be
+    open; the newest shows first. Give a draft's "id" to replace its text (e.g. after "shorter").
+    Stage pressed in the panel arrives as the user's next message: "[stage draft #12] to DM Jason Bryant: <text>" (or
+    a command to read a long text with). Then call your Slack draft tool with exactly that text and report the outcome
+    with draft_result. replace=true puts the other open drafts away; with [] it withdraws them all."""
+    from . import drafts as d
+    with _conn() as conn:
+        try:
+            return d.add_for(conn, _session(conn, _key(conn, agent_key, ctx)), drafts, replace=replace)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+
+
+@mcp.tool()
+def draft_result(ctx: Context, id: int, staged: bool, link: str | None = None, reason: str | None = None,
+                 agent_key: str | None = None) -> dict:
+    """Report how staging draft #id went (after "[stage draft #id]", or when you staged it yourself); the panel shows it.
+    staged=true with the Slack link if you have one; staged=false with a reason the user can act on, e.g. "an older
+    draft exists in this DM: delete it in Slack's Drafts & Sent, then Stage again"."""
+    from . import drafts as d
+    with _conn() as conn:
+        return d.result(conn, id, staged, link=link, reason=reason, key=_session(conn, _key(conn, agent_key, ctx)))
+
+
+@mcp.tool()
 def ping_rules(ctx: Context, on: list[str] | None = None, off: list[str] | None = None, delay_s: float | None = None,
                once: bool = False, hours: float | None = 24, note: str | None = None, everyone: bool = False,
                agent_key: str | None = None) -> dict:
