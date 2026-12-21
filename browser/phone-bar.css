@@ -7,7 +7,7 @@ body.phone-compact .pb-bar {
   border-bottom: 1px solid #353a43; touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
 .pb-bar > button {
-  flex: none; height: 50px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
+  flex: none; height: 40px; box-sizing: border-box; border: 1px solid #3c424c; border-radius: 8px; background: #272c34;
   color: #eaedf2; font: 650 14px system-ui, sans-serif; cursor: pointer; touch-action: manipulation;
 }
 .pb-bar > button:focus-visible, .pb-sheet button:focus-visible, .pb-banner button:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
@@ -16,6 +16,7 @@ body.phone-compact .pb-bar {
 .pb-bar > .pb-current {
   flex: 1; min-width: 0; padding: 0 10px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   background: #20242b; text-align: left; line-height: 1.2;
+  height: 50px;   /* three lines; the buttons beside it keep 40 px */
 }
 .pb-current-top { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .pb-current-name, .pb-current-sub { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
