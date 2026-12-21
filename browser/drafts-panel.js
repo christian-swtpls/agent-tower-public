@@ -49,13 +49,15 @@ window.SlackPreview = (() => {
     .split(' ').map(pair => { const at = pair.lastIndexOf(':'); return [pair.slice(0, at), pair.slice(at + 1)] }))
 
   const SAFE = /^(https?:\/\/|mailto:)[^\s<>"']+$/i
-  const PUNCT = ' \t\n.,;:!?()[]{}"\'-…/'
+  // A mark opens or closes only at a word edge, as in Slack: never beside a letter, digit or "_" (stg_*, a*b*c, 2*3*4).
+  const WORD = /[\p{L}\p{N}_]/u
+  const edge = ch => ch === undefined || !WORD.test(ch)
 
   // Inline text, one line or several (code blocks and quotes are taken apart before).
   function inline(text) {
     const out = []
     // `code`, <links|label> and <@mentions> first: nothing inside them is formatted.
-    const re = /`([^`\n]+)`|<((?:https?:\/\/|mailto:)[^|>\s]+)(?:\|([^>]+))?>|<@([A-Z0-9]+)(?:\|([^>]+))?>|<#([A-Z0-9]+)(?:\|([^>]*))?>|<!(here|channel|everyone)(?:\|[^>]*)?>/g
+    const re = /`([^`\n]+)`|<((?:https?:\/\/|mailto:)[^|>\s]+)(?:\|([^>]+))?>|<@([A-Z0-9]+)(?:\|([^>]+))?>|<#([A-Z0-9]+)(?:\|([^>]*))?>|<!(here|channel|everyone)(?:\|[^>]*)?>|(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)])/g
     let at = 0
     for (const m of text.matchAll(re)) {
       if (m.index > at) out.push(...emphasis(text.slice(at, m.index)))
@@ -63,7 +65,8 @@ window.SlackPreview = (() => {
       else if (m[2] !== undefined) out.push({ t: 'a', href: m[2], c: m[3] !== undefined ? leaves(m[3]) : [{ t: 'text', v: m[2] }] })
       else if (m[4] !== undefined) out.push({ t: 'mention', v: `@${m[5] ?? m[4]}`, raw: m[0] })
       else if (m[6] !== undefined) out.push({ t: 'mention', v: `#${m[7] || m[6]}`, raw: m[0] })
-      else out.push({ t: 'mention', v: `@${m[8]}`, raw: m[0] })
+      else if (m[8] !== undefined) out.push({ t: 'mention', v: `@${m[8]}`, raw: m[0] })
+      else out.push({ t: 'a', href: m[9], c: [{ t: 'text', v: m[9] }] })
       at = m.index + m[0].length
     }
     if (at < text.length) out.push(...emphasis(text.slice(at)))
@@ -76,14 +79,14 @@ window.SlackPreview = (() => {
     const KINDS = { '*': 'b', _: 'i', '~': 's' }
     for (let i = 0; i < text.length; i++) {
       const mark = text[i]
-      if (!KINDS[mark] || (i > 0 && !PUNCT.includes(text[i - 1]) && !KINDS[text[i - 1]])) continue
+      if (!KINDS[mark] || !edge(text[i - 1])) continue
       const marks = mark !== '_' && text[i + 1] === mark ? mark + mark : mark
       const w = marks.length
       if (!text[i + w] || /\s/.test(text[i + w]) || text[i + w] === mark) continue
       for (let j = i + w + 1; j < text.length; j++) {
         if (text[j] === '\n') break
         if (text.slice(j, j + w) !== marks || /\s/.test(text[j - 1])) continue
-        if (j + w < text.length && !PUNCT.includes(text[j + w]) && !KINDS[text[j + w]]) continue
+        if (!edge(text[j + w])) continue
         return [...leaves(text.slice(0, i)), { t: KINDS[mark], c: emphasis(text.slice(i + w, j)) }, ...emphasis(text.slice(j + w))]
       }
     }
@@ -172,7 +175,13 @@ window.SlackPreview = (() => {
     })
     return out
   }
-  const toMarkdown = text => markdown(parse(text))
+  // Stage sends this. Text without formatting that the draft tool reads differently goes out byte for byte as typed.
+  const CHANGES = node => ['b', 's', 'quote', 'pre'].includes(node.t)
+    || (node.t === 'a' && markdown(node.c) !== node.href) || (node.c ?? []).some(CHANGES)
+  const toMarkdown = text => {
+    const tree = parse(text)
+    return tree.some(CHANGES) ? markdown(tree) : String(text ?? '')
+  }
 
   return { parse, toDom, toMarkdown, EMOJI }
 })();

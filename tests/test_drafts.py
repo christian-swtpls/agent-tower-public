@@ -369,3 +369,31 @@ def test_a_failed_shorten_is_not_called_staged(conn, spawned):
     drafts.result(conn, draft_id, False, reason="it is one line already")
     shown = drafts.render(drafts.load(conn, draft_id))
     assert "Text as the user last sent it" in shown and "Text the user staged" not in shown
+
+
+# ---------------------------------------------------------------- marks only at word edges, and Stage keeps the text
+
+PLAIN = ["(dim_events, stg_*, rb_core_*, rb_dbt_run_results)", "stg_*, rb_core_*", "a*b*c", "snake_case_name",
+         "2*3*4", "~/work and ~/.claude", ":pray: :white_check_mark: :+1:", "https://x.example/a_b_c/_d_/e*f*g",
+         "<https://x.example/a_b_c> and https://x.example/_x_?q=*y*", "rm -rf build_*/ *_tmp",
+         "x * y * z, 5 ~ 6 ~ 7", "**", "_", "~~"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_marks_inside_words_paths_and_links_are_not_formatting():
+    for text, tree in zip(PLAIN, preview(*PLAIN)):
+        assert not any(n["t"] in ("b", "i", "s") for n in tree), (text, flat(tree))
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_stage_sends_text_without_real_formatting_byte_for_byte():
+    assert preview(*PLAIN, how="toMarkdown") == PLAIN
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_real_formatting_at_word_edges_still_reads():
+    got = [flat(p) for p in preview("*bold* (_it_) ~gone~, *a b*.", "x_*y*_", "_*both*_", "stg_* but *this*")]
+    assert got == ["<b>bold</b> (<i>it</i>) <s>gone</s>, <b>a b</b>.", "x_*y*_", "<i><b>both</b></i>",
+                   "stg_* but <b>this</b>"]
+    assert preview("stg_* but *this*", "keep `a*b*` and _it_ :pray:", "<https://x.example/a_b|a_b> stg_*",
+                   how="toMarkdown") == ["stg_* but **this**", "keep `a*b*` and _it_ :pray:", "[a_b](https://x.example/a_b) stg_*"]
