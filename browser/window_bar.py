@@ -829,10 +829,11 @@ def signin_act(action, pane, text=None):
         if action == "cancel":
             run_tmux("send-keys", "-t", pane, "C-c")
             return HTTPStatus.OK, {"text": "Sign-in cancelled."}
-        code = text.strip() if isinstance(text, str) else ""
+        # A code has no spaces: whitespace is from the copy (a long AWS code wraps over lines on its page).
+        code = "".join(text.split()) if isinstance(text, str) else ""
         if not panel["paste"]:
             return HTTPStatus.CONFLICT, {"text": "This sign-in doesn't read a pasted code."}
-        if not 0 < len(code) <= 2048 or any(ord(ch) < 32 or ord(ch) == 127 for ch in code):
+        if not 0 < len(code) <= 8192 or any(ord(ch) < 32 or ord(ch) == 127 for ch in code):
             return HTTPStatus.BAD_REQUEST, {"text": "That doesn't look like a code: paste it again."}
         run_tmux("send-keys", "-t", pane, "-l", code)
         run_tmux("send-keys", "-t", pane, "Enter")
