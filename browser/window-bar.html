@@ -1782,6 +1782,7 @@
     recognition.onend = () => {
       speechLog('recogniser ended', { stillListening: listening === session })
       session.ended = true
+      session.whenEnded?.()
       if (listening !== session) return
       listening = undefined   // it stopped by itself (silence, a time limit, an error)
       if (!feedback.textContent) feedback.textContent = 'Stopped listening.'
@@ -1815,17 +1816,93 @@
     new MutationObserver(syncSpeech).observe(newForm, { attributes: true, attributeFilter: ['hidden'] })
     syncSpeech()
     // The keyboard stays in the box, so Enter still opens the tab and typing goes on while listening.
-    mic.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') event.preventDefault() })
-    mic.addEventListener('click', () => {
+    // 🎤 like the session's mic: hold it (mouse or finger) to talk, let go and the tab opens after 1 s (Esc, a tap on
+    // the box or typing cancels; the words stay). A quick tap keeps listening until the next tap. Holding Space does
+    // the same from the keyboard.
+    const MIC_HOLD_MS = 300, OPEN_AFTER_MS = 1000, LAST_WORDS_MS = 1000
+    let micHold, micStopOnUp = false, pendingOpen
+    const cancelOpen = (why = '') => {
+      if (!pendingOpen) return
+      clearTimeout(pendingOpen.timer)
+      pendingOpen.cancelled = true
+      pendingOpen = undefined
+      voiceField.classList.remove('is-counting')
+      if (why) feedback.textContent = why
+      updateNewHint()
+    }
+    // Stop listening, wait (at most 1 s) for the recogniser's last words, then count down 1 s and open the tab.
+    const openAfterRelease = () => {
+      const session = listening
+      stopSpeech()
+      const open = pendingOpen = { cancelled: false }
+      let counted = false
+      const count = () => {
+        if (counted || open.cancelled) return
+        counted = true
+        if (!newName.value.trim()) { cancelOpen(); return }
+        voiceField.classList.add('is-counting')
+        newHint.hidden = false
+        TowerIcons.set(newHint, touchScreen.matches ? 'Opening in 1 s · tap the box to stop'
+          : 'Opening in 1 s · Esc stops · Enter opens now')
+        open.timer = setTimeout(() => {
+          if (open.cancelled) return
+          pendingOpen = undefined
+          voiceField.classList.remove('is-counting')
+          navigator.vibrate?.(30)
+          newForm.requestSubmit()
+        }, OPEN_AFTER_MS)
+      }
+      if (session && !session.ended) { session.whenEnded = count; setTimeout(count, LAST_WORDS_MS) } else count()
+    }
+    mic.addEventListener('contextmenu', event => event.preventDefault())
+    mic.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return
+      event.preventDefault()   // keeps focus (and the phone's keyboard) where it is
+      cancelOpen()
+      if (listening) { micStopOnUp = true; return }
+      startSpeech()   // inside the press itself: iPhone Safari only starts speech during a user gesture
+      if (!listening) return
+      micHold = { id: event.pointerId, at: performance.now() }
+      mic.setPointerCapture?.(event.pointerId)
+      mic.classList.add('is-holding')
+      listening.hint = 'Listening · let go to open the tab'
+      TowerIcons.set(newHint, listening.hint)
+    })
+    const endMicHold = event => {
+      if (micStopOnUp) { micStopOnUp = false; stopSpeech(); return }
+      if (!micHold || micHold.id !== event.pointerId) return
+      const held = performance.now() - micHold.at
+      micHold = undefined
+      mic.classList.remove('is-holding')
+      if (!listening) return
+      if (event.type === 'pointercancel') { stopSpeech(); return }
+      if (held < MIC_HOLD_MS) {   // a tap: hands-free until the next tap
+        listening.hint = listeningHint
+        TowerIcons.set(newHint, listeningHint)
+        return
+      }
+      openAfterRelease()
+    }
+    mic.addEventListener('pointerup', endMicHold)
+    mic.addEventListener('pointercancel', endMicHold)
+    mic.addEventListener('click', event => {   // keyboard (Enter/Space on the button) only; pointers are handled above
+      if (event.detail > 0) return
       if (listening) stopSpeech()
       else startSpeech()
-      if (!touchScreen.matches) newName.focus({ preventScroll: true })
     })
+    newName.addEventListener('keydown', event => {
+      if (!pendingOpen) return
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelOpen('Not opened: edit the words or press Enter.') }
+      else if (event.key !== 'Enter') cancelOpen()
+    }, true)
+    newName.addEventListener('pointerdown', () => cancelOpen('Not opened: edit the words or press Enter.'), true)
+    menu.addEventListener('close', () => cancelOpen())
+    newForm.addEventListener('submit', () => cancelOpen(), true)
     // Hold Space to talk (walkie-talkie): held for 400 ms anywhere in the box, Space starts speech at the cursor and
-    // letting go stops it (its last words still arrive). A tap still types a space. A timer, not key repeat, so it
+    // letting go opens the tab after 1 s, like 🎤 (its last words still arrive). A tap still types a space. A timer, not key repeat, so it
     // works with any "delay until repeat" or with key repeat off. The space the press typed is taken back.
     const spaceHoldMs = 400
-    const spaceHoldHint = '🎤 Listening… let go of Space to stop'
+    const spaceHoldHint = '🎤 Listening… let go of Space to open the tab'
     let spaceHold   // {value, caret, timer, started} from Space down to Space up
     const endSpaceHold = () => {
       if (!spaceHold) return
@@ -1833,7 +1910,7 @@
       const { started } = spaceHold
       speechLog('space hold ended', { started, ms: Math.round(performance.now() - spaceHold.at) })
       spaceHold = undefined
-      if (started) stopSpeech()
+      if (started) openAfterRelease()
     }
     newName.addEventListener('keydown', event => {
       if (event.code !== 'Space') { if (spaceHold && !spaceHold.started) endSpaceHold(); return }
@@ -1859,7 +1936,7 @@
       }, spaceHoldMs)
     })
     newName.addEventListener('keyup', event => { if (event.code === 'Space') endSpaceHold() })
-    newName.addEventListener('blur', endSpaceHold)   // focus left mid-hold: the keyup may never come here
+    newName.addEventListener('blur', () => { if (spaceHold?.started) { spaceHold.started = false; stopSpeech() } endSpaceHold() })   // focus left mid-hold: stop, don't open
     // Holding the mouse still on the box for 450 ms starts speech. A finger's long press is left to the phone (select,
     // paste); there 🎤 starts it.
     let hold

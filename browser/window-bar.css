@@ -648,3 +648,14 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   #terminal-container .xterm-helper-textarea { pointer-events: none; }
 }
 @media (prefers-reduced-motion: reduce) { .voice-panel.is-counting::after { animation: none; background-size: 100% 100%, auto; } }
+
+/* New tab: 🎤 held (red), and the 1 s countdown before the tab opens (a bar under the box). */
+.phone-tab-menu button.phone-tab-mic { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: none; }
+.phone-tab-menu button.phone-tab-mic.is-holding { opacity: 1; background: #e5534b; color: #fff; border-radius: 50%; animation: none; }
+.phone-tab-menu .phone-tab-voice-field { position: relative; }
+.phone-tab-menu .phone-tab-voice-field.is-counting::after {
+  content: ""; position: absolute; left: 2px; right: 2px; bottom: -4px; height: 3px; border-radius: 2px; background: #cfed94;
+  transform-origin: left; animation: new-tab-open-countdown 1s linear forwards;
+}
+@keyframes new-tab-open-countdown { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .phone-tab-menu .phone-tab-voice-field.is-counting::after { animation: none; } }
