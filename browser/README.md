@@ -45,7 +45,8 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
 - **Score panel** (`score-panel.js`, `score_state.py`): the session score of a scored agent session, beside or over the
   terminal like the drafts panel. A hook in another repo writes one state file per Claude session
-  (`$XDG_STATE_HOME/lola-objective/<session_id>.json`, default `~/.local/state`); the tab's session key is that file's
+  (`<dir>/<session_id>.json`; `dir` and the card links' GitHub repos are set in `~/.config/agent-tower/config.toml` under
+  `[score]`, see `score_state.py`; default dir `$XDG_STATE_HOME/tower-score`); the tab's session key is that file's
   name, so a tab whose session has no usable file (or a `skip` one) has no chip and no panel. The chip (`▲<total>`) or
   the tab menu's **Session score** opens it; a drop in the total brings a hidden chip back. It shows the total with its
   24 h change, the beat and the idle count, a 24 h line, the cards grouped as Working, At its stop and Waiting (a red `!`
