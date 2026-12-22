@@ -56,11 +56,13 @@ def load(key):
 # and url, and this one function goes away.
 def card_ref(ref):
     """(display name, url) of a card ref; an unknown ref shows as itself with no link."""
-    m = re.fullmatch(r"(app|backend)#([0-9]+)", ref) if isinstance(ref, str) else None
+    m = re.fullmatch(r"(app|backend)(-pr)?#([0-9]+)", ref) if isinstance(ref, str) else None
     if not m:
         return str(ref), None
     repo = {"app": "lola-market-app", "backend": "lola-market-backend"}[m[1]]
-    return f"{repo} #{m[2]}", f"https://github.com/lola-market-team/{repo}/issues/{m[2]}"
+    if m[2]:   # a promotion: the PR the gatekeeper put on staging
+        return f"{repo} PR #{m[3]}", f"https://github.com/lola-market-team/{repo}/pull/{m[3]}"
+    return f"{repo} #{m[3]}", f"https://github.com/lola-market-team/{repo}/issues/{m[3]}"
 
 
 def _num(value):
@@ -78,9 +80,13 @@ def total(state):
 
 
 def _points(state):
-    """The trajectory as sorted (ts, ref, score) with broken rows dropped."""
+    """The trajectory as sorted (ts, ref, score) with broken rows dropped, and only the cards the session still
+    has: a card it dropped (a gatekeeper's old issue claims) would keep counting in the chart but not in the total."""
     rows = []
+    cards = state.get("cards") if isinstance(state.get("cards"), dict) else None
     for row in state.get("trajectory") or ():
+        if cards is not None and isinstance(row, (list, tuple)) and len(row) == 3 and row[1] not in cards:
+            continue
         if isinstance(row, (list, tuple)) and len(row) == 3 and _num(row[0]) is not None and isinstance(row[1], str) \
                 and (_num(row[2]) is not None or row[2] is None):
             rows.append((row[0], row[1], row[2] or 0))
