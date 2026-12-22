@@ -26,13 +26,17 @@
   const opened = new Set()   // refs of cards whose detail box is open
   const totals = new Map()   // session -> { last total, drops }: a drop gives the chip a new chipKey
 
+  const RANGES = [[1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '7 d']]
+  let hours = Number(localStorage.getItem('score-hours')) || 24
+  const rangeName = () => (RANGES.find(r => r[0] === hours) ?? [24, '24 h'])[1]
   const sign = n => (n > 0 ? '+' : '') + n
   const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const when = ts => hours > 24 ? new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : clock(ts)
 
   // ---------------------------------------------------------------- drawing
 
   // The line: a step per change (a score holds until the next one), light fill under it, no library.
-  function chart(series, now) {
+  function chart(series, now, marks = []) {
     const W = 320, H = 84, pad = 6
     const from = series[0][0], to = Math.max(now, series[series.length - 1][0])
     const values = series.map(point => point[1])
@@ -50,7 +54,7 @@
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`)
     svg.setAttribute('preserveAspectRatio', 'none')
     svg.setAttribute('role', 'img')
-    svg.setAttribute('aria-label', `Session score over the last 24 hours: from ${values[0]} to ${values[values.length - 1]}, lowest ${min}, highest ${max}`)
+    svg.setAttribute('aria-label', `Session score over the last ${rangeName()}: from ${values[0]} to ${values[values.length - 1]}, lowest ${min}, highest ${max}`)
     const add = (name, attrs) => {
       const el = document.createElementNS(svg.namespaceURI, name)
       for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
@@ -58,9 +62,50 @@
     }
     add('polygon', { class: 'score-area', points: `${pts[0][0]},${H - pad} ${line} ${pts[pts.length - 1][0]},${H - pad}` })
     add('polyline', { class: 'score-line', points: line, fill: 'none' })
-    return h('div', { className: 'score-chart' }, svg,
-      h('span', { className: 'score-max', textContent: String(max), title: 'Highest in 24 h' }),
-      h('span', { className: 'score-min', textContent: String(min), title: 'Lowest in 24 h' }))
+    // Changes as dots; hovering or tapping the chart shows the nearest change: when, the total, which card made it.
+    series.forEach(([ts, v], i) => { if (i) add('circle', { class: 'score-dot', cx: x(ts), cy: y(v), r: 2.2 }) })
+    const cursor = document.createElementNS(svg.namespaceURI, 'line')
+    cursor.setAttribute('class', 'score-cursor')
+    cursor.setAttribute('y1', pad); cursor.setAttribute('y2', H - pad)
+    svg.append(cursor)
+    const readout = h('div', { className: 'score-readout', hidden: true })
+    readout.setAttribute('aria-live', 'polite')
+    const box = h('div', { className: 'score-chart' }, svg,
+      h('span', { className: 'score-max', textContent: String(max), title: `Highest in ${rangeName()}` }),
+      h('span', { className: 'score-min', textContent: String(min), title: `Lowest in ${rangeName()}` }), readout)
+    const show = clientX => {
+      const r = svg.getBoundingClientRect()
+      const at = from + (to - from) * Math.min(1, Math.max(0, (clientX - r.left) / r.width - pad / W))
+      let i = 0
+      series.forEach(([ts], k) => { if (Math.abs(ts - at) < Math.abs(series[i][0] - at)) i = k })
+      const [ts, v] = series[i], m = marks[i]
+      cursor.setAttribute('x1', x(ts)); cursor.setAttribute('x2', x(ts)); cursor.style.display = 'block'
+      readout.textContent = `${when(ts)} · ${v}` + (m ? ` · ${m.name} → ${m.score ?? '–'}` : i === 0 ? ' · start of range' : '')
+      readout.hidden = false
+    }
+    const hide = () => { readout.hidden = true; cursor.style.display = 'none' }
+    svg.addEventListener('pointermove', e => show(e.clientX))
+    svg.addEventListener('pointerdown', e => show(e.clientX))
+    svg.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') hide() })
+    const axis = h('div', { className: 'score-axis' }, h('span', { textContent: when(from) }), h('span', { textContent: 'now' }))
+    return h('div', {}, box, axis)
+  }
+
+  function ranges() {
+    const bar = h('div', { className: 'score-ranges', role: 'group' })
+    bar.setAttribute('aria-label', 'Time range')
+    for (const [value, label] of RANGES) {
+      const b = h('button', { type: 'button', textContent: label })
+      b.setAttribute('aria-pressed', String(value === hours))
+      b.addEventListener('click', () => {
+        if (value === hours) return
+        hours = value
+        try { localStorage.setItem('score-hours', String(hours)) } catch {}
+        load(false)
+      })
+      bar.append(b)
+    }
+    return bar
   }
 
   function detail(card) {
@@ -101,11 +146,12 @@
     const body = h('div', { className: 'questions-list' },
       h('div', { className: 'score-top' },
         h('div', { className: 'score-total' }, h('b', { textContent: String(data.total) }),
-          h('span', { className: delta < 0 ? 'score-neg' : 'score-pos', textContent: `${sign(delta)} in 24 h` })),
+          h('span', { className: delta < 0 ? 'score-neg' : 'score-pos', textContent: `${sign(delta)} in ${rangeName()}` })),
         h('div', { className: 'score-facts' },
           h('span', { className: data.beat ? 'score-pos' : 'score-neg', textContent: data.beat ? '♥ beat' : 'no beat' }),
           h('span', { textContent: `idle ${data.idle}` }))),
-      chart(data.series, now),
+      ranges(),
+      chart(data.series, now, data.marks),
       ...data.groups.map(group => h('section', { className: 'score-group' },
         h('h3', { textContent: `${MARK[group.title]} ${group.title}` }),
         h('ul', {}, ...group.cards.map(card => row(card, group.title))))),
@@ -135,7 +181,7 @@
     if (!session || loading) return
     loading = true
     try {
-      const response = await fetch(`/score?session=${encodeURIComponent(session)}`, { cache: 'no-store' })
+      const response = await fetch(`/score?session=${encodeURIComponent(session)}&hours=${hours}`, { cache: 'no-store' })
       if (tab?.score?.session !== session) return   // another tab by now
       if (!response.ok) { data = null; wanted = false; place(); return }
       data = await response.json()

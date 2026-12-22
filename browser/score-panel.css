@@ -12,6 +12,14 @@
 .score-area { fill: #cfed9426; stroke: none; }
 .score-chart span { position: absolute; left: 8px; padding: 0 3px; color: #9aa3b0; background: #0f1115cc; font: 11px/1.3 system-ui, sans-serif; }
 .score-max { top: 3px; }
+.score-ranges { display: flex; gap: 4px; margin: 6px 16px 0; }
+.score-panel .score-ranges button { flex: 1; min-height: 32px; padding: 4px 0; background: #1b1f26; border: 1px solid #2a2f37; border-radius: 6px; color: #aeb6c2; font: 600 12.5px system-ui, sans-serif; }
+.score-panel .score-ranges button[aria-pressed="true"] { background: #cfed94; border-color: #cfed94; color: #14171c; }
+.score-dot { fill: #cfed94; }
+.score-cursor { display: none; stroke: #eaedf2; stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
+.score-chart svg { touch-action: none; cursor: crosshair; }
+.score-readout { position: absolute; right: 6px; top: 3px; max-width: 75%; padding: 2px 6px; border-radius: 5px; background: #0f1115e6; color: #eaedf2; font: 12px/1.35 system-ui, sans-serif; text-align: right; }
+.score-axis { display: flex; justify-content: space-between; margin: -6px 16px 8px; color: #9aa3b0; font: 11px system-ui, sans-serif; }
 .score-min { bottom: 3px; }
 .score-group { padding: 6px 0 4px; }
 .score-panel .score-group h3 { padding: 6px 16px; color: #9aa3b0; font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
