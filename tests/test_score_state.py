@@ -168,3 +168,9 @@ def test_a_dropped_card_leaves_the_chart_too():
     state = {"cards": {"app-pr#1": {"score": 100}}, "trajectory": [[10, "app#9", 50], [20, "app-pr#1", 100]]}
     pts = score_state.series(state, now=30, window=100)
     assert pts[-1][1] == score_state.total(state) == 100
+
+
+def test_a_restarted_tab_counts_only_what_inherited_cards_gain():
+    state = {"cards": {"app#1": {"score": 100, "base": 80}}, "trajectory": [[20, "app#1", 100]]}
+    assert score_state.total(state) == 20
+    assert score_state.series(state, now=30, window=100)[-1][1] == 20
