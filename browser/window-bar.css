@@ -632,3 +632,18 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .phone-status-bell:focus-visible { outline: 2px solid #cfed94; outline-offset: -3px; }
 .phone-status-bell:hover { opacity: 1; }
 .phone-status-bell:disabled { opacity: .35; cursor: default; }
+/* Phone hold-to-talk on the floating mic (window-bar.html: MIC_HOLD_MS) and the send countdown after a hold. */
+.phone-terminal-mic { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; transition: transform .12s ease-out; }
+.phone-terminal-mic.is-holding { transform: scale(1.35); background: #e5534b; color: #fff; opacity: 1; border-radius: 50%;
+  box-shadow: 0 0 0 6px rgba(229, 83, 75, .25), 0 0 0 14px rgba(229, 83, 75, .12); animation: none; }
+.voice-panel.is-counting::after { content: ""; display: block; height: 4px; margin-top: 10px; border-radius: 2px;
+  background: linear-gradient(#cfed94, #cfed94) left / 0 100% no-repeat, #353a43; animation: voice-send-countdown var(--send-ms, 2s) linear forwards; }
+@keyframes voice-send-countdown { to { background-size: 100% 100%, auto; } }
+@media (hover: none) and (pointer: coarse) {
+  .voice-panel { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 72px); }   /* above the floating bar and its mic */
+  .voice-panel button { min-height: 44px; }
+  .voice-panel kbd { display: none; }
+  /* xterm parks its hidden input at the cursor; behind the floating bar it took taps meant for the mic. */
+  #terminal-container .xterm-helper-textarea { pointer-events: none; }
+}
+@media (prefers-reduced-motion: reduce) { .phone-terminal-mic { transition: none; } .voice-panel.is-counting::after { animation: none; background-size: 100% 100%, auto; } }
