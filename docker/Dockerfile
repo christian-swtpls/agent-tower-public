@@ -110,8 +110,11 @@ ENV HOME=/home/user PATH=/opt/agent-tower/bin:/home/user/.local/bin:/usr/local/b
     TOWER_PORT=8080 TOWER_SESSION=main DISPLAY=:99 \
     BROWSER=tower-link GH_BROWSER=tower-link \
     AGENT_TOWER_DAGU_URL=http://127.0.0.1:18095/apps/18095 \
-    OPENCODE_DISABLE_AUTOUPDATE=1
+    OPENCODE_DISABLE_AUTOUPDATE=1 DISABLE_AUTOUPDATER=1
 # ^ opencode would update itself in place; the image pins its version (OPENCODE_VERSION) instead.
+#   Claude Code is root's, in /usr/local, so its updater can't replace it as `user`: with a Node of the user's own on
+#   PATH (~/.local/bin/npm) it ran `npm install -g` into that Node's prefix on every check, in every session, and the
+#   `claude` on PATH never changed (one core for ~15 s per session, again and again). A new image brings a new Claude.
 EXPOSE 8080
 VOLUME /home/user
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/agent-tower/docker/entrypoint.sh"]
