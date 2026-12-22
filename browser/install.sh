@@ -77,7 +77,7 @@ PY
   rm -f "$tmp"
 }
 
-for file in window_bar.py desktop.py devices.py resume.py tab_owners.py tab_load.py cdp.py window-bar.html window-bar.css chrome-window.js chrome-window.css device-tabs.js device-tabs.css tower-control.js tower-control.css web-tabs.js web-tabs.css side-panel.js questions-panel.js questions-panel.css drafts-panel.js drafts-panel.css dagu-panel.js dagu-panel.css signin-panel.js signin-panel.css phone-bar.js phone-bar.css icons.js icons.css confirm.html icon.svg icon-192.png icon-badge.png sw.js; do
+for file in window_bar.py desktop.py devices.py resume.py tab_owners.py tab_load.py score_state.py cdp.py window-bar.html window-bar.css chrome-window.js chrome-window.css device-tabs.js device-tabs.css tower-control.js tower-control.css web-tabs.js web-tabs.css side-panel.js questions-panel.js questions-panel.css drafts-panel.js drafts-panel.css score-panel.js score-panel.css dagu-panel.js dagu-panel.css signin-panel.js signin-panel.css phone-bar.js phone-bar.css icons.js icons.css confirm.html icon.svg icon-192.png icon-badge.png sw.js; do
   put "$here/$file" "$dir/$file" 644
 done
 put "$here/attach-session.sh" "$dir/attach-session.sh" 755

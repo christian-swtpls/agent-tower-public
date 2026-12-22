@@ -1,0 +1,163 @@
+"""The session score of a scored agent session, for the Score panel (score-panel.js, `GET /score`).
+
+A hook in another repo writes one JSON state file per Claude session, `<state dir>/lola-objective/<session_id>.json`
+(the state dir is $XDG_STATE_HOME, else ~/.local/state). Keys used here: `cards` ({ref: {score, col, next, hint,
+waiting, dropped}}), `trajectory` ([[unix_ts, ref, score], ...]), `ref` (the current card), `beat`, `idle_steps`,
+`tab`, `skip`. Files ending `.score.json` are another thing and never read.
+
+Session total = sum of the card scores (null counts 0) - idle_steps - 10 while there is a current card and no beat.
+Everything here is a pure function of the file and of `now`, so tests feed it tmp files.
+"""
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+DAY_S = 24 * 3600
+NO_BEAT_PENALTY = 10
+KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")   # a session id: never a path
+WAITING_COLS = ("Blocked", "Needs you")
+WORKING_COLS = ("Building", "Backlog", "", None)
+STOP_SCORE = 100   # a card at its stop below this is not finished
+GROUPS = ("Working", "At its stop", "Waiting")
+
+_cache: dict[str, tuple[float, object]] = {}   # path -> (mtime_ns, parsed)
+
+
+def state_dir():
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "lola-objective"
+
+
+def load(key):
+    """The session's state dict, or None: no such file, broken JSON, not an object, no `cards`, or `skip` set."""
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+        return None
+    path = state_dir() / f"{key}.json"
+    try:
+        mtime = path.stat().st_mtime_ns
+        hit = _cache.get(str(path))
+        if hit and hit[0] == mtime:
+            return hit[1]
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or not isinstance(state.get("cards"), dict) or state.get("skip"):
+        state = None
+    if len(_cache) > 200:
+        _cache.clear()
+    _cache[str(path)] = (mtime, state)
+    return state
+
+
+# The v1 bridge to the planned generic objectives (docs/objectives.md on PR #95, not merged): a card ref like
+# "app#2412" or "backend#3013" means a GitHub issue of the LOLA repos. Generic objectives will carry their own name
+# and url, and this one function goes away.
+def card_ref(ref):
+    """(display name, url) of a card ref; an unknown ref shows as itself with no link."""
+    m = re.fullmatch(r"(app|backend)#([0-9]+)", ref) if isinstance(ref, str) else None
+    if not m:
+        return str(ref), None
+    repo = {"app": "lola-market-app", "backend": "lola-market-backend"}[m[1]]
+    return f"{repo} #{m[2]}", f"https://github.com/lola-market-team/{repo}/issues/{m[2]}"
+
+
+def _num(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def penalty(state):
+    idle = _num(state.get("idle_steps")) or 0
+    return idle + (NO_BEAT_PENALTY if state.get("ref") and not state.get("beat") else 0)
+
+
+def total(state):
+    cards = state["cards"]
+    return int(sum(_num(c.get("score")) or 0 for c in cards.values() if isinstance(c, dict)) - penalty(state))
+
+
+def _points(state):
+    """The trajectory as sorted (ts, ref, score) with broken rows dropped."""
+    rows = []
+    for row in state.get("trajectory") or ():
+        if isinstance(row, (list, tuple)) and len(row) == 3 and _num(row[0]) is not None and isinstance(row[1], str) \
+                and (_num(row[2]) is not None or row[2] is None):
+            rows.append((row[0], row[1], row[2] or 0))
+    return sorted(rows, key=lambda r: r[0])
+
+
+def series(state, now, window=DAY_S):
+    """[[ts, session total], ...] oldest first: the value at the window start, then one point per change inside it.
+    The trajectory knows card scores only, so the idle and no-beat penalties of now are taken off every point: the
+    last point is the total shown."""
+    start = now - window
+    latest: dict[str, float] = {}
+    out = []
+    rest = []
+    for ts, ref, score in _points(state):
+        if ts <= start:
+            latest[ref] = score
+        else:
+            rest.append((ts, ref, score))
+    off = penalty(state)
+    out.append([int(start), int(sum(latest.values()) - off)])
+    for ts, ref, score in rest:
+        if ts > now:
+            break
+        latest[ref] = score
+        value = int(sum(latest.values()) - off)
+        if out[-1][0] == int(ts) and len(out) > 1:   # several cards changed in the same second: one point
+            out[-1][1] = value
+        else:
+            out.append([int(ts), value])
+    out = [p for i, p in enumerate(out) if i == 0 or p[1] != out[i - 1][1]]   # a change back to the same total is no point
+    return out
+
+
+def group_of(card):
+    col = card.get("col")
+    if card.get("dropped") or col in WAITING_COLS or card.get("waiting"):
+        return "Waiting"
+    return "Working" if col in WORKING_COLS else "At its stop"
+
+
+def compute(state, now=None, tab=None):
+    """The /score answer for a loaded state."""
+    now = time.time() if now is None else now
+    points = _points(state)
+    history: dict[str, list] = {}
+    for ts, ref, score in points:
+        history.setdefault(ref, []).append([int(ts), score])
+    groups = {title: [] for title in GROUPS}
+    for ref, card in state["cards"].items():
+        if not isinstance(card, dict):
+            continue
+        score = _num(card.get("score"))
+        title = group_of(card)
+        name, url = card_ref(ref)
+        low = score is not None and (score < 0 or (title == "At its stop" and score < STOP_SCORE))
+        groups[title].append({"ref": ref, "name": name, "url": url, "score": score, "col": card.get("col"),
+                              "next": card.get("next"), "hint": card.get("hint"), "waiting": card.get("waiting") or None,
+                              "low": low, "history": history.get(ref, [])})
+    line = series(state, now)
+    last = None
+    if points:
+        at, ref, score = points[-1]
+        last = {"at": int(at), "name": card_ref(ref)[0], "score": score}
+    now_total = total(state)
+    return {"total": now_total, "delta24h": now_total - line[0][1], "beat": bool(state.get("beat")),
+            "idle": int(_num(state.get("idle_steps")) or 0), "tab": tab or state.get("tab"), "series": line,
+            "groups": [{"title": t, "cards": groups[t]} for t in GROUPS if groups[t]], "last": last}
+
+
+def answer(key, now=None, tab=None):
+    """compute() for a session key, or None when there is no usable state file."""
+    state = load(key)
+    return None if state is None else compute(state, now, tab)
+
+
+def chip(key):
+    """What the tab carries for the chip: {session, total}, or None when the session is not scored."""
+    state = load(key)
+    return None if state is None else {"session": key, "total": total(state)}

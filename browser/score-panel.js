@@ -1,0 +1,213 @@
+// The session score beside the terminal (score_state.py, `GET /score`): the total with its 24 h change, whether the
+// session has its beat, a line of the last 24 h, and the cards that make it up, grouped by where they stand. Beside or
+// over the terminal like the questions and drafts panels. It opens from its chip, the tab menu or the tab's own chip
+// and refreshes every 20 s while open; a tab whose session has no state file has no chip and no panel.
+(() => {
+  if (!document.getElementById('terminal-container')) return
+  const h = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props)
+    node.append(...children.filter(child => child !== null && child !== undefined && child !== false))
+    return node
+  }
+  const REFRESH_MS = 20000
+  const MARK = { Working: '●', 'At its stop': '✓', Waiting: '◷' }
+
+  const panel = h('section', { className: 'questions-panel score-panel', hidden: true, tabIndex: -1 })
+  panel.setAttribute('aria-labelledby', 'score-title')
+  const chip = h('button', { type: 'button', className: 'questions-chip score-chip', hidden: true })
+  document.body.append(panel, chip)
+
+  let tab = null        // the active tab, from the last poll
+  let data = null       // the last /score answer for it
+  let wanted = false    // opened from the chip or the menu
+  let pending = null    // a tab whose score was asked for from its menu: open it once it is selected
+  let timer = 0
+  let loading = false
+  const opened = new Set()   // refs of cards whose detail box is open
+  const totals = new Map()   // session -> { last total, drops }: a drop gives the chip a new chipKey
+
+  const sign = n => (n > 0 ? '+' : '') + n
+  const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+  // ---------------------------------------------------------------- drawing
+
+  // The line: a step per change (a score holds until the next one), light fill under it, no library.
+  function chart(series, now) {
+    const W = 320, H = 84, pad = 6
+    const from = series[0][0], to = Math.max(now, series[series.length - 1][0])
+    const values = series.map(point => point[1])
+    const min = Math.min(...values), max = Math.max(...values)
+    const x = ts => pad + (W - 2 * pad) * (to > from ? (ts - from) / (to - from) : 1)
+    const y = v => H - pad - (H - 2 * pad) * (max > min ? (v - min) / (max - min) : .5)
+    const pts = []
+    series.forEach(([ts, v], i) => {
+      if (i) pts.push([x(ts), y(series[i - 1][1])])
+      pts.push([x(ts), y(v)])
+    })
+    pts.push([x(to), y(values[values.length - 1])])
+    const line = pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`)
+    svg.setAttribute('preserveAspectRatio', 'none')
+    svg.setAttribute('role', 'img')
+    svg.setAttribute('aria-label', `Session score over the last 24 hours: from ${values[0]} to ${values[values.length - 1]}, lowest ${min}, highest ${max}`)
+    const add = (name, attrs) => {
+      const el = document.createElementNS(svg.namespaceURI, name)
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+      svg.append(el)
+    }
+    add('polygon', { class: 'score-area', points: `${pts[0][0]},${H - pad} ${line} ${pts[pts.length - 1][0]},${H - pad}` })
+    add('polyline', { class: 'score-line', points: line, fill: 'none' })
+    return h('div', { className: 'score-chart' }, svg,
+      h('span', { className: 'score-max', textContent: String(max), title: 'Highest in 24 h' }),
+      h('span', { className: 'score-min', textContent: String(min), title: 'Lowest in 24 h' }))
+  }
+
+  function detail(card) {
+    const rows = card.history.slice(-8).map(([ts, score]) => h('li', {}, h('span', { textContent: clock(ts) }), h('b', { textContent: String(score ?? '–') })))
+    return h('div', { className: 'score-detail' },
+      h('p', { textContent: card.hint || (card.waiting ? `Waiting: ${card.waiting}` : 'Nothing left to do on this card.') }),
+      rows.length ? h('ol', { className: 'score-history', 'aria-label': 'Score of this card over time' }, ...rows) : null,
+      card.url ? h('a', { href: card.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }) : null)
+  }
+
+  function row(card, title) {
+    const open = opened.has(card.ref)
+    const mark = h('span', { className: 'score-mark' + (card.low ? ' score-low' : ''), textContent: card.low ? '!' : MARK[title] })
+    mark.setAttribute('aria-label', card.low ? 'Needs attention' : title)
+    const sub = [card.col, card.next && `next: ${card.next}`].filter(Boolean).join(' · ')
+    const button = h('button', { type: 'button', className: 'score-card' + (card.low ? ' score-card-low' : '') },
+      mark, h('span', { className: 'score-name' }, h('b', { textContent: card.name }), h('small', { textContent: sub })),
+      h('span', { className: 'score-pts' + (card.score < 0 ? ' score-neg' : ''), textContent: card.score ?? '–' }))
+    button.setAttribute('aria-expanded', String(open))
+    button.addEventListener('click', () => {
+      if (opened.has(card.ref)) opened.delete(card.ref)
+      else opened.add(card.ref)
+      render()
+    })
+    return h('li', {}, button, open ? detail(card) : null)
+  }
+
+  function render() {
+    const scroll = panel.querySelector('.questions-list')?.scrollTop ?? 0
+    if (!data) { panel.replaceChildren(); return }
+    const close = h('button', { type: 'button', className: 'questions-close' })
+    close.append(TowerIcons.icon('x'))
+    close.title = 'Close'
+    close.setAttribute('aria-label', 'Close')
+    close.addEventListener('click', () => api.close())
+    const delta = data.delta24h
+    const now = Date.now() / 1000
+    const body = h('div', { className: 'questions-list' },
+      h('div', { className: 'score-top' },
+        h('div', { className: 'score-total' }, h('b', { textContent: String(data.total) }),
+          h('span', { className: delta < 0 ? 'score-neg' : 'score-pos', textContent: `${sign(delta)} in 24 h` })),
+        h('div', { className: 'score-facts' },
+          h('span', { className: data.beat ? 'score-pos' : 'score-neg', textContent: data.beat ? '♥ beat' : 'no beat' }),
+          h('span', { textContent: `idle ${data.idle}` }))),
+      chart(data.series, now),
+      ...data.groups.map(group => h('section', { className: 'score-group' },
+        h('h3', { textContent: `${MARK[group.title]} ${group.title}` }),
+        h('ul', {}, ...group.cards.map(card => row(card, group.title))))),
+      data.last ? h('p', { className: 'score-last', textContent: `last ${clock(data.last.at)} ${data.last.name} → ${data.last.score ?? '–'}` }) : null)
+    panel.replaceChildren(
+      h('header', {}, h('div', {}, h('h2', { id: 'score-title', textContent: tab?.name ?? 'Score' }), h('p', { textContent: 'Session score' })), close),
+      body)
+    body.scrollTop = scroll
+  }
+
+  // ---------------------------------------------------------------- showing and placing
+
+  const side = window.sidePanel.add({
+    name: 'score', panel, chip,
+    ready: () => wanted && Boolean(tab?.score),
+    chipKey() {
+      const t = totals.get(tab?.score?.session)
+      return `${tab?.score?.session ?? ''}:${t?.drops ?? 0}`
+    },
+    chipText: () => tab?.score ? `${totals.get(tab.score.session)?.falling ? '▼' : '▲'}${tab.score.total}` : '',
+    covers() { if (data) render() },
+  })
+  const place = window.sidePanel.place
+
+  async function load(focus) {
+    const session = tab?.score?.session
+    if (!session || loading) return
+    loading = true
+    try {
+      const response = await fetch(`/score?session=${encodeURIComponent(session)}`, { cache: 'no-store' })
+      if (tab?.score?.session !== session) return   // another tab by now
+      if (!response.ok) { data = null; wanted = false; place(); return }
+      data = await response.json()
+      render()
+      if (focus) side.raise()
+      place()
+      if (focus) panel.focus({ preventScroll: true })
+    } catch {
+      // keep what is on screen: the next refresh tries again
+    } finally {
+      loading = false
+    }
+  }
+
+  function sync() {
+    const open = wanted && Boolean(tab?.score)
+    if (open && !timer) timer = window.setInterval(() => load(false), REFRESH_MS)
+    if (!open && timer) { window.clearInterval(timer); timer = 0 }
+    if (!open && data) { data = null; panel.replaceChildren() }
+    place()
+  }
+
+  let lastTab = null
+  document.addEventListener('phone-tabs:windows', event => {
+    tab = event.detail.find(window => window.active) ?? null
+    if (tab?.id !== lastTab) {   // another tab: its own score
+      lastTab = tab?.id ?? null
+      wanted = false
+      data = null
+      opened.clear()
+    }
+    for (const window of event.detail) {   // a drop in any tab's total gives its chip back
+      const s = window.score
+      if (!s) continue
+      const seen = totals.get(s.session)
+      if (!seen) totals.set(s.session, { total: s.total, drops: 0, falling: false })
+      else if (s.total !== seen.total) {
+        if (s.total < seen.total) seen.drops++
+        seen.falling = s.total < seen.total
+        seen.total = s.total
+      }
+    }
+    if (pending && pending === tab?.id) {
+      pending = null
+      wanted = true
+      load(true)
+    }
+    sync()
+  })
+  chip.addEventListener('click', () => api.open(tab))
+  panel.addEventListener('keydown', event => {
+    if (event.isComposing || event.key !== 'Escape') return
+    api.close()
+    event.preventDefault()
+  })
+
+  const api = {
+    label: target => target.score ? `Session score (${target.score.total})` : '',
+    shown: () => !panel.hidden,
+    open(target) {
+      if (!target?.score) return
+      if (tab?.id !== target.id) { pending = target.id; return }
+      wanted = true
+      load(true)
+      sync()
+    },
+    close() {
+      wanted = false
+      const focused = panel.contains(document.activeElement)
+      sync()
+      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
+    },
+  }
+  window.scorePanel = api
+})()
