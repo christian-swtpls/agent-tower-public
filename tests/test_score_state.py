@@ -17,7 +17,10 @@ H = 3600
 def state_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(score_state, "_cache", {})
-    folder = tmp_path / "lola-objective"
+    config = tmp_path / "config.toml"
+    config.write_text('[score]\nrepos = { app = "acme/acme-app", backend = "acme/acme-api" }\n')
+    monkeypatch.setattr(score_state, "CONFIG", config)
+    folder = tmp_path / "tower-score"
     folder.mkdir()
     return folder
 
@@ -68,7 +71,7 @@ def test_series_ends_at_the_total_and_delta_is_total_minus_window_start(state_di
     out = score_state.answer("s1", NOW)
     assert out["total"] == 233 - 0 - 0 and out["series"][0][1] == out["total"] - out["delta24h"]
     assert out["beat"] is True and out["idle"] == 2 and out["tab"] == "score tab"
-    assert out["last"] == {"at": NOW - 3 * H, "name": "lola-market-app #2412", "score": 40}
+    assert out["last"] == {"at": NOW - 3 * H, "name": "acme-app #2412", "score": 40}
 
 
 def test_groups_and_low_marks(state_dir):
@@ -93,9 +96,22 @@ def test_empty_groups_are_left_out(state_dir):
 
 
 def test_card_names_and_links():
-    assert score_state.card_ref("app#2412") == ("lola-market-app #2412", "https://github.com/lola-market-team/lola-market-app/issues/2412")
-    assert score_state.card_ref("backend#3013") == ("lola-market-backend #3013", "https://github.com/lola-market-team/lola-market-backend/issues/3013")
+    assert score_state.card_ref("app#2412") == ("acme-app #2412", "https://github.com/acme/acme-app/issues/2412")
+    assert score_state.card_ref("backend#3013") == ("acme-api #3013", "https://github.com/acme/acme-api/issues/3013")
     assert score_state.card_ref("other") == ("other", None)
+    assert score_state.card_ref("web#4") == ("web#4", None)   # no repo configured for it
+
+
+def test_the_score_dir_and_repos_come_from_the_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(score_state, "_cache", {})
+    score_state.CONFIG.write_text('[score]\ndir = "~/scores"\nrepos = { a-b = "x/y", bad = "no slash" }\n')
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    assert score_state.state_dir() == tmp_path / "h" / "scores"
+    assert score_state.card_ref("a-b-pr#3") == ("y PR #3", "https://github.com/x/y/pull/3")
+    assert score_state.card_ref("bad#1") == ("bad#1", None)
+    score_state.CONFIG.write_text("not toml [")
+    monkeypatch.setattr(score_state, "_cache", {})
+    assert score_state.card_ref("a-b#3") == ("a-b#3", None) and score_state.state_dir() == tmp_path / "tower-score"
 
 
 @pytest.mark.parametrize("content", ["not json", "[]", '{"ref": "app#1"}', '{"cards": []}', '{"cards": {}, "skip": true}'])
@@ -126,10 +142,10 @@ def test_a_changed_file_is_read_again(state_dir):
 
 
 def test_state_dir_follows_xdg_state_home(tmp_path, monkeypatch):
-    assert score_state.state_dir() == tmp_path / "lola-objective"
+    assert score_state.state_dir() == tmp_path / "tower-score"
     monkeypatch.delenv("XDG_STATE_HOME")
     monkeypatch.setenv("HOME", str(tmp_path / "h"))
-    assert score_state.state_dir() == Path.home() / ".local" / "state" / "lola-objective"
+    assert score_state.state_dir() == Path.home() / ".local" / "state" / "tower-score"
 
 
 def test_the_tab_carries_the_score_of_its_session(state_dir, monkeypatch):
@@ -151,7 +167,7 @@ def test_a_range_picks_the_window_and_each_point_says_what_made_it(state_dir):
     write(state_dir, "s1", STATE)
     day = score_state.answer("s1", NOW)
     assert day["hours"] == 24 and len(day["marks"]) == len(day["series"]) and day["marks"][0] is None
-    assert day["marks"][-1] == {"name": "lola-market-app #2412", "score": 40}   # the last of two same-second changes
+    assert day["marks"][-1] == {"name": "acme-app #2412", "score": 40}   # the last of two same-second changes
     week = score_state.answer("s1", NOW, hours=168)
     assert week["series"][0][0] == NOW - 168 * H and len(week["series"]) > len(day["series"])
     hour = score_state.answer("s1", NOW, hours=1)
@@ -160,8 +176,8 @@ def test_a_range_picks_the_window_and_each_point_says_what_made_it(state_dir):
 
 
 def test_promotion_refs_link_to_the_pr():
-    assert score_state.card_ref("app-pr#2665") == ("lola-market-app PR #2665",
-                                                   "https://github.com/lola-market-team/lola-market-app/pull/2665")
+    assert score_state.card_ref("app-pr#2665") == ("acme-app PR #2665",
+                                                   "https://github.com/acme/acme-app/pull/2665")
 
 
 def test_a_dropped_card_leaves_the_chart_too():

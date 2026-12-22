@@ -1022,7 +1022,7 @@ def to_bottom(address):
     return None
 
 
-# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs, e.g. the LOLA seed's)
+# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs)
 # with the user still there to answer its questions in the side pane, and the tab closes once that turn is over and
 # no question is open. The window option marks the tab while it waits; "Keep tab open" unsets it and stops the wait.
 LEARNINGS_SKILL = Path.home() / ".claude/skills/learnings/SKILL.md"

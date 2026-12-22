@@ -83,7 +83,7 @@ else
   if [ "$cols" -ge "${TOWER_LOGIN_MIN_COLS:-120}" ]; then
     place="side pane"
     # An IDE pane is open already: take the upper part of it, a third column would be too narrow for the QR.
-    ide=$(tmux list-panes -t "$window" -F '#{pane_id} #{@tower_ide}#{@lola_ide}' | awk -v o="$owner" '$2 == o { print $1; exit }')
+    ide=$(tmux list-panes -t "$window" -F '#{pane_id} #{@tower_ide}' | awk -v o="$owner" '$2 == o { print $1; exit }')
     if [ -n "$ide" ]; then split=(-v -b -l 70% -t "$ide"); else split=(-h -l 45% -t "$owner"); fi
     pane=$(tmux split-window -d "${split[@]}" "${pass[@]}" -c "$PWD" -P -F '#{pane_id}' "$cmd") || die "could not open a pane"
   else

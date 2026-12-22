@@ -1,7 +1,12 @@
 """The session score of a scored agent session, for the Score panel (score-panel.js, `GET /score`).
 
-A hook in another repo writes one JSON state file per Claude session, `<state dir>/lola-objective/<session_id>.json`
-(the state dir is $XDG_STATE_HOME, else ~/.local/state). Keys used here: `cards` ({ref: {score, col, next, hint,
+A hook in another repo writes one JSON state file per Claude session, `<score dir>/<session_id>.json`. The score dir
+and the card links come from the tower's config.toml, so nothing workspace-specific lives here:
+
+    [score]
+    dir = "~/.local/state/my-objective"           # default: $XDG_STATE_HOME (else ~/.local/state)/tower-score
+    repos = { app = "my-org/my-app" }             # card ref "app#12" -> my-app #12, "app-pr#12" -> my-app PR #12
+ Keys used here: `cards` ({ref: {score, col, next, hint,
 waiting, dropped}}), `trajectory` ([[unix_ts, ref, score], ...]), `ref` (the current card), `beat`, `idle_steps`,
 `tab`, `skip`. Files ending `.score.json` are another thing and never read.
 
@@ -12,6 +17,7 @@ import json
 import os
 import re
 import time
+import tomllib
 from pathlib import Path
 
 DAY_S = 24 * 3600
@@ -22,12 +28,33 @@ WORKING_COLS = ("Building", "Backlog", "", None)
 STOP_SCORE = 100   # a card at its stop below this is not finished
 GROUPS = ("Working", "At its stop", "Waiting")
 
+CONFIG = Path.home() / ".config/agent-tower/config.toml"
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
 _cache: dict[str, tuple[float, object]] = {}   # path -> (mtime_ns, parsed)
 
 
+def config():
+    """The config.toml's [score] table; {} when the file, the table or the TOML is missing or broken."""
+    try:
+        mtime = CONFIG.stat().st_mtime_ns
+        hit = _cache.get(str(CONFIG))
+        if hit and hit[0] == mtime:
+            return hit[1]
+        table = tomllib.loads(CONFIG.read_text()).get("score")
+    except (OSError, ValueError):
+        return {}
+    table = table if isinstance(table, dict) else {}
+    _cache[str(CONFIG)] = (mtime, table)
+    return table
+
+
 def state_dir():
+    configured = config().get("dir")
+    if isinstance(configured, str) and configured:
+        return Path(configured).expanduser()
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "lola-objective"
+    return Path(base) / "tower-score"
 
 
 def load(key):
@@ -52,17 +79,19 @@ def load(key):
 
 
 # The v1 bridge to the planned generic objectives (docs/objectives.md on PR #95, not merged): a card ref like
-# "app#2412" or "backend#3013" means a GitHub issue of the LOLA repos. Generic objectives will carry their own name
-# and url, and this one function goes away.
+# "app#12" names a GitHub issue of the repo that [score].repos maps "app" to. Generic objectives will carry their own
+# name and url, and this one function goes away.
 def card_ref(ref):
-    """(display name, url) of a card ref; an unknown ref shows as itself with no link."""
-    m = re.fullmatch(r"(app|backend)(-pr)?#([0-9]+)", ref) if isinstance(ref, str) else None
-    if not m:
+    """(display name, url) of a card ref; a ref with no configured repo shows as itself with no link."""
+    m = re.fullmatch(r"([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*?)(-pr)?#([0-9]+)", ref) if isinstance(ref, str) else None
+    repos = config().get("repos")
+    full = repos.get(m[1]) if m and isinstance(repos, dict) else None
+    if not isinstance(full, str) or not REPO_RE.fullmatch(full):
         return str(ref), None
-    repo = {"app": "lola-market-app", "backend": "lola-market-backend"}[m[1]]
-    if m[2]:   # a promotion: the PR the gatekeeper put on staging
-        return f"{repo} PR #{m[3]}", f"https://github.com/lola-market-team/{repo}/pull/{m[3]}"
-    return f"{repo} #{m[3]}", f"https://github.com/lola-market-team/{repo}/issues/{m[3]}"
+    name = full.split("/")[1]
+    if m[2]:   # a promotion: the PR that was put on staging
+        return f"{name} PR #{m[3]}", f"https://github.com/{full}/pull/{m[3]}"
+    return f"{name} #{m[3]}", f"https://github.com/{full}/issues/{m[3]}"
 
 
 def _num(value):
