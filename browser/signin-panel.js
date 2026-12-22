@@ -127,7 +127,8 @@
         if (field.value.trim()) act(s, 'paste', field.value.trim())
       })
       body.append(make('section', {}, step(n++, 'Paste the code the page shows'),
-        make('p', { className: 'questions-why', textContent: 'Only needed on a phone or another browser: in the tower browser, allowing it is enough.' }),
+        // The sign-in's own hint says what to paste (aws: always a code); without one, gcloud's rule.
+        ...(s.hint ? [] : [make('p', { className: 'questions-why', textContent: 'Only needed on a phone or another browser: in the tower browser, allowing it is enough.' })]),
         make('label', { htmlFor: 'signin-paste', className: 'signin-label', textContent: 'Code from the sign-in page' }), form))
     }
     if (s.hint) body.append(make('p', { className: 'questions-why', textContent: s.hint }))

@@ -679,7 +679,13 @@ def test_signin_actions_type_only_into_a_live_signin(monkeypatch):
     assert window_bar.signin_act("paste", "%7", " 4/0Abc ")[0] == HTTPStatus.OK
     assert calls == [("send-keys", "-t", "%7", "-l", "4/0Abc"), ("send-keys", "-t", "%7", "Enter")]
     calls.clear()
-    assert window_bar.signin_act("paste", "%7", "a\nrm -rf /")[0] == HTTPStatus.BAD_REQUEST
+    # An AWS cross-device code: thousands of characters, wrapped over lines when copied. One line goes in, never two.
+    aws = "Y29kZT1" + "x" * 3000
+    assert window_bar.signin_act("paste", "%7", aws[:1500] + "\n\t" + aws[1500:])[0] == HTTPStatus.OK
+    assert calls == [("send-keys", "-t", "%7", "-l", aws), ("send-keys", "-t", "%7", "Enter")]
+    calls.clear()
+    assert window_bar.signin_act("paste", "%7", "a\x03b")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.signin_act("paste", "%7", "x" * 9000)[0] == HTTPStatus.BAD_REQUEST
     assert window_bar.signin_act("paste", "%7", "")[0] == HTTPStatus.BAD_REQUEST
     assert window_bar.signin_act("paste", "%8", "abc")[0] == HTTPStatus.GONE
     assert window_bar.signin_act("paste", "%7; ls", "abc")[0] == HTTPStatus.BAD_REQUEST
