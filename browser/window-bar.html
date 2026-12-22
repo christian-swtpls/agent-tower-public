@@ -93,7 +93,7 @@
     <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
-  <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: press the mic, or hold Space at its end (or the mouse on it), to speak; Enter opens the tab.</p>
+  <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: hold Space to talk (let go to stop), or press the mic (or hold the mouse on the box) to speak hands-free; Enter opens the tab.</p>
   <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
 </dialog>
 <dialog class="phone-tab-menu phone-load" aria-labelledby="phone-load-title">
@@ -887,7 +887,7 @@
       resuming ? 'Search past sessions'
         : takesPrompt() ? 'Name or prompt' : 'Session name'
     newName.placeholder = resuming ? 'Title, prompt, folder, branch…'
-      : takesPrompt() ? 'Optional: a name, or what the agent should do' : 'Optional'
+      : takesPrompt() ? ((window.SpeechRecognition || window.webkitSpeechRecognition) && !touchScreen.matches ? 'A name or what the agent should do. Hold Space to talk' : 'Optional: a name, or what the agent should do') : 'Optional'
     newName.maxLength = resuming ? 200 : takesPrompt() ? 8000 : 48
     newName.setAttribute('role', resuming ? 'combobox' : 'textbox')
     resumeList.hidden = !resuming
@@ -1621,8 +1621,8 @@
     [...(event.clipboardData?.files ?? [])].find(file => /^image\/(png|jpeg|gif|webp)$/.test(file.type))
 
   // Speech input for the new tab's prompt box, from the browser's own speech recognition (Chrome: Google's, Safari:
-  // Apple's; free, no key). Start it with 🎤, or on a computer by holding Space at the end of the box or holding the
-  // mouse on the box for half a second. (On a phone a long press stays the phone's own: select, paste.) Words go in at
+  // Apple's; free, no key). Start it with 🎤, or on a computer by holding Space in the box (walkie-talkie: talk while held)
+  // or holding the mouse on the box for half a second. (On a phone a long press stays the phone's own: select, paste.) Words go in at
   // the cursor as you speak, and you can type in between. 🎤 or a click/tap on the box stops it, and so does Enter,
   // which opens the tab. Not offered in Resume (its box searches as you type), nor in browsers without it (Firefox).
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -1714,7 +1714,7 @@
       newName.selectionStart = newName.selectionEnd = before.length + text.length
       session.written = newName.value
       newName.dispatchEvent(new Event('input'))
-      if (listening === session) { newHint.hidden = false; TowerIcons.set(newHint, listeningHint) }
+      if (listening === session) { newHint.hidden = false; TowerIcons.set(newHint, session.hint ?? listeningHint) }
     }
     recognition.onerror = event => {
       if (listening === session && speechErrors[event.error]) feedback.textContent = speechErrors[event.error]
@@ -1758,27 +1758,42 @@
       else startSpeech()
       if (!touchScreen.matches) newName.focus({ preventScroll: true })
     })
-    // Holding Space at the end of the box (key repeat for 400 ms) starts speech, without the spaces the hold typed.
-    let spaceHold
-    newName.addEventListener('keydown', event => {
-      if (event.code !== 'Space' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-      if (!event.repeat) {
-        const end = newName.value.length
-        spaceHold = listening || !speechOffered() || newName.selectionStart !== end || newName.selectionEnd !== end
-          ? undefined : { since: performance.now(), value: newName.value }
-        return
-      }
+    // Hold Space to talk (walkie-talkie): held for 400 ms anywhere in the box, Space starts speech at the cursor and
+    // letting go stops it (its last words still arrive). A tap still types a space. A timer, not key repeat, so it
+    // works with any "delay until repeat" or with key repeat off. The space the press typed is taken back.
+    const spaceHoldMs = 400
+    const spaceHoldHint = '🎤 Listening… let go of Space to stop'
+    let spaceHold   // {value, caret, timer, started} from Space down to Space up
+    const endSpaceHold = () => {
       if (!spaceHold) return
-      event.preventDefault()
-      if (spaceHold.started || performance.now() - spaceHold.since < 400) return
-      spaceHold.started = true
-      const end = spaceHold.value.length
-      newName.value = spaceHold.value
-      newName.setSelectionRange(end, end)
-      newName.dispatchEvent(new Event('input'))
-      startSpeech([end, end])
+      clearTimeout(spaceHold.timer)
+      const { started } = spaceHold
+      spaceHold = undefined
+      if (started) stopSpeech()
+    }
+    newName.addEventListener('keydown', event => {
+      if (event.code !== 'Space') { if (spaceHold && !spaceHold.started) endSpaceHold(); return }
+      if (spaceHold) { if (event.repeat || spaceHold.started) event.preventDefault(); return }
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+      if (listening || !speechOffered()) return
+      const hold = spaceHold = {
+        value: newName.value,
+        caret: [newName.selectionStart ?? newName.value.length, newName.selectionEnd ?? newName.value.length],
+      }
+      hold.timer = setTimeout(() => {
+        if (spaceHold !== hold) return
+        newName.value = hold.value
+        newName.setSelectionRange(...hold.caret)
+        newName.dispatchEvent(new Event('input'))
+        startSpeech([hold.caret[0], hold.caret[1]])
+        if (!listening) { spaceHold = undefined; return }
+        hold.started = true
+        listening.hint = spaceHoldHint
+        TowerIcons.set(newHint, spaceHoldHint)
+      }, spaceHoldMs)
     })
-    newName.addEventListener('keyup', event => { if (event.code === 'Space') spaceHold = undefined })
+    newName.addEventListener('keyup', event => { if (event.code === 'Space') endSpaceHold() })
+    newName.addEventListener('blur', endSpaceHold)   // focus left mid-hold: the keyup may never come here
     // Holding the mouse still on the box for 450 ms starts speech. A finger's long press is left to the phone (select,
     // paste); there 🎤 starts it.
     let hold
