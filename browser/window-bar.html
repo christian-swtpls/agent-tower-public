@@ -90,7 +90,7 @@
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
     <dt>S</dt><dd>Switch tmux session</dd>
-    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends</dd>
+    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends. Holding Space in the terminal does the same as holding V</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: hold Space to talk (let go to stop), or press the mic (or hold the mouse on the box) to speak hands-free; Enter opens the tab.</p>
@@ -1839,7 +1839,7 @@
   sessionMic.type = 'button'
   sessionMic.className = 'phone-terminal-mic'
   sessionMic.replaceChildren(TowerIcons.icon('mic'))
-  sessionMic.title = 'Speak to this tab (Control + Option + V)'
+  sessionMic.title = 'Speak to this tab (hold Space, or Control + Option + V)'
   sessionMic.setAttribute('aria-label', 'Speak to this tab')
   sessionMic.setAttribute('aria-pressed', 'false')
   sessionMic.hidden = !Recognition
@@ -2148,6 +2148,49 @@
       voiceBox.focus({ preventScroll: true })
     }
   }, true)
+  // Hold Space in a terminal tab to talk (walkie-talkie), like holding Control + Option + V: held 400 ms, Space
+  // starts listening; letting go stops it and leaves the words in the voice box (Enter or saying "send" sends them).
+  // A tap still types a space: the press is held back and sent on release, or at once when another key follows
+  // (fast typing rolls over Space), so nothing is lost or reordered. Computers only; phones keep their keyboards.
+  let terminalSpace   // {at, timer, started} from Space down in the terminal to Space up
+  const sendSpace = () => window.term?.input(' ', true)
+  window.addEventListener('keydown', event => {
+    if (terminalSpace) {
+      if (event.code === 'Space') { event.preventDefault(); event.stopPropagation(); return }   // the hold's repeats
+      if (!terminalSpace.started) { clearTimeout(terminalSpace.timer); terminalSpace = undefined; sendSpace() }
+      return   // the other key goes on to the terminal, after the space
+    }
+    if (event.code !== 'Space' || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+        || event.isComposing || touchScreen.matches || !Recognition || voice) return
+    if (!event.target?.matches?.('#terminal-container .xterm-helper-textarea')) return
+    event.preventDefault()
+    event.stopPropagation()
+    const hold = terminalSpace = { at: performance.now() }
+    hold.timer = setTimeout(() => {
+      if (terminalSpace !== hold) return
+      hold.started = startListening()
+      speechLog('terminal space held 400 ms', { started: hold.started })
+      if (!hold.started) { terminalSpace = undefined; sendSpace() }
+    }, VOICE_HOLD_MS)
+  }, true)
+  window.addEventListener('keyup', event => {
+    if (!terminalSpace || event.code !== 'Space') return
+    event.preventDefault()
+    event.stopPropagation()
+    const hold = terminalSpace
+    terminalSpace = undefined
+    clearTimeout(hold.timer)
+    if (!hold.started) { sendSpace(); return }
+    speechLog('terminal space released', { ms: Math.round(performance.now() - hold.at) })
+    stopListening()
+    voiceBox.focus({ preventScroll: true })
+  }, true)
+  window.addEventListener('blur', () => {
+    if (!terminalSpace) return
+    clearTimeout(terminalSpace.timer)
+    if (terminalSpace.started) stopListening()
+    terminalSpace = undefined
+  })
 
   // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
   // so the agent starts with it (Claude Code and Codex read an image from its path).
