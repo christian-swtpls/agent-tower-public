@@ -1,0 +1,36 @@
+# Template for ~/.config/agent-tower/config.toml. Every key is optional: copy what you need.
+# The names below (acme-*) are placeholders; put your own workspace's values in your copy, not in this repo.
+
+# Dashboard timing
+stale_after_s = 900
+quiet_after_s = 180
+hide_ended_after_s = 600
+refresh_s = 1.0
+tower_hide_windows = ["supervisor"]   # sessions in these tmux windows are left out of the dashboard
+workspaces = ["~/acme"]               # folders kept apart: a dashboard started inside one shows only it
+
+# Signal thresholds
+loop_window = 12
+loop_repeats = 4
+fail_streak = 3
+no_progress_s = 1800
+conflict_idle_s = 300
+unregistered_s = 180
+report_stale_after_s = 600
+in_tool_max_s = 3600
+
+# Reopen lost tabs after a tmux restart
+reopen_after_restart = true
+reopen_max_age_s = 259200
+
+# Models the browser terminal's new-tab form offers, instead of each agent's built-in list
+[models]
+claude = ["opus", "sonnet"]
+opencode = ["anthropic/claude-opus-5-5"]
+
+# Score panel (browser/score_state.py). A hook of your own writes one JSON state file per Claude session into `dir`;
+# `repos` maps the prefix of a card ref to its GitHub repo, so "web#12" shows as "acme-web #12" and links the issue,
+# "web-pr#12" links PR #12. A ref whose prefix is not listed shows as itself, with no link.
+[score]
+dir = "~/.local/state/acme-objective"   # default: $XDG_STATE_HOME (else ~/.local/state)/tower-score
+repos = { web = "acme-org/acme-web", api = "acme-org/acme-api" }

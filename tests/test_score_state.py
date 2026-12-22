@@ -197,3 +197,11 @@ def test_cards_without_trajectory_rows_count_over_the_whole_window():
     line = score_state.series(state, now=60, window=100)
     assert line[-1][1] == score_state.total(state) == 140
     assert line[0][1] == 100
+
+
+def test_the_example_config_parses_and_names_no_real_workspace(monkeypatch):
+    example = Path(__file__).resolve().parents[1] / "examples" / "config.toml"
+    monkeypatch.setattr(score_state, "CONFIG", example)
+    monkeypatch.setattr(score_state, "_cache", {})
+    assert score_state.card_ref("web-pr#12") == ("acme-web PR #12", "https://github.com/acme-org/acme-web/pull/12")
+    assert score_state.state_dir().name == "acme-objective"

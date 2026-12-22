@@ -575,7 +575,13 @@ reopen_max_age_s = 259200   # skip the reopen if the last list of open tabs is o
 [models]   # models the browser terminal's new-tab form offers, instead of each agent's built-in list
 claude = ["opus", "sonnet"]
 opencode = ["anthropic/claude-opus-5-5"]
+
+[score]   # the browser terminal's score panel (browser/score_state.py)
+dir = "~/.local/state/acme-objective"   # where your hook writes <session_id>.json (default $XDG_STATE_HOME/tower-score)
+repos = { web = "acme-org/acme-web", api = "acme-org/acme-api" }   # card "web#12" links acme-web #12, "web-pr#12" its PR #12
 ```
+
+A commented template with every key: [`examples/config.toml`](examples/config.toml).
 
 Env overrides: `AGENT_TOWER_HOME` (data dir, default `~/.local/share/agent-tower`) and `AGENT_TOWER_DB`.
 
