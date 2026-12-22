@@ -1672,7 +1672,7 @@
     if (listening || !speechOffered()) return
     if (lastSession && !lastSession.ended) { lastSession.ended = true; lastSession.recognition.abort() }
     const recognition = new Recognition()
-    recognition.lang = navigator.language || 'en-US'
+    recognition.lang = 'en-US'   // always English: navigator.language picked German on some devices
     recognition.continuous = true
     recognition.interimResults = true
     const [start, end] = caret ?? [newName.selectionStart ?? newName.value.length, newName.selectionEnd ?? newName.value.length]
@@ -1957,7 +1957,7 @@
     voiceCommitted = voiceBox.value
     voiceHint.textContent = voiceHelp
     const recognition = new Recognition()
-    recognition.lang = navigator.language || 'en-US'
+    recognition.lang = 'en-US'   // always English: navigator.language picked German on some devices
     recognition.continuous = true
     recognition.interimResults = true
     const session = { recognition, wanted: true, lastFinal: '', idle: 0, heard: false }
