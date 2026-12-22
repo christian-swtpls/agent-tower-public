@@ -88,8 +88,10 @@ tmux send-keys -t "$P" -l "$CMD"; tmux send-keys -t "$P" Enter
   code the user pastes back): in the browser terminal the sign-in becomes an HTML panel beside this Claude's tab (QR
   code, code with Copy, links, paste field, Cancel), and the command runs out of sight in the tmux session `_signins`.
   A failure's last lines come back on stderr. Off: `TOWER_LOGIN_HTML=0`.
-- AWS: `login-pane.sh --panel ~/.claude/skills/interactive-cmd/scripts/aws-login.sh --profile <name> --region us-east-1`
-  (`aws login --remote`: sign in on any device, paste the code AWS shows into the panel).
+- AWS and Google Cloud: `login-pane.sh --panel ~/.claude/skills/interactive-cmd/scripts/aws-login.sh --profile <name>
+  --region us-east-1`, or `.../gcloud-login.sh` (`gcloud-login.sh application-default` for the ADC login). Both sign
+  in on any device and take the code back through the panel's paste field (paste-login.sh does that for any command
+  that prints a link and reads a code).
 - Otherwise (or when the tower has no panel): on a big screen a side pane beside Claude (the upper part of the IDE pane
   when one is open), under 120 columns a new tab, so the QR gets the full width. It decides by the screen the user used
   last.
