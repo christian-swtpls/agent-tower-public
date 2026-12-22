@@ -145,3 +145,15 @@ def test_the_page_lists_the_score_files():
     assert {"score-panel.js", "score-panel.css"} <= set(window_bar.PAGE_FILES)
     install = (Path(window_bar.__file__).parent / "install.sh").read_text()
     assert all(name in install for name in ("score_state.py", "score-panel.js", "score-panel.css"))
+
+
+def test_a_range_picks_the_window_and_each_point_says_what_made_it(state_dir):
+    write(state_dir, "s1", STATE)
+    day = score_state.answer("s1", NOW)
+    assert day["hours"] == 24 and len(day["marks"]) == len(day["series"]) and day["marks"][0] is None
+    assert day["marks"][-1] == {"name": "lola-market-app #2412", "score": 40}   # the last of two same-second changes
+    week = score_state.answer("s1", NOW, hours=168)
+    assert week["series"][0][0] == NOW - 168 * H and len(week["series"]) > len(day["series"])
+    hour = score_state.answer("s1", NOW, hours=1)
+    assert len(hour["series"]) == 1 and hour["series"][0][0] == NOW - H   # nothing changed in the last hour
+    assert score_state.answer("s1", NOW, hours=5)["hours"] == 24   # only the panel's ranges

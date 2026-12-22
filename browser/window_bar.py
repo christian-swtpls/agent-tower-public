@@ -2296,7 +2296,8 @@ def handler(default_session, origin):
                 self.send(*tower_drafts("show", [int(i) for i in ids.split(",")]
                                         if re.fullmatch(r"[0-9]{1,12}(,[0-9]{1,12}){0,39}", ids) else None))
             elif url.path == "/score":
-                data = score_state.answer(query.get("session", [""])[0])
+                hours = query.get("hours", ["24"])[0]
+                data = score_state.answer(query.get("session", [""])[0], hours=int(hours) if hours.isdigit() else 24)
                 if data is None:
                     self.send(HTTPStatus.NOT_FOUND, {"text": "No score for this session."})
                 else:

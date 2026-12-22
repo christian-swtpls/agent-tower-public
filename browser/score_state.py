@@ -87,10 +87,11 @@ def _points(state):
     return sorted(rows, key=lambda r: r[0])
 
 
-def series(state, now, window=DAY_S):
+def series(state, now, window=DAY_S, marks=None):
     """[[ts, session total], ...] oldest first: the value at the window start, then one point per change inside it.
     The trajectory knows card scores only, so the idle and no-beat penalties of now are taken off every point: the
-    last point is the total shown."""
+    last point is the total shown. `marks`, a list, gets one entry per point: what made it ({"name", "score"} of the
+    card whose change it was; None for the window start)."""
     start = now - window
     latest: dict[str, float] = {}
     out = []
@@ -102,17 +103,23 @@ def series(state, now, window=DAY_S):
             rest.append((ts, ref, score))
     off = penalty(state)
     out.append([int(start), int(sum(latest.values()) - off)])
+    why = [None]
     for ts, ref, score in rest:
         if ts > now:
             break
         latest[ref] = score
         value = int(sum(latest.values()) - off)
+        mark = {"name": card_ref(ref)[0], "score": score}
         if out[-1][0] == int(ts) and len(out) > 1:   # several cards changed in the same second: one point
             out[-1][1] = value
+            why[-1] = mark
         else:
             out.append([int(ts), value])
-    out = [p for i, p in enumerate(out) if i == 0 or p[1] != out[i - 1][1]]   # a change back to the same total is no point
-    return out
+            why.append(mark)
+    keep = [i for i, p in enumerate(out) if i == 0 or p[1] != out[i - 1][1]]   # a change back to the same total is no point
+    if marks is not None:
+        marks.extend(why[i] for i in keep)
+    return [out[i] for i in keep]
 
 
 def group_of(card):
@@ -122,7 +129,10 @@ def group_of(card):
     return "Working" if col in WORKING_COLS else "At its stop"
 
 
-def compute(state, now=None, tab=None):
+RANGES_H = (1, 6, 24, 168)   # the panel's range buttons, in hours
+
+
+def compute(state, now=None, tab=None, hours=24):
     """The /score answer for a loaded state."""
     now = time.time() if now is None else now
     points = _points(state)
@@ -140,21 +150,24 @@ def compute(state, now=None, tab=None):
         groups[title].append({"ref": ref, "name": name, "url": url, "score": score, "col": card.get("col"),
                               "next": card.get("next"), "hint": card.get("hint"), "waiting": card.get("waiting") or None,
                               "low": low, "history": history.get(ref, [])})
-    line = series(state, now)
+    hours = hours if hours in RANGES_H else 24
+    marks: list = []
+    line = series(state, now, hours * 3600, marks)
     last = None
     if points:
         at, ref, score = points[-1]
         last = {"at": int(at), "name": card_ref(ref)[0], "score": score}
     now_total = total(state)
-    return {"total": now_total, "delta24h": now_total - line[0][1], "beat": bool(state.get("beat")),
+    return {"total": now_total, "delta24h": now_total - line[0][1], "hours": hours, "marks": marks,
+            "beat": bool(state.get("beat")),
             "idle": int(_num(state.get("idle_steps")) or 0), "tab": tab or state.get("tab"), "series": line,
             "groups": [{"title": t, "cards": groups[t]} for t in GROUPS if groups[t]], "last": last}
 
 
-def answer(key, now=None, tab=None):
-    """compute() for a session key, or None when there is no usable state file."""
+def answer(key, now=None, tab=None, hours=24):
+    """compute() for a session key, or None when there is no usable state file. `hours`: the line's range."""
     state = load(key)
-    return None if state is None else compute(state, now, tab)
+    return None if state is None else compute(state, now, tab, hours)
 
 
 def chip(key):
