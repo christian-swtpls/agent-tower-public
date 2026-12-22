@@ -90,7 +90,7 @@
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
     <dt>S</dt><dd>Switch tmux session</dd>
-    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends. Holding Space in the terminal talks too: letting go sends after 2 s, Esc cancels</dd>
+    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends. Holding Space in the terminal talks too: letting go sends after 1 s, Esc cancels</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: hold Space to talk (let go to stop), or press the mic (or hold the mouse on the box) to speak hands-free; Enter opens the tab.</p>
@@ -2155,12 +2155,13 @@
     }
   }, true)
   // Hold Space in a terminal tab to talk (walkie-talkie), like holding Control + Option + V: held 400 ms, Space
-  // starts listening; letting go sends what was said to this tab's agent after 2 s (Esc cancels; nothing heard: the
+  // starts listening; letting go sends what was said to this tab's agent after 1 s (Esc cancels; nothing heard: the
   // box just closes).
   // A tap still types a space: the press is held back and sent on release, or at once when another key follows
   // (fast typing rolls over Space), so nothing is lost or reordered. Computers only; phones keep their keyboards.
   let terminalSpace   // {at, timer, started} from Space down in the terminal to Space up
-  const RELEASE_SEND_MS = 2000   // after letting go: time to press Esc before the words are sent
+  const RELEASE_SEND_MS = 1000   // after letting go: time to press Esc (or Cancel) before the words are sent
+  const LAST_WORDS_MS = 1000   // after letting go: longest wait for the recogniser's last words before the countdown
   // Letting go of a hold (Space, or the mic on a phone) sends: wait for the recogniser's last words (they arrive
   // before it ends), then, after RELEASE_SEND_MS (Esc or Cancel stops it, Enter or Send skips it), send what the box
   // holds; nothing heard just closes it. A command said alone ("yes", "stop", …) has already acted.
@@ -2179,7 +2180,7 @@
       voicePanel.classList.add('is-counting')
       pendingSend = window.setTimeout(() => { pendingSend = 0; navigator.vibrate?.(30); sendVoice() }, RELEASE_SEND_MS)
     }
-    if (session) { session.whenEnded = finish; window.setTimeout(finish, 2500) }
+    if (session) { session.whenEnded = finish; window.setTimeout(finish, LAST_WORDS_MS) }
     voiceHint.textContent = 'Sending…'
     stopListening()
     if (!session) finish()
