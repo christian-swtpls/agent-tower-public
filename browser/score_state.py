@@ -102,6 +102,12 @@ def series(state, now, window=DAY_S, marks=None):
     card whose change it was; None for the window start)."""
     start = now - window
     latest: dict[str, float] = {}
+    # A card with no trajectory row (carried over from an earlier session, whose rows were cut) counts as it stands
+    # now over the whole window: otherwise the chart ends below the total shown above it.
+    seen = {ref for _, ref, _ in _points(state)}
+    for ref, card in (state.get("cards") or {}).items():
+        if ref not in seen and isinstance(card, dict):
+            latest[ref] = (_num(card.get("score")) or 0) - (_num(card.get("base")) or 0)
     out = []
     rest = []
     for ts, ref, score in _points(state):
