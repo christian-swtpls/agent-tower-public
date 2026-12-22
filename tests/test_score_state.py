@@ -174,3 +174,10 @@ def test_a_restarted_tab_counts_only_what_inherited_cards_gain():
     state = {"cards": {"app#1": {"score": 100, "base": 80}}, "trajectory": [[20, "app#1", 100]]}
     assert score_state.total(state) == 20
     assert score_state.series(state, now=30, window=100)[-1][1] == 20
+
+
+def test_cards_without_trajectory_rows_count_over_the_whole_window():
+    state = {"cards": {"app#1": {"score": 100}, "app#2": {"score": 40}}, "trajectory": [[50, "app#2", 40]]}
+    line = score_state.series(state, now=60, window=100)
+    assert line[-1][1] == score_state.total(state) == 140
+    assert line[0][1] == 100
