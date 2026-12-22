@@ -90,7 +90,7 @@
     <dt>\ / -</dt><dd>Split side by side / top and bottom</dd>
     <dt>W</dt><dd>Close this tab</dd>
     <dt>S</dt><dd>Switch tmux session</dd>
-    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends. Holding Space in the terminal does the same as holding V</dd>
+    <dt>V</dt><dd>Speak to this tab: hold to talk, or tap to start and stop; Enter or saying "send" sends. Holding Space in the terminal talks too: letting go sends after 2 s, Esc cancels</dd>
     <dt>/</dt><dd>This list</dd>
   </dl>
   <p class="phone-shortcuts-voice" hidden>In the new tab's prompt box: hold Space to talk (let go to stop), or press the mic (or hold the mouse on the box) to speak hands-free; Enter opens the tab.</p>
@@ -1942,6 +1942,8 @@
   let voice
   let voiceCommitted = ''
   let voiceKeyDown   // {at, started} while Control + Option + V is held
+  let pendingSend = 0   // the timer that sends after a Space hold is let go (see RELEASE_SEND_MS)
+  const cancelPendingSend = () => { window.clearTimeout(pendingSend); pendingSend = 0 }
   const normalise = phrase => phrase.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim()
   const voiceWindow = () => windows.find(window => window.active)
   const voiceOffView = () => document.body.classList.contains('chrome-mode') || document.body.classList.contains('web-mode')
@@ -1972,6 +1974,7 @@
     showVoice()
   }
   function closeVoice() {
+    cancelPendingSend()
     if (voice) { voice.wanted = false; voice.recognition.abort(); window.clearTimeout(voice.idle); voice = undefined }
     voiceCommitted = ''
     voiceHint.textContent = ''
@@ -2022,6 +2025,7 @@
         try { recognition.start(); return } catch {}
       }
       if (voice === session) { voice = undefined; showVoice() }
+      session.whenEnded?.()
     }
     try {
       recognition.start()
@@ -2071,6 +2075,7 @@
     render(data)
   }
   async function sendVoice() {
+    cancelPendingSend()
     const text = voiceBox.value.trim()
     if (!text) { voiceHint.textContent = 'Nothing to send yet.'; return }
     try {
@@ -2149,10 +2154,20 @@
     }
   }, true)
   // Hold Space in a terminal tab to talk (walkie-talkie), like holding Control + Option + V: held 400 ms, Space
-  // starts listening; letting go stops it and leaves the words in the voice box (Enter or saying "send" sends them).
+  // starts listening; letting go sends what was said to this tab's agent after 2 s (Esc cancels; nothing heard: the
+  // box just closes).
   // A tap still types a space: the press is held back and sent on release, or at once when another key follows
   // (fast typing rolls over Space), so nothing is lost or reordered. Computers only; phones keep their keyboards.
   let terminalSpace   // {at, timer, started} from Space down in the terminal to Space up
+  const RELEASE_SEND_MS = 2000   // after letting go: time to press Esc before the words are sent
+  window.addEventListener('keydown', event => {
+    if (!pendingSend || event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    speechLog('release send cancelled')
+    closeVoice()
+    flashStatus('Cancelled: nothing sent')
+  }, true)
   const sendSpace = () => window.term?.input(' ', true)
   window.addEventListener('keydown', event => {
     if (terminalSpace) {
@@ -2182,8 +2197,23 @@
     clearTimeout(hold.timer)
     if (!hold.started) { sendSpace(); return }
     speechLog('terminal space released', { ms: Math.round(performance.now() - hold.at) })
+    // Letting go sends: wait for the recogniser's last words (they arrive before it ends), then send what the box
+    // holds, or close it if nothing was heard. A command said alone ("yes", "stop", …) has already acted.
+    const session = voice
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      if (voicePanel.hidden) return
+      if (!voiceBox.value.trim()) { closeVoice(); return }
+      // A short grace period first: Esc cancels (and never reaches the agent), Enter sends at once.
+      voiceHint.textContent = `Sending in ${RELEASE_SEND_MS / 1000} s · Esc cancels · Enter sends now`
+      pendingSend = window.setTimeout(() => { pendingSend = 0; sendVoice() }, RELEASE_SEND_MS)
+    }
+    if (session) { session.whenEnded = finish; window.setTimeout(finish, 2500) }
+    voiceHint.textContent = 'Sending…'
     stopListening()
-    voiceBox.focus({ preventScroll: true })
+    if (!session) finish()
   }, true)
   window.addEventListener('blur', () => {
     if (!terminalSpace) return
