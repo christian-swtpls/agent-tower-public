@@ -62,6 +62,12 @@ body.phone-compact .phone-status-row {
   position: fixed; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 5; max-width: calc(100vw - 24px);
   min-height: 48px; border: 1px solid #3c424c; border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008;
 }
+/* Padding and border count inside the max width (else the pill ran 6px off the left edge), and a message may take two
+   lines rather than be cut short. */
+body.phone-compact .phone-status-row { box-sizing: border-box; }
+body.phone-compact .phone-tabs-status { white-space: normal; overflow-wrap: break-word; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+body.phone-compact .phone-tabs-status:empty { display: none; }
 body.phone-compact .phone-status-bell { display: none; }
 
 /* Sheets: the session grid and the machine. Full height on a phone. */

@@ -259,8 +259,11 @@
   let statusTimer = 0
   let missedRefreshes = 0
   // kind: info (fades), ok (fades, green), busy (stays: work in progress), error (stays, ✕), listening (stays).
+  // The browser's own words for "the request never got an answer" (Chrome, Firefox, Safari).
+  const NETWORK_ERRORS = /^(Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed)$/
   function setStatus(text, kind = 'info', fadeMs = STATUS_FADE_MS) {
     window.clearTimeout(statusTimer)
+    if (NETWORK_ERRORS.test(text)) text = "Can't reach the tower. Try again"
     status.textContent = text
     statusRow.dataset.kind = text ? kind : ''
     statusRow.classList.toggle('has-message', Boolean(text))
