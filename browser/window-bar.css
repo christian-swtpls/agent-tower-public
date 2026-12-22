@@ -567,7 +567,12 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   border: 0; border-top: 1px solid #353a43;
 }
 .tabs-side .phone-status-row:not(.has-message):not(.is-reconnecting) { justify-content: center; }
-.tabs-side .phone-tabs-status { white-space: normal; overflow-wrap: anywhere; flex: 1; }
+.tabs-side .phone-tabs-status { white-space: normal; overflow-wrap: break-word; flex: 1; }
+/* A message gets its own line above the buttons (with its ✕ beside it): squeezed in with them it got ~40px and broke
+   between letters. */
+.tabs-side .phone-status-row.has-message { flex-wrap: wrap; row-gap: 4px; }
+.tabs-side .phone-status-row.has-message .phone-tabs-status { order: -2; flex: 1 1 calc(100% - 40px); }
+.tabs-side .phone-status-row.has-message .phone-status-close { order: -1; }
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
 .tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
