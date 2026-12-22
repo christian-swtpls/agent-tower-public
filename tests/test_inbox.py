@@ -131,7 +131,7 @@ def test_bar_shows_the_most_urgent_state_and_marks_the_viewed_tab_read(monkeypat
                "tool": ""}})
     monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ["%1", "%2"], "@2": ["%3"]})
     assert window_bar.tab_state("s", "@1") == {"state": "working", "background": False, "line": "Ship it?", "unread": True,
-                                               "questions": None, "drafts": None, "dagu": None, "agent": True, "keys": ["b"],
+                                               "questions": None, "drafts": None, "dagu": None, "signin": None, "agent": True, "keys": ["b"],
                                                "tools": 2, "subagents": 1, "shell": False, "running": [], "doing": "⚙ Bash pytest"}
     assert window_bar.tab_state("s", "@2")["line"] == "Permission: rm x"
 
