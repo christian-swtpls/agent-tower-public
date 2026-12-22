@@ -1943,7 +1943,7 @@
   let voiceCommitted = ''
   let voiceKeyDown   // {at, started} while Control + Option + V is held
   let pendingSend = 0   // the timer that sends after a Space hold is let go (see RELEASE_SEND_MS)
-  const cancelPendingSend = () => { window.clearTimeout(pendingSend); pendingSend = 0 }
+  const cancelPendingSend = () => { window.clearTimeout(pendingSend); pendingSend = 0; voicePanel.classList.remove('is-counting') }
   const normalise = phrase => phrase.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim()
   const voiceWindow = () => windows.find(window => window.active)
   const voiceOffView = () => document.body.classList.contains('chrome-mode') || document.body.classList.contains('web-mode')
@@ -2120,7 +2120,8 @@
     perform(active.id, 'new', { agent: 'claude', ...(prompt ? { prompt } : {}) })
   }
 
-  sessionMic.addEventListener('click', () => {
+  sessionMic.addEventListener('click', event => {
+    if (event.detail > 0) return   // a pointer: handled on pointerdown / pointerup above
     if (voice) stopListening()
     else startListening()
   })
@@ -2160,6 +2161,61 @@
   // (fast typing rolls over Space), so nothing is lost or reordered. Computers only; phones keep their keyboards.
   let terminalSpace   // {at, timer, started} from Space down in the terminal to Space up
   const RELEASE_SEND_MS = 2000   // after letting go: time to press Esc before the words are sent
+  // Letting go of a hold (Space, or the mic on a phone) sends: wait for the recogniser's last words (they arrive
+  // before it ends), then, after RELEASE_SEND_MS (Esc or Cancel stops it, Enter or Send skips it), send what the box
+  // holds; nothing heard just closes it. A command said alone ("yes", "stop", …) has already acted.
+  function sendAfterRelease() {
+    const session = voice
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      if (voicePanel.hidden) return
+      if (!voiceBox.value.trim()) { closeVoice(); return }
+      voiceHint.textContent = touchScreen.matches
+        ? `Sending in ${RELEASE_SEND_MS / 1000} s · tap Cancel to stop`
+        : `Sending in ${RELEASE_SEND_MS / 1000} s · Esc cancels · Enter sends now`
+      voicePanel.style.setProperty('--send-ms', `${RELEASE_SEND_MS}ms`)
+      voicePanel.classList.add('is-counting')
+      pendingSend = window.setTimeout(() => { pendingSend = 0; navigator.vibrate?.(30); sendVoice() }, RELEASE_SEND_MS)
+    }
+    if (session) { session.whenEnded = finish; window.setTimeout(finish, 2500) }
+    voiceHint.textContent = 'Sending…'
+    stopListening()
+    if (!session) finish()
+  }
+  // Phone: hold the mic in the floating bar to talk, lift to send (as holding Space). Listening starts on touch,
+  // inside the gesture (iPhone Safari allows the microphone only there); a press under 300 ms is a tap and keeps
+  // today's hands-free mode, which the next tap stops.
+  const MIC_HOLD_MS = 300
+  // Pointers are handled here in full (a phone does not always follow a tap with a click); the click handler below
+  // is only for the keyboard.
+  let micHold   // {at, id} while a finger (or the mouse) is down on the mic
+  let micStopOnUp   // the pointer id of a press that began while listening: lifting it stops (a tap that stops)
+  sessionMic.addEventListener('pointerdown', event => {
+    if (micHold || (event.pointerType === 'mouse' && event.button !== 0)) return
+    if (voice) { micStopOnUp = event.pointerId; return }
+    if (!startListening()) return
+    micHold = { at: performance.now(), id: event.pointerId }
+    try { sessionMic.setPointerCapture(event.pointerId) } catch {}
+    sessionMic.classList.add('is-holding')
+    voiceHint.textContent = 'Listening · let go to send'
+    speechLog('mic pressed', event.pointerType)
+  })
+  const endMicHold = (event, cancelled) => {
+    if (micStopOnUp === event.pointerId) { micStopOnUp = undefined; if (!cancelled) stopListening(); return }
+    if (!micHold || event.pointerId !== micHold.id) return
+    const held = performance.now() - micHold.at
+    micHold = undefined
+    sessionMic.classList.remove('is-holding')
+    speechLog('mic released', { ms: Math.round(held), cancelled })
+    if (held < MIC_HOLD_MS) { voiceHint.textContent = voiceHelp; return }   // a tap: keep listening, hands-free
+    if (cancelled) { stopListening(); return }   // the system took the touch: keep the words, send nothing
+    sendAfterRelease()
+  }
+  sessionMic.addEventListener('pointerup', event => endMicHold(event, false))
+  sessionMic.addEventListener('pointercancel', event => endMicHold(event, true))
+  sessionMic.addEventListener('contextmenu', event => event.preventDefault())   // no long-press menu
   window.addEventListener('keydown', event => {
     if (!pendingSend || event.key !== 'Escape') return
     event.preventDefault()
@@ -2197,23 +2253,7 @@
     clearTimeout(hold.timer)
     if (!hold.started) { sendSpace(); return }
     speechLog('terminal space released', { ms: Math.round(performance.now() - hold.at) })
-    // Letting go sends: wait for the recogniser's last words (they arrive before it ends), then send what the box
-    // holds, or close it if nothing was heard. A command said alone ("yes", "stop", …) has already acted.
-    const session = voice
-    let done = false
-    const finish = () => {
-      if (done) return
-      done = true
-      if (voicePanel.hidden) return
-      if (!voiceBox.value.trim()) { closeVoice(); return }
-      // A short grace period first: Esc cancels (and never reaches the agent), Enter sends at once.
-      voiceHint.textContent = `Sending in ${RELEASE_SEND_MS / 1000} s · Esc cancels · Enter sends now`
-      pendingSend = window.setTimeout(() => { pendingSend = 0; sendVoice() }, RELEASE_SEND_MS)
-    }
-    if (session) { session.whenEnded = finish; window.setTimeout(finish, 2500) }
-    voiceHint.textContent = 'Sending…'
-    stopListening()
-    if (!session) finish()
+    sendAfterRelease()
   }, true)
   window.addEventListener('blur', () => {
     if (!terminalSpace) return
