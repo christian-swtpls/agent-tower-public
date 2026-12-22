@@ -50,7 +50,7 @@ def test_total_is_the_cards_minus_idle_and_a_missing_beat():
 
 
 def test_series_starts_at_the_window_start_and_follows_each_change():
-    state = {"beat": True, "ref": "app#1", "idle_steps": 1, "cards": {"app#1": {"score": 40}, "app#2": {"score": 100}},
+    state = {"beat": True, "ref": "app#1", "idle_steps": 1, "cards": {"app#2412": {"score": 40}, "backend#3013": {"score": 100}},
              "trajectory": STATE["trajectory"]}
     line = score_state.series(state, NOW)
     # before the window: app#2412 10 + backend#3013 60 = 70, minus the idle step of now
@@ -58,7 +58,7 @@ def test_series_starts_at_the_window_start_and_follows_each_change():
 
 
 def test_series_has_one_point_per_timestamp_group_change():
-    state = {"beat": True, "cards": {}, "trajectory": [[NOW - 2 * H, "a#1", 10], [NOW - 1 * H, "a#1", 10], [NOW - H // 2, "a#2", 5]]}
+    state = {"beat": True, "cards": {"a#1": {}, "a#2": {}}, "trajectory": [[NOW - 2 * H, "a#1", 10], [NOW - 1 * H, "a#1", 10], [NOW - H // 2, "a#2", 5]]}
     line = score_state.series(state, NOW)
     assert line == [[NOW - 24 * H, 0], [NOW - 2 * H, 10], [NOW - H // 2, 15]]   # an unchanged total adds no point
 
@@ -157,3 +157,14 @@ def test_a_range_picks_the_window_and_each_point_says_what_made_it(state_dir):
     hour = score_state.answer("s1", NOW, hours=1)
     assert len(hour["series"]) == 1 and hour["series"][0][0] == NOW - H   # nothing changed in the last hour
     assert score_state.answer("s1", NOW, hours=5)["hours"] == 24   # only the panel's ranges
+
+
+def test_promotion_refs_link_to_the_pr():
+    assert score_state.card_ref("app-pr#2665") == ("lola-market-app PR #2665",
+                                                   "https://github.com/lola-market-team/lola-market-app/pull/2665")
+
+
+def test_a_dropped_card_leaves_the_chart_too():
+    state = {"cards": {"app-pr#1": {"score": 100}}, "trajectory": [[10, "app#9", 50], [20, "app-pr#1", 100]]}
+    pts = score_state.series(state, now=30, window=100)
+    assert pts[-1][1] == score_state.total(state) == 100
