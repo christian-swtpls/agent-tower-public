@@ -12,6 +12,7 @@ measures, and sizes are kept for FOLDER_KEEP_S.
 """
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -31,6 +32,8 @@ DU_TIMEOUT_S = 180
 HERTZ = os.sysconf("SC_CLK_TCK")
 CHROME_PORT = urlsplit(tab_owners.CDP).port
 CHROME_FLAG = re.compile(rf"--remote-debugging-port={CHROME_PORT}(?!\d)")
+TOWER_HOME = Path(os.environ.get("AGENT_TOWER_HOME") or Path.home() / ".local/share/agent-tower")
+DAGU_RUN = re.compile(r"\bdagu\b.*\bstart\b.*--run-id=([\w-]+)")
 
 
 def cpu_total():
@@ -79,6 +82,32 @@ def inherited_pane(pid, server):
     if len(parts) < 3 or parts[-2].decode("utf-8", "replace") != str(server):
         return None
     return env.get(b"TMUX_PANE", b"").decode("utf-8", "replace") or None
+
+
+def dagu_panes(procs, home=TOWER_HOME):
+    """pid -> tmux pane of the session that started that Dagu run (`agent-tower dagu open --start`).
+
+    Dagu's server starts every run, so a run descends from no pane and has no TMUX_PANE: without this a workflow's
+    tests and builds land in "everything else". The run id is on the `dagu start` command line; dagu.db knows the
+    session, tower.db its pane."""
+    runs = {}
+    for pid in procs:
+        if m := DAGU_RUN.search(command_line(pid)):
+            runs[pid] = m.group(1)
+    if not runs:
+        return {}
+    try:
+        with sqlite3.connect(f"file:{home / 'dagu.db'}?mode=ro", uri=True, timeout=1) as d, \
+                sqlite3.connect(f"file:{home / 'tower.db'}?mode=ro", uri=True, timeout=1) as t:
+            marks = ",".join("?" * len(runs))
+            session = dict(d.execute(f"SELECT run_id, session_key FROM dagu_panels WHERE run_id IN ({marks})",
+                                     list(set(runs.values()))).fetchall())
+            keys = list(set(session.values()))
+            pane = dict(t.execute(f"SELECT key, tmux_pane FROM agents WHERE key IN ({','.join('?' * len(keys))})",
+                                  keys).fetchall()) if keys else {}
+    except sqlite3.Error:
+        return {}
+    return {pid: pane.get(session.get(run)) for pid, run in runs.items() if pane.get(session.get(run))}
 
 
 def working_dir(pid):
@@ -131,8 +160,9 @@ def usage(panes, server):
         elapsed = max(1, machine[1] - before[1][1])   # jiffies of all cores together, so a row's % is of the machine
         by_pane = {pane: window for window, pane, _ in panes}
         chrome = {pid for pid in procs if CHROME_FLAG.search(command_line(pid)) and "--type=" not in command_line(pid)}
+        runs = dagu_panes(procs)
         owner = assign(procs, {pid: window for window, _, pid in panes}, chrome,
-                       lambda pid: by_pane.get(inherited_pane(pid, server)))
+                       lambda pid: by_pane.get(inherited_pane(pid, server) or runs.get(pid)))
         rows, dirs = {}, {}
         for pid, (_, start, jiffies) in procs.items():
             row = rows.setdefault(owner[pid], {"cpu": 0.0, "mem_kb": 0})

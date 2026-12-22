@@ -105,3 +105,25 @@ def test_other_workspaces_are_one_row_without_names(monkeypatch):
     assert seen["rest"] == {"cpu": 14.0, "mem_gb": 2.5}
     assert seen["folders"] == [{"path": "~/r", "gb": 2.0, "cache": False, "tabs": ["build"]}] and seen["disk_rest_gb"] == 8.0
     assert asked == [{"@1": {"/r"}}] and "secret-project" not in str(seen)
+
+
+def test_a_dagu_run_counts_for_the_tab_that_started_it(monkeypatch, tmp_path):
+    import sqlite3
+    with sqlite3.connect(tmp_path / "dagu.db") as d:
+        d.execute("CREATE TABLE dagu_panels(session_key TEXT, run_id TEXT)")
+        d.execute("INSERT INTO dagu_panels VALUES ('s1', 'run1')")
+    with sqlite3.connect(tmp_path / "tower.db") as t:
+        t.execute("CREATE TABLE agents(key TEXT, tmux_pane TEXT)")
+        t.execute("INSERT INTO agents VALUES ('s1', '%7')")
+    lines = {10: "dagu start-all --port 1", 11: "/x/bin/dagu start --params-stdin -q --run-id=run1 --source-file=g.yaml",
+             12: "/x/bin/dagu start -q --run-id=other", 13: "node test.js"}
+    monkeypatch.setattr(tab_load, "command_line", lambda pid: lines.get(pid, ""))
+    procs = {10: (1, 0, 0), 11: (10, 0, 0), 12: (10, 0, 0), 13: (11, 0, 0)}
+    assert tab_load.dagu_panes(procs, home=tmp_path) == {11: "%7"}   # a run no session opened stays unowned
+    owner = tab_load.assign(procs, {}, set(), lambda pid: {"%7": "@3"}.get(tab_load.dagu_panes(procs, home=tmp_path).get(pid)))
+    assert owner[13] == "@3" and owner[11] == "@3" and owner[10] is None and owner[12] is None
+
+
+def test_dagu_panes_without_databases_is_empty(monkeypatch, tmp_path):
+    monkeypatch.setattr(tab_load, "command_line", lambda pid: "dagu start --run-id=r")
+    assert tab_load.dagu_panes({1: (0, 0, 0)}, home=tmp_path) == {}
