@@ -35,7 +35,7 @@
   const current = () => signins(tab).find(s => !closed.has(keyOf(s))) ?? null
   const title = s => {
     const c = s.caption || ''
-    const kind = /google|gcloud/i.test(c) ? 'Google' : /github/i.test(c) ? 'GitHub' : /directus/i.test(c) ? 'Directus' : ''
+    const kind = /google|gcloud/i.test(c) ? 'Google' : /github/i.test(c) ? 'GitHub' : /directus/i.test(c) ? 'Directus' : /\baws\b/i.test(c) ? 'AWS' : ''
     return kind ? `${kind} sign-in` : 'Sign-in'
   }
   const left = s => {
@@ -119,12 +119,33 @@
       const field = make('input', { id: 'signin-paste', className: 'signin-input', autocomplete: 'off', spellcheck: false,
         placeholder: 'Paste the code here' })
       field.setAttribute('autocapitalize', 'off')
-      const send = make('button', { type: 'submit', className: 'questions-go', disabled: state === 'sending' },
-        state === 'sending' ? 'Sending…' : 'Send code')
+      // One button: with the field empty it pastes from the clipboard and sends ("Paste code"); with text typed in, it
+      // sends that. A paste into the field sends at once, so there is nothing to press after it.
+      const canRead = Boolean(navigator.clipboard?.readText)
+      const send = make('button', { type: 'submit', className: 'questions-go', disabled: state === 'sending' })
+      const label = () => {
+        send.textContent = state === 'sending' ? 'Sending…' : field.value.trim() || !canRead ? 'Send code' : 'Paste code'
+      }
+      label()
+      field.addEventListener('input', event => {
+        if (event.inputType === 'insertFromPaste' && field.value.trim()) act(s, 'paste', field.value.trim())
+        else label()
+      })
       const form = make('form', { className: 'signin-paste' }, field, send)
-      form.addEventListener('submit', event => {
+      form.addEventListener('submit', async event => {
         event.preventDefault()
-        if (field.value.trim()) act(s, 'paste', field.value.trim())
+        if (field.value.trim()) return act(s, 'paste', field.value.trim())
+        if (!canRead) return field.focus()
+        try {
+          const text = (await navigator.clipboard.readText()).trim()
+          if (text) return act(s, 'paste', text)
+          note = 'The clipboard is empty: copy the code on the sign-in page first.'
+        } catch {
+          note = 'Reading the clipboard is blocked here: press and hold the field, then Paste.'
+        }
+        state = 'failed'
+        render()
+        panel.querySelector('#signin-paste')?.focus()
       })
       body.append(make('section', {}, step(n++, 'Paste the code the page shows'),
         // The sign-in's own hint says what to paste (aws: always a code); without one, gcloud's rule.
