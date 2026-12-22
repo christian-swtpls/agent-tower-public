@@ -377,7 +377,6 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 .phone-tabs button { box-shadow: var(--tab-state, 0 0 #0000), var(--tab-ring, 0 0 #0000), var(--tab-cover, 0 0 #0000); }
 .phone-tabs button.phone-tab-needs-input { --tab-state: inset 0 3px 0 #f5d547; }
 .phone-tabs button.phone-long-wait { --tab-state: inset 0 3px 0 #ff5c57; }
-.phone-tabs button.phone-tab-unread { --tab-state: inset 0 3px 0 #ffffff; }
 .phone-tabs button.phone-tab-needs-input .phone-tab-dot { width: 10px; height: 10px; }
 .phone-tabs button.phone-tab-working .phone-tab-dot {
   display: inline-block;
@@ -495,9 +494,9 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 }
 .phone-tabs button .phone-tab-group-chip:hover { filter: brightness(1.12); }
 .phone-tabs button[aria-current] .phone-tab-group-chip { box-shadow: 0 0 0 1px #20291a66; }
-.phone-tabs button .phone-tab-group-chip:is(.phone-tab-needs-input, .phone-tab-working, .phone-tab-unread)::after {
+.phone-tabs button .phone-tab-group-chip:is(.phone-tab-needs-input, .phone-tab-working)::after {
   content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%;
-  box-shadow: 0 0 0 2px #181b20; background: #ffffff;
+  box-shadow: 0 0 0 2px #181b20;
 }
 .phone-tabs button .phone-tab-group-chip.phone-tab-working::after { background: #7fb3ff; }
 .phone-tabs button .phone-tab-group-chip.phone-tab-needs-input::after { background: #f5d547; }
@@ -578,10 +577,11 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
 .tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
-/* The state bar is a short upright mark inside the tab's left edge. */
-.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait, .phone-tab-unread) { position: relative; --tab-state: 0 0 #0000; }
-.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait, .phone-tab-unread):not(.phone-tab-home)::after {
-  content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: #ffffff;
+/* The state bar is a short upright mark inside the tab's left edge: yellow needs input, red waiting long. (No bar
+   for unread: its bold name is enough.) */
+.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait) { position: relative; --tab-state: 0 0 #0000; }
+.tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait):not(.phone-tab-home)::after {
+  content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px;
 }
 .tabs-side .phone-tabs button.phone-tab-needs-input:not(.phone-tab-home)::after { background: #f5d547; }
 .tabs-side .phone-tabs button.phone-long-wait:not(.phone-tab-home)::after { background: #ff5c57; }
