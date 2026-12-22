@@ -69,6 +69,12 @@ body.phone-compact .phone-tabs-status { white-space: normal; overflow-wrap: brea
   -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 body.phone-compact .phone-tabs-status:empty { display: none; }
 body.phone-compact .phone-status-bell { display: none; }
+/* The terminal ends above the floating buttons, so they never cover its last lines (tmux's status line, the agent's
+   prompt). */
+body.phone-compact:has(.phone-terminal-mic:not([hidden])) #terminal-container {
+  margin-bottom: calc(max(14px, env(safe-area-inset-bottom)) + 54px);
+}
+body.phone-compact:has(.phone-terminal-mic:not([hidden])) { background: #181b20; }   /* the strip under it */
 
 /* Sheets: the session grid and the machine. Full height on a phone. */
 .pb-sheet {
