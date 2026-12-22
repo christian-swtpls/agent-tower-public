@@ -1431,7 +1431,7 @@
     if (recognition) return stopListening()
     const f = asking[job.name] ??= {}
     const r = new SpeechRec()
-    r.lang = navigator.language || 'en-US'
+    r.lang = 'en-US'   // always English, like the new-tab box
     r.interimResults = true
     r.continuous = true
     const before = (f.text || '').trim()
