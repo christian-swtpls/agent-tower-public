@@ -1589,6 +1589,18 @@ def pane_layout(session, window):
     return {"panes": found, "top_rows": 1 if status.endswith("|top") and not status.startswith("off") else 0}
 
 
+def quick_select(session, target):
+    """Switch tabs without rebuilding the tab list (the slow part under load): the page has already shown the switch
+    and refreshes the list itself. No WINDOW_ACTION_LOCK, so it never queues behind a slow action."""
+    if not isinstance(target, str) or not re.fullmatch(r"@\d+", target):
+        return HTTPStatus.BAD_REQUEST, {"error": "Choose a tab."}
+    try:
+        run_tmux("select-window", "-t", f"={session}:{target}")
+    except subprocess.CalledProcessError:
+        return HTTPStatus.NOT_FOUND, {"error": "That tab is no longer available."}
+    return HTTPStatus.OK, {"selected": target}
+
+
 def apply_window_action(session, current, payload):
     action, target = payload.get("action", "select"), payload.get("window")
     position = next((index for index, window in enumerate(current) if window["id"] == target), None)
@@ -2411,6 +2423,9 @@ def handler(default_session, origin):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
             try:
+                if payload.get("action") == "select" and payload.get("quick"):
+                    self.send(*quick_select(resolve_session(payload.get("session"), default_session), payload.get("window")))
+                    return
                 with WINDOW_ACTION_LOCK:
                     session = resolve_session(payload.get("session"), default_session)
                     status, result = apply_window_action(session, windows(session), payload)

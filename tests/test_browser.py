@@ -1632,3 +1632,19 @@ def test_load_history_samples_every_20_s_for_an_hour(monkeypatch):
     assert all(b["t"] - a["t"] >= window_bar.LOAD_EVERY_S for a, b in zip(samples, samples[1:]))
     assert samples[-1]["t"] - samples[0]["t"] <= window_bar.LOAD_KEEP_S
     assert samples[-1] == {"t": 1000 + 3980, "cpu": 10, "mem": 20, "disk": 30}
+
+
+def test_quick_select_switches_without_the_tab_list(monkeypatch):
+    calls = []
+    def fake(*args):
+        calls.append(args)
+        if args[-1] == "=s:@404":
+            raise window_bar.subprocess.CalledProcessError(1, "tmux")
+        return ""
+    monkeypatch.setattr(window_bar, "run_tmux", fake)
+    monkeypatch.setattr(window_bar, "windows", lambda *a, **k: pytest.fail("quick select must not rebuild the tab list"))
+    assert window_bar.quick_select("s", "@2") == (HTTPStatus.OK, {"selected": "@2"})
+    assert ("select-window", "-t", "=s:@2") in calls
+    assert window_bar.quick_select("s", "@404")[0] == HTTPStatus.NOT_FOUND
+    for bad in (None, "2", "@2;kill-server", "=s:@2"):
+        assert window_bar.quick_select("s", bad)[0] == HTTPStatus.BAD_REQUEST
