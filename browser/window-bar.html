@@ -1630,6 +1630,10 @@
   mic.append(TowerIcons.icon('mic'))
   const voiceField = newForm.querySelector('.phone-tab-voice-field')
   const listeningHint = '🎤 Listening… tap the mic or the box to stop'
+  // Speech steps go to the server's client log (always: a few lines per use), so a failure on someone's device can
+  // be read back in ~/.local/share/browser-tmux/client-log.txt.
+  const speechLog = (...parts) => fetch('/client-log', { method: 'POST', keepalive: true,
+    body: `speech ${parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join(' ')}` }).catch(() => {})
   let listening   // the running session (see startSpeech) while the microphone is on
   let lastSession   // the latest session, which may still send its last words after it was stopped
   const speechErrors = {
@@ -1661,6 +1665,7 @@
   }
   function stopSpeech() {
     if (!listening) return
+    speechLog('stop')
     const session = listening
     listening = undefined
     session.recognition.stop()   // its last words still arrive, if the box is untouched (see onresult)
@@ -1669,7 +1674,7 @@
   }
   // `caret`: where the words go ([start, end] of the text they replace); by default the box's selection.
   function startSpeech(caret) {
-    if (listening || !speechOffered()) return
+    if (listening || !speechOffered()) { speechLog('start skipped', { listening: Boolean(listening), offered: speechOffered() }); return }
     if (lastSession && !lastSession.ended) { lastSession.ended = true; lastSession.recognition.abort() }
     const recognition = new Recognition()
     recognition.lang = 'en-US'   // always English: navigator.language picked German on some devices
@@ -1716,10 +1721,15 @@
       newName.dispatchEvent(new Event('input'))
       if (listening === session) { newHint.hidden = false; TowerIcons.set(newHint, session.hint ?? listeningHint) }
     }
+    recognition.onstart = () => speechLog('recogniser started', recognition.lang)
+    recognition.onaudiostart = () => speechLog('audio started')
+    recognition.onspeechstart = () => speechLog('speech heard')
     recognition.onerror = event => {
+      speechLog('error', event.error, event.message || '')
       if (listening === session && speechErrors[event.error]) feedback.textContent = speechErrors[event.error]
     }
     recognition.onend = () => {
+      speechLog('recogniser ended', { stillListening: listening === session })
       session.ended = true
       if (listening !== session) return
       listening = undefined   // it stopped by itself (silence, a time limit, an error)
@@ -1729,7 +1739,9 @@
     }
     try {
       recognition.start()
-    } catch {
+      speechLog('start called', { lang: recognition.lang, activation: navigator.userActivation?.isActive })
+    } catch (error) {
+      speechLog('start threw', String(error))
       feedback.textContent = 'Speech input could not start.'
       return
     }
@@ -1768,6 +1780,7 @@
       if (!spaceHold) return
       clearTimeout(spaceHold.timer)
       const { started } = spaceHold
+      speechLog('space hold ended', { started, ms: Math.round(performance.now() - spaceHold.at) })
       spaceHold = undefined
       if (started) stopSpeech()
     }
@@ -1775,13 +1788,15 @@
       if (event.code !== 'Space') { if (spaceHold && !spaceHold.started) endSpaceHold(); return }
       if (spaceHold) { if (event.repeat || spaceHold.started) event.preventDefault(); return }
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-      if (listening || !speechOffered()) return
+      if (listening || !speechOffered()) { speechLog('space down ignored', { listening: Boolean(listening), offered: speechOffered() }); return }
       const hold = spaceHold = {
+        at: performance.now(),
         value: newName.value,
         caret: [newName.selectionStart ?? newName.value.length, newName.selectionEnd ?? newName.value.length],
       }
       hold.timer = setTimeout(() => {
         if (spaceHold !== hold) return
+        speechLog('space held 400 ms: starting')
         newName.value = hold.value
         newName.setSelectionRange(...hold.caret)
         newName.dispatchEvent(new Event('input'))
