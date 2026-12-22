@@ -499,8 +499,11 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-job-focusons { margin: 6px 0 4px 28px; }
 
 /* ---- focuson cards (Waiting on you) ---- */
-.tc-cards { column-width: 420px; column-gap: 14px; margin-top: 10px; }
-.tc-card { break-inside: avoid; display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px;
+/* A grid, not CSS columns: columns split an open menu (mute, more) at the column's bottom and move the rest to the
+   next column, so it showed cut off at the card's edge. Cards in a row start at the top; the card's margin is the row gap. */
+.tc-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); column-gap: 14px;
+  align-items: start; margin-top: 10px; }
+.tc-card { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px;
   padding: 12px 14px 10px; border: 1px solid #3a3f4b; border-left: 3px solid #e3b341; border-radius: 10px;
   background: #1d2026; }
 .tc-card-new { border-left-color: #f0c94a; box-shadow: 0 0 0 1px rgba(240, 201, 74, .25); }
