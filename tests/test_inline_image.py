@@ -125,7 +125,7 @@ def test_viewers_only_counts_sixel_clients_on_this_window(monkeypatch):
 def test_page_turns_on_sixel(monkeypatch, tmp_path):
     sys.path.insert(0, str(ROOT / "browser"))
     import window_bar
-    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "web-tabs.js", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
+    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "web-tabs.js", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
                  "chrome-window.js", "device-tabs.js", "tower-control.js"):
         (tmp_path / name).write_text("")
     (tmp_path / "terminal.html").write_text('<html><head></head><body><script>o={enableSixel:!1,x:1}</script>'
@@ -156,7 +156,7 @@ def test_page_keeps_reconnecting_after_a_socket_error(monkeypatch, tmp_path):
     """A phone closes the socket with an error first; ttyd would then wait for Enter instead of reconnecting."""
     sys.path.insert(0, str(ROOT / "browser"))
     import window_bar
-    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "web-tabs.js", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
+    for name in ("window-bar.html", "window-bar.css", "chrome-window.css", "device-tabs.css", "tower-control.css", "web-tabs.css", "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "web-tabs.js", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
                  "chrome-window.js", "device-tabs.js", "tower-control.js"):
         (tmp_path / name).write_text("")
     ttyd = ('t(g(e,"error",(()=>this.doReconnect=!1)));'

@@ -113,6 +113,12 @@ def main(argv: list[str] | None = None) -> int:
                    "(or the link), l + Enter the link. Not for scripts that read the terminal themselves")
     p.add_argument("--hint", default="", help="a line under the links (what the user should do next)")
     p.add_argument("--footer", default="", help="more lines under it")
+    p.add_argument("--paste", action="store_true", help="with --hold: the command reads a code typed into this "
+                   "terminal; the browser's sign-in panel gets a field that types it here")
+    p.add_argument("--panel-window", default="", help="with --hold: the tmux window (@id) whose tab shows the "
+                   "browser's sign-in panel (default $AGENT_TOWER_SIGNIN_WINDOW, else this pane's); given, it holds "
+                   "even where no client can draw images")
+    p.add_argument("--svg", action="store_true", help="no panel: print the QR code of URL as SVG")
     p.add_argument("--copy", metavar="TEXT", help="no panel: put TEXT on the clipboard of the user's device")
     p = sub.add_parser("notify", help="push a notification to the browser terminal's notification devices")
     p.add_argument("message")
@@ -372,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "qr":
         from . import qr_panel
         return qr_panel.main(args.url, args.caption, args.code, args.local_url, args.hold, args.keys, args.hint,
-                             args.footer, args.copy)
+                             args.footer, args.copy, args.paste, args.panel_window, args.svg)
     elif args.cmd == "image":
         from . import inline_image
         return inline_image.main(args.file, args.cols, args.check, args.hold, args.caption)

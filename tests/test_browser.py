@@ -625,14 +625,69 @@ def test_a_pane_can_ask_for_the_user_with_needs_you(monkeypatch):
     monkeypatch.setattr(window_bar, "tower_panes", lambda: ({"%1": 30}, {}))
     monkeypatch.setattr(window_bar, "_pane_info", {})
     monkeypatch.setattr(window_bar, "_asking_since", {})
-    rows = {"list-panes -a": "%1\t\n%7\t paste the code   in the browser \n%8\t  \n"}
+    rows = {"list-panes -a": "%1\t@1\t\t\n%7\t@2\t paste the code   in the browser \t\n%8\t@3\t  \t\n"}
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows.get(" ".join(args[:2]), "%7\t@2\n%1\t@1\n"))
     monkeypatch.setattr(window_bar, "_window_panes_cache", (0.0, None, {}))
     waiting = window_bar.panes_needing_input()
     assert set(waiting) == {"%1", "%7"} and waiting["%1"] == 30           # agents' waits stay, %8 is blank
     assert window_bar.tab_state("s", "@2")["line"] == "⏳ paste the code in the browser"
-    rows["list-panes -a"] = "%7\t\n"                                       # unset: no longer waiting
+    rows["list-panes -a"] = "%7\t@2\t\t\n"                                 # unset: no longer waiting
     assert "%7" not in window_bar.panes_needing_input() and not window_bar._asking_since
+
+
+def _signin(**extra):
+    return json.dumps({"url": "https://accounts.google.com/o/oauth2/auth?x=1", "caption": "Google sign-in", "since": 100,
+                       "pid": 1, **extra})
+
+
+def test_a_signin_shows_its_panel_in_the_tab_it_names(monkeypatch):
+    """@signin (agent-tower qr --hold) puts the sign-in panel beside the window it names, and marks that tab."""
+    monkeypatch.setattr(window_bar, "_signins", {})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {}))
+    monkeypatch.setattr(window_bar, "_pane_info", {})
+    monkeypatch.setattr(window_bar, "_asking_since", {})
+    monkeypatch.setattr(window_bar, "_window_panes_cache", (0.0, None, {}))
+    rows = {"list-panes -a": "%1\t@1\t\t\n"
+                             f"%7\t@9\t\t{_signin(window='@2', paste=True, code='AB-12', hint='  x  y ')}\n"
+                             f"%8\t@3\t\t{_signin(pid=999999999)}\n"          # its process is gone
+                             "%9\t@4\t\t{not json\n"
+                             f"%6\t@5\t\t{_signin(url='javascript:alert(1)')}\n"}
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: rows.get(" ".join(args[:2]), "%1\t@2\n"))
+    window_bar.panes_needing_input()
+    assert set(window_bar._signins) == {"@2"}
+    tab = window_bar.tab_state("s", "@2")
+    assert tab["state"] == "needs_you" and tab["line"] == "⏳ Google sign-in"
+    assert tab["signin"] == [{"pane": "%7", "window": "@2", "url": "https://accounts.google.com/o/oauth2/auth?x=1",
+                              "paste": True, "since": 100, "caption": "Google sign-in", "code": "AB-12", "hint": "x y"}]
+    assert window_bar.tab_state("s", "@1")["signin"] is None
+
+
+def test_signin_attention_goes_to_the_agents_tab_not_the_hidden_session(monkeypatch):
+    monkeypatch.setattr(window_bar, "panes_needing_input", lambda: {})
+    monkeypatch.setattr(window_bar, "_signins", {"@2": [{"pane": "%7", "since": time.time() - 50}]})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%1\t@2\twork\n%7\t@9\t_signins\n")
+    windows, sessions = window_bar.attention()
+    assert set(windows) == {"@2"} and set(sessions) == {"work"} and windows["@2"] >= 49
+
+
+def test_signin_actions_type_only_into_a_live_signin(monkeypatch):
+    calls = []
+    panel = {"pane": "%7", "paste": True}
+    monkeypatch.setattr(window_bar, "signin_of", lambda pane: panel if pane == "%7" else None)
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: calls.append(args) or "")
+    assert window_bar.signin_act("paste", "%7", " 4/0Abc ")[0] == HTTPStatus.OK
+    assert calls == [("send-keys", "-t", "%7", "-l", "4/0Abc"), ("send-keys", "-t", "%7", "Enter")]
+    calls.clear()
+    assert window_bar.signin_act("paste", "%7", "a\nrm -rf /")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.signin_act("paste", "%7", "")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.signin_act("paste", "%8", "abc")[0] == HTTPStatus.GONE
+    assert window_bar.signin_act("paste", "%7; ls", "abc")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.signin_act("type", "%7", "abc")[0] == HTTPStatus.BAD_REQUEST
+    panel["paste"] = False
+    assert window_bar.signin_act("paste", "%7", "abc")[0] == HTTPStatus.CONFLICT
+    assert calls == []
+    assert window_bar.signin_act("cancel", "%7")[0] == HTTPStatus.OK and calls == [("send-keys", "-t", "%7", "C-c")]
 
 
 def test_tab_shows_five_states_background_as_working(monkeypatch):
@@ -675,7 +730,7 @@ def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_pa
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -904,7 +959,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
                  "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()

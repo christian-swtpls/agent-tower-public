@@ -179,19 +179,65 @@ def panes_needing_input():
 _asking: dict[str, str] = {}
 _asking_since: dict[str, float] = {}
 
+# A sign-in asks for the HTML panel beside a tab (signin-panel.js) with the pane option @signin, which
+# `agent-tower qr --hold` sets while it shows its QR code (agent_tower/qr_panel.py: record): the sign-in page, its code,
+# whether it reads a pasted code, and the window whose tab shows it (its own, or the agent's when the sign-in runs out
+# of sight in SIGNIN_SESSION). Window id -> its panels, refreshed with @needs_you.
+_signins: dict[str, list] = {}
+SIGNIN_SESSION = "_signins"   # where a sign-in may run out of sight while its panel is in the agent's tab
+SIGNIN_TEXT = {"caption": 300, "code": 64, "hint": 300}
+
+
+def signin_panel(pane, window, raw):
+    """One pane's @signin as the page gets it, or None: unreadable, or its process is gone (killed before it could
+    take the option back)."""
+    if not raw.strip():
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("url"), str) or not re.match(r"https?://", data["url"]):
+        return None
+    pid = data.get("pid")
+    if isinstance(pid, int) and pid > 0 and not Path(f"/proc/{pid}").exists():
+        return None
+    target = data.get("window")
+    panel = {"pane": pane, "window": target if isinstance(target, str) and re.fullmatch(r"@[0-9]+", target) else window,
+             "url": data["url"][:4096], "paste": data.get("paste") is True,
+             "since": data["since"] if isinstance(data.get("since"), (int, float)) else 0}
+    local = data.get("local_url")
+    if isinstance(local, str) and re.match(r"https?://", local):
+        panel["local_url"] = local[:4096]
+    for key, limit in SIGNIN_TEXT.items():
+        if isinstance(data.get(key), str) and data[key].strip():
+            panel[key] = " ".join(data[key].split())[:limit]
+    return panel
+
+
+def signin_of(pane):
+    """The live panel of `pane`, read again now (the page's request may come after it ended)."""
+    panes_asking()
+    return next((panel for panels in _signins.values() for panel in panels if panel["pane"] == pane), None)
+
 
 def panes_asking():
     """Pane -> its @needs_you text, for panes that set one (refreshed on each call, kept for tab_state)."""
-    global _asking
+    global _asking, _signins
     asking = {}
     try:
-        rows = run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@needs_you}")
+        rows = run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@needs_you}\t#{@signin}")
     except (subprocess.SubprocessError, OSError):
         rows = ""
+    signins = {}
     for row in rows.splitlines():
-        pane, _, text = row.partition("\t")
+        pane, window, text, raw = (row.split("\t", 3) + ["", "", ""])[:4]
         if text.strip():
             asking[pane] = " ".join(text.split())[:200]
+        panel = signin_panel(pane, window, raw)
+        if panel:
+            signins.setdefault(panel["window"], []).append(panel)
+    _signins = signins
     now = time.time()
     for pane in [p for p in _asking_since if p not in asking]:
         del _asking_since[pane]
@@ -205,15 +251,20 @@ def attention():
     """Window id -> longest wait and session name -> longest wait, over panes that need input."""
     flagged = panes_needing_input()
     window_ids, session_names = {}, {}
-    if not flagged:
+    now = time.time()
+    # A sign-in waits on the user in the tab that shows its panel, wherever its pane runs.
+    waiting = {window: int(now - min(p["since"] or now for p in panels)) for window, panels in _signins.items()}
+    if not flagged and not waiting:
         return window_ids, session_names
     for row in run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{session_name}").splitlines():
         pane, _, rest = row.partition("\t")
-        if pane in flagged:
-            window, _, name = rest.partition("\t")
-            window_ids[window] = max(window_ids.get(window, 0), flagged[pane])
-            base = base_session(name)
-            session_names[base] = max(session_names.get(base, 0), flagged[pane])
+        window, _, name = rest.partition("\t")
+        wait = max(flagged.get(pane, -1), waiting.get(window, -1))
+        if wait < 0 or base_session(name) == SIGNIN_SESSION:   # its panel is in the agent's tab
+            continue
+        window_ids[window] = max(window_ids.get(window, 0), wait)
+        base = base_session(name)
+        session_names[base] = max(session_names.get(base, 0), wait)
     return window_ids, session_names
 
 
@@ -718,7 +769,11 @@ def tab_state(session, window):
     state = min(states, key=STATE_RANK.index) if states else None
     background = state == "background"
     state = TAB_STATE.get(state, state)
+    signin = _signins.get(window)
+    if signin:
+        state = "needs_you"
     line = next((f"⏳ {_asking[p]}" for p in panes if p in _asking), None) \
+        or next((f"⏳ {p.get('caption') or 'Sign-in'}" for p in signin or ()), None) \
         or next((b for f in found for b in f["open"]), None) \
         or next((f"■ {b}" for f in found for b in f.get("blockers") or ()), None) \
         or next((f["unread_body"] for f in found if f["unread"] and f["unread_body"]), None)
@@ -736,8 +791,51 @@ def tab_state(session, window):
             "drafts": _merge_drafts(f.get("drafts") for f in found),
             # The Dagu runs beside it (dagu-panel.js).
             "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
+            # A sign-in waiting on the user (signin-panel.js).
+            "signin": signin or None,
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]}
+
+
+_signin_qr_cache: dict[str, bytes] = {}
+
+
+def signin_qr(url):
+    """The QR code of a sign-in's URL as SVG (`agent-tower qr --svg`), kept for the few URLs seen lately."""
+    if url not in _signin_qr_cache:
+        try:
+            r = subprocess.run([TOWER, "qr", "--svg", url], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode or not r.stdout.startswith(b"<svg"):
+            return None
+        if len(_signin_qr_cache) > 20:
+            _signin_qr_cache.clear()
+        _signin_qr_cache[url] = r.stdout
+    return _signin_qr_cache[url]
+
+
+def signin_act(action, pane, text=None):
+    """(status, body) for POST /signin."""
+    if action not in ("paste", "cancel") or not isinstance(pane, str) or not re.fullmatch(r"%[0-9]+", pane):
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown sign-in action."}
+    panel = signin_of(pane)
+    if not panel:
+        return HTTPStatus.GONE, {"text": "This sign-in has ended."}
+    try:
+        if action == "cancel":
+            run_tmux("send-keys", "-t", pane, "C-c")
+            return HTTPStatus.OK, {"text": "Sign-in cancelled."}
+        code = text.strip() if isinstance(text, str) else ""
+        if not panel["paste"]:
+            return HTTPStatus.CONFLICT, {"text": "This sign-in doesn't read a pasted code."}
+        if not 0 < len(code) <= 2048 or any(ord(ch) < 32 or ord(ch) == 127 for ch in code):
+            return HTTPStatus.BAD_REQUEST, {"text": "That doesn't look like a code: paste it again."}
+        run_tmux("send-keys", "-t", pane, "-l", code)
+        run_tmux("send-keys", "-t", pane, "Enter")
+    except (subprocess.SubprocessError, OSError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "tmux didn't answer: try again."}
+    return HTTPStatus.OK, {"text": "Code sent, checking…"}
 
 
 def _merge_drafts(each):
@@ -1788,7 +1886,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "dagu-panel.js", "dagu-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1811,7 +1909,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "drafts-panel.css", "dagu-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1831,7 +1929,7 @@ def page():
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "drafts-panel.js", "dagu-panel.js",
-                                                                         "phone-bar.js"))
+                                                                         "signin-panel.js", "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2160,6 +2258,10 @@ def handler(default_session, origin):
                 self.send(HTTPStatus.OK, (ROOT / url.path[1:]).read_bytes(), "image/png")
             elif url.path == "/icon.svg":
                 self.send(HTTPStatus.OK, (ROOT / "icon.svg").read_bytes(), "image/svg+xml")
+            elif url.path == "/signin-qr":
+                panel = signin_of(query.get("pane", [""])[0])
+                image = signin_qr(panel["url"]) if panel else None
+                self.send(HTTPStatus.OK, image, "image/svg+xml") if image else self.send(HTTPStatus.NOT_FOUND, {})
             elif url.path == "/tmux-sessions":
                 try:
                     names = sessions()
@@ -2167,7 +2269,7 @@ def handler(default_session, origin):
                     spaces = session_workspaces()
                     mine = {name for name, space in spaces.items() if space == spaces.get(current, "")}
                     names = [name for name in names if base_session(name) in mine]
-                    names = [name for name in names if name != PATROL_SESSION]   # patrol runs' own session
+                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION)]   # patrol runs', sign-ins' own
                     self.send(HTTPStatus.OK, {"sessions": [name for name in names if VIEW_SEP not in name],
                                               "views": [name for name in names if VIEW_SEP in name],
                                               "default": default_session, **session_attention(mine)})
@@ -2268,6 +2370,9 @@ def handler(default_session, origin):
             if url.path == "/dagu":
                 self.dagu_action()
                 return
+            if url.path == "/signin":
+                self.signin_action()
+                return
             if url.path == "/tower":   # Tower control's Update button
                 if not self.origin_ok() or self.headers.get_content_type() != "application/json":
                     self.send(HTTPStatus.FORBIDDEN, {})
@@ -2361,6 +2466,24 @@ def handler(default_session, origin):
                 return
             action = payload.get("action")
             self.send(*tower_drafts(None if action == "show" else action, [payload.get("id")], payload.get("text")))
+
+        def signin_action(self):
+            """The sign-in panel's buttons: paste (type the code into the sign-in's pane, then Enter) and cancel
+            (Ctrl-C there). Only for a pane that shows a panel now; paste only where it asked for one."""
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 16384:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            self.send(*signin_act(payload.get("action"), payload.get("pane"), payload.get("text")))
 
         def dagu_action(self):
             if not self.origin_ok() or self.headers.get_content_type() != "application/json":

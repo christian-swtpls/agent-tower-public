@@ -1,0 +1,37 @@
+/* A sign-in waiting on the user (signin-panel.js), in the questions panel's frame. */
+.signin-panel header { box-shadow: inset 3px 0 #f5d547; }
+.signin-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; color-scheme: dark; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
+.signin-body section { display: flex; flex-direction: column; gap: 10px; }
+.signin-body h3 span { display: inline; color: #9aa3b0; font-weight: 500; }
+.signin-open { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.signin-qr { flex: none; width: 184px; height: 184px; border-radius: 8px; background: #fff; image-rendering: pixelated; }
+.signin-links { flex: 1 1 180px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.signin-panel .signin-link {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; color: #eaedf2; background: #272c34;
+  border: 1px solid #3c424c; border-radius: 7px; font: 600 14px system-ui, sans-serif; text-decoration: none; cursor: pointer; text-align: left; white-space: normal;
+}
+.signin-panel .signin-link:hover { background: #303640; }
+.signin-panel .signin-link:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
+.signin-icon { flex: none; display: inline-flex; width: 16px; height: 16px; }
+.signin-icon svg { width: 16px; height: 16px; }
+.signin-code-row, .signin-paste { display: flex; gap: 8px; align-items: stretch; }
+.signin-code {
+  flex: 1; display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 0 10px; background: #0f1115;
+  border: 1px solid #3c424c; border-radius: 7px; font: 700 26px/1 ui-monospace, Menlo, monospace; letter-spacing: .12em; user-select: all; overflow-wrap: anywhere;
+}
+.signin-code-row .questions-go { flex: none; min-width: 96px; }
+.signin-input {
+  flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; color: #eaedf2; background: #0f1115; border: 1px solid #3c424c;
+  border-radius: 7px; font: 16px ui-monospace, Menlo, monospace; /* 16px: iOS zooms into smaller fields */
+}
+.signin-input::placeholder { color: #8a93a0; }
+.signin-input:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
+.signin-paste .questions-go { flex: none; }
+.signin-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.signin-panel footer { align-items: center; }
+.signin-panel footer .questions-status { flex: 1 1 auto; }
+.signin-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f5d547; }
+.signin-dot.signin-sent, .signin-dot.signin-sending { background: #7fb3ff; }
+.signin-dot.signin-failed { background: #ff5c57; }
+.signin-chip { max-width: 80vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.questions-cover.signin-panel .signin-qr { width: 168px; height: 168px; }

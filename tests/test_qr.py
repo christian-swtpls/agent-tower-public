@@ -106,3 +106,33 @@ def test_draw_once_prints_caption_image_and_links(monkeypatch, capsysbinary):
     assert qr_panel.main("https://a.example", caption="Sign in", code="AB-12") == 0
     out = capsysbinary.readouterr().out
     assert out.startswith(b"Sign in\n\x1bP0;1;0q") and b"AB-12" in out and out.rstrip().endswith(b"browser\x1b]8;;\x1b\\")
+
+
+def test_record_is_what_the_browser_panel_reads():
+    r = qr_panel.record("https://x.y/a", "Google sign-in", code="AB", local_url="http://localhost:1/", paste=True,
+                        window="@4", now=5, pid=42)
+    assert r == {"url": "https://x.y/a", "caption": "Google sign-in", "since": 5, "pid": 42, "code": "AB",
+                 "local_url": "http://localhost:1/", "window": "@4", "paste": True}
+    assert set(qr_panel.record("https://x.y", now=1, pid=1)) == {"url", "caption", "since", "pid"}
+
+
+def test_svg_draws_the_same_modules_as_the_matrix():
+    url = "https://github.com/login/device"
+    m = qrcode.matrix(url)
+    out = qr_panel.svg(url, quiet=2)
+    assert out.startswith("<svg") and f'viewBox="0 0 {len(m) + 4} {len(m) + 4}"' in out
+    import re
+    dark = sum(int(w) for w in re.findall(r"h([0-9]+)v1", out))
+    assert dark == sum(map(sum, m))
+
+
+def test_held_panel_asks_for_the_browser_panel_and_takes_it_back(monkeypatch):
+    calls = []
+    monkeypatch.setattr(qr_panel, "can_draw", lambda: False)
+    monkeypatch.setattr(qr_panel, "publish", lambda data: calls.append(data))
+    monkeypatch.setattr(qr_panel, "_hold", lambda *args: calls.append("held") or 0)
+    monkeypatch.delenv("AGENT_TOWER_SIGNIN_WINDOW", raising=False)
+    assert qr_panel.main("https://x.y", hold=True) == 3 and calls == []          # nobody could see it
+    monkeypatch.setenv("AGENT_TOWER_SIGNIN_WINDOW", "@3")
+    assert qr_panel.main("https://x.y", caption="c", hold=True, paste=True) == 0
+    assert calls[0]["window"] == "@3" and calls[0]["paste"] is True and calls[1:] == ["held", None]
