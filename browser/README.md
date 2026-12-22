@@ -43,6 +43,15 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   preview as Slack would (emoji for `:shortcodes:` from a built-in map, mrkdwn, links; built with text nodes only, never
   as HTML), with the raw text under **Edit text**; Copy and Stage send the raw text. **Shorter** types
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
+- **Score panel** (`score-panel.js`, `score_state.py`): the session score of a scored agent session, beside or over the
+  terminal like the drafts panel. A hook in another repo writes one state file per Claude session
+  (`$XDG_STATE_HOME/lola-objective/<session_id>.json`, default `~/.local/state`); the tab's session key is that file's
+  name, so a tab whose session has no usable file (or a `skip` one) has no chip and no panel. The chip (`▲<total>`) or
+  the tab menu's **Session score** opens it; a drop in the total brings a hidden chip back. It shows the total with its
+  24 h change, the beat and the idle count, a 24 h line, the cards grouped as Working, At its stop and Waiting (a red `!`
+  marks a low one), each row opening its hint, its own history and a link to GitHub, and the last change. It refreshes every
+  20 s while open. `GET /score?session=<key>` serves the same numbers. The 24 h line starts from card scores only,
+  with today's idle and no-beat penalties taken off every point, so its last point is the total.
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 

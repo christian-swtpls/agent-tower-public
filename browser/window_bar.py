@@ -23,6 +23,7 @@ import devices
 import resume
 import tab_groups
 import tab_load
+import score_state
 import tab_owners
 import time
 
@@ -789,6 +790,8 @@ def tab_state(session, window):
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
             # Its message drafts, to copy or stage (drafts-panel.js).
             "drafts": _merge_drafts(f.get("drafts") for f in found),
+            # Its session score (score-panel.js): the session whose state file the hook wrote, and the total.
+            "score": next(filter(None, (score_state.chip(f["key"]) for f in found)), None),
             # The Dagu runs beside it (dagu-panel.js).
             "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
             # A sign-in waiting on the user (signin-panel.js).
@@ -1886,7 +1889,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1909,7 +1912,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "drafts-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1928,7 +1931,7 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "side-panel.js", "questions-panel.js", "drafts-panel.js", "dagu-panel.js",
+                                                                         "side-panel.js", "questions-panel.js", "drafts-panel.js", "score-panel.js", "dagu-panel.js",
                                                                          "signin-panel.js", "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
@@ -2292,6 +2295,12 @@ def handler(default_session, origin):
                 ids = query.get("ids", [""])[0]
                 self.send(*tower_drafts("show", [int(i) for i in ids.split(",")]
                                         if re.fullmatch(r"[0-9]{1,12}(,[0-9]{1,12}){0,39}", ids) else None))
+            elif url.path == "/score":
+                data = score_state.answer(query.get("session", [""])[0])
+                if data is None:
+                    self.send(HTTPStatus.NOT_FOUND, {"text": "No score for this session."})
+                else:
+                    self.send(HTTPStatus.OK, data)
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
