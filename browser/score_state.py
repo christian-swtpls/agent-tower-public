@@ -76,7 +76,8 @@ def penalty(state):
 
 def total(state):
     cards = state["cards"]
-    return int(sum(_num(c.get("score")) or 0 for c in cards.values() if isinstance(c, dict)) - penalty(state))
+    return int(sum((_num(c.get("score")) or 0) - (_num(c.get("base")) or 0) for c in cards.values() if isinstance(c, dict))
+               - penalty(state))   # base: a restarted tab's inherited card counts only what it gains
 
 
 def _points(state):
@@ -89,7 +90,8 @@ def _points(state):
             continue
         if isinstance(row, (list, tuple)) and len(row) == 3 and _num(row[0]) is not None and isinstance(row[1], str) \
                 and (_num(row[2]) is not None or row[2] is None):
-            rows.append((row[0], row[1], row[2] or 0))
+            base = _num(((cards or {}).get(row[1]) or {}).get("base")) if isinstance((cards or {}).get(row[1]), dict) else None
+            rows.append((row[0], row[1], (row[2] or 0) - (base or 0)))
     return sorted(rows, key=lambda r: r[0])
 
 
