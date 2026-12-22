@@ -1557,7 +1557,7 @@
         return
       }
       const nextWindows = await response.json()
-      if (!switching && !menu.open && !drag && started === revision) {
+      if (!switching && !selectsInFlight && !menu.open && !drag && started === revision) {
         render(nextWindows)
       }
       missedRefreshes = 0
@@ -1583,7 +1583,54 @@
     if (active && run) perform(active.id, 'bring', { patrol_window: run })
   })
 
+  // Switching tabs shows at once: the tab lights up, the keyboard and focus move, and only then does the server switch
+  // tmux (quick: no tab list in the answer, no queue behind slower actions). The newest click wins; a failure puts the
+  // server's view back and says why. Timings go to the client log ("tabs select ...") to see where a slow switch goes.
+  let selectSeq = 0
+  let selectsInFlight = 0   // refreshes are ignored meanwhile: tmux may not have switched yet
+  async function quickSelect(id) {
+    const tab = windows.find(window => window.id === id)
+    if (!tab) return
+    document.dispatchEvent(new Event('phone-tabs:terminal'))
+    const seq = ++selectSeq
+    const clicked = performance.now()
+    revision += 1   // a refresh already on its way shows the old tab: drop it
+    render(windows.map(window => ({ ...window, active: window.id === id })))
+    const shown = performance.now()
+    const switched = menu.open
+    if (switched) { focusTerminalOnClose = true; menu.close() } else focusTerminal()
+    let firstOutput = 0
+    const watch = window.term?.onWriteParsed?.(() => { firstOutput ||= performance.now(); watch?.dispose() })
+    selectsInFlight += 1
+    try {
+      const response = await fetch('/tmux-windows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ window: id, action: 'select', quick: true, ...(session ? { session } : {}) }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Could not switch tabs')
+      if (seq === selectSeq) { revision += 1; clearStatusOf('error') }   // refreshes sent before the switch are stale
+    } catch (error) {
+      if (seq === selectSeq) {
+        revision += 1
+        setStatus(error instanceof Error ? error.message : 'Could not switch tabs', 'error')
+        update()
+      }
+    } finally {
+      selectsInFlight -= 1
+      const answered = performance.now()
+      window.setTimeout(() => {
+        watch?.dispose()
+        const ms = at => (at ? Math.round(at - clicked) : '-')
+        fetch('/client-log', { method: 'POST', keepalive: true,
+          body: `tabs select shown=${ms(shown)}ms server=${ms(answered)}ms output=${ms(firstOutput)}ms` }).catch(() => {})
+      }, 3000)
+    }
+  }
+
   async function perform(id, action, fields = {}) {
+    if (action === 'select' && !Object.keys(fields).length) return quickSelect(id)
     if (switching) return
     // Anything that shows a terminal tab leaves the browser view first, so focus lands in a visible terminal.
     if (action === 'select' || action.startsWith('new') || action === 'resume' || action === 'bring' || action.startsWith('split')) {
