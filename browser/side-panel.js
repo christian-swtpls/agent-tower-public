@@ -103,4 +103,30 @@
       return { raise() { front = client } }
     },
   }
+
+  // The tab waits for you but no panel says why (a permission prompt, a question in the terminal): its dot is yellow, so
+  // a yellow pill says it here too, with the tab's line. It has no panel; a click brings the terminal's prompt to you.
+  // Silent while another pill already says the tab needs you (questions, a sign-in, a Dagu step).
+  if (!terminal) return
+  let tab = null
+  const waits = Object.assign(document.createElement('section'), { hidden: true })
+  const chip = Object.assign(document.createElement('button'), { type: 'button', hidden: true })
+  document.body.append(waits, chip)
+  const self = {
+    name: 'needs-you', panel: waits, chip,
+    ready: () => false,
+    tone: () => 'you',
+    chipText: () => {
+      if (!tab?.needs_input) return ''
+      if (clients.some(client => client !== self && (client.tone?.() ?? 'you') === 'you' && client.chipText())) return ''
+      return String(tab.line ?? '').replace(/^[⏳■]\s*/u, '').trim() || 'Needs you'
+    },
+    covers() {},
+  }
+  window.sidePanel.add(self)
+  chip.addEventListener('click', () => { window.term?.scrollToBottom?.(); window.term?.focus() })
+  document.addEventListener('phone-tabs:windows', event => {
+    tab = event.detail.find(window => window.active) ?? null
+    place()
+  })
 })()
