@@ -156,7 +156,16 @@
     const on = document.body.classList.contains('chrome-mode')
     if (on !== traceChrome) { traceChrome = on; tabTrace('chrome-view', on ? 'on' : 'off', `gesture=${gesture()}`) }
   }).observe(document.body, { attributeFilter: ['class'] })
-  const sessionQuery = () => session ? '?session=' + encodeURIComponent(session) : ''
+  // The page always names its view too: while the view is gone (the page was away, the terminal is reattaching) the
+  // server answers with the view's remembered tab, not the base session's (window_bar.py resolve_view).
+  const sessionQuery = () => {
+    const params = new URLSearchParams()
+    if (session) params.set('session', session)
+    if (viewId) params.set('view', viewId)
+    const text = params.toString()
+    return text ? '?' + text : ''
+  }
+  const sessionFields = () => ({ ...(session ? { session } : {}), ...(viewId ? { view: viewId } : {}) })
   const sessionSelect = document.createElement('select')
   sessionSelect.className = 'phone-session-select'
   sessionSelect.setAttribute('aria-label', 'tmux session')
@@ -1648,7 +1657,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action: 'select', quick: true, ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: id, action: 'select', quick: true, ...sessionFields() }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not switch tabs')
@@ -1693,7 +1702,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action, ...fields, ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: id, action, ...fields, ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not update the tab')
@@ -2050,7 +2059,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: target.id, action: 'bottom', ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: target.id, action: 'bottom', ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2243,7 +2252,7 @@
     const response = await fetch('/tmux-windows', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...(session ? { session } : {}) }),
+      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...sessionFields() }),
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2961,7 +2970,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ window: active.id, action: 'close-pane', pane: pane.id, confirmed: pane.agent,
-                               ...(session ? { session } : {}) }),
+                               ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not close the pane')
