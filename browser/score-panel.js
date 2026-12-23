@@ -168,7 +168,7 @@
     name: 'score', panel, chip,
     ready: () => wanted && Boolean(tab?.score),
     // Quiet at the right end of the row; red while it falls.
-    tone: () => totals.get(tab?.score?.session)?.falling ? 'falling' : 'quiet',
+    tone: () => totals.get(tab?.score?.session)?.falling ? 'falling' : 'score',
     chipText: () => tab?.score ? `Score ${tab.score.total} ${totals.get(tab.score.session)?.falling ? '↓' : '↑'}` : '',
     covers() { if (data) render() },
   })

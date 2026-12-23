@@ -30,9 +30,10 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 - On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `Q` questions, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
 - **Pill row** (`side-panel.js`): above the terminal, one pill per panel with something to say for the session on
   screen; the terminal gives up the row's height while it shows, so no pill covers its text. The colour says what it is:
-  yellow waits for you (questions, a sign-in, drafts, a Dagu run waiting), red failed, blue a Dagu run working
-  (`deploy-extension · profile 4/8`), an outline the score (`Score 223 ↑`, at the right end; red while it falls).
-  Those that want something come first. A pill opens its panel and is ringed while that panel is open; it goes when
+  yellow waits for you (questions, a sign-in, drafts, a Dagu run waiting: `profile needs you`), red failed. At the
+  right end two quiet outlines: **Dagu** with one dot per recent run, newest last (green passed, red failed, blue
+  running; the tooltip names them), then the score (`Score 223 ↑`, red while it falls). Those that want something come
+  first. A pill opens its panel and is ringed while that panel is open; it goes when
   what it shows is done, so pills have no ✕. A panel that covers the terminal (a phone) covers the row too.
 - **Questions panel** (`questions-panel.js`): an agent's list of questions opens beside its terminal, or over it on a
   narrow screen: there one question at a time, a tapped answer leads to the next, and a check of all answers comes

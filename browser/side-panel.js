@@ -7,11 +7,10 @@
   const terminal = document.getElementById('terminal-container')
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
   const ROW = 44       // the pill row above the terminal: the terminal gives up this much height while it shows
-  const clients = []   // { name, panel, chip, ready(), chipText(), tone()?, covers(bool) }
-  // A pill's colour says one thing: you = it waits for you (yellow), failed (red), running (blue: a Dagu run), done
-  // (outline, green: a run that is over), quiet (outline at the right end: the score), falling (the same, red: the score
-  // drops). Ones that want something come first, quiet last.
-  const ORDER = { failed: 0, you: 1, running: 2, done: 3, quiet: 4, falling: 4 }
+  const clients = []   // { name, panel, chip, ready(), chipText(), tone()?, draw(chip)?, covers(bool) }
+  // A pill's colour says one thing: you = it waits for you (yellow), failed (red). Quiet ones are outlines at the right
+  // end: quiet (the Dagu runs as dots), then score (red while falling). Ones that want something come first.
+  const ORDER = { failed: 0, you: 1, quiet: 2, score: 3, falling: 3 }
   const row = Object.assign(document.createElement('div'), { className: 'side-row', hidden: true })
   row.setAttribute('role', 'toolbar')
   row.setAttribute('aria-label', 'This session')
@@ -63,7 +62,8 @@
       const text = shown.includes(client) ? client.chipText() : ''
       client.chip.hidden = !text
       if (!text) continue
-      if (client.chip.textContent !== text) client.chip.textContent = text
+      if (client.draw) client.draw(client.chip)   // more than words (the Dagu dots)
+      else if (client.chip.textContent !== text) client.chip.textContent = text
       client.chip.dataset.tone = client.tone?.() ?? 'you'
       client.chip.setAttribute('aria-pressed', String(client === front && !client.panel.hidden && Boolean(width)))
     }

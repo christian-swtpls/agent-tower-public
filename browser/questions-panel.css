@@ -109,19 +109,22 @@
 }
 .side-pill[hidden] { display: none; }
 .side-pill[data-tone="failed"] { color: #2a1212; background: #ff8a82; }
-.side-pill[data-tone="running"] { color: #10233f; background: #7fb3ff; }
-.side-pill:is([data-tone="quiet"], [data-tone="falling"]) {
+.side-pill:is([data-tone="quiet"], [data-tone="score"], [data-tone="falling"]) {
   margin-left: auto; line-height: 30px; font-weight: 500; color: #aeb6c2; background: none; border: 1px solid #5a616c;
 }
+.side-pill:is([data-tone="quiet"], [data-tone="score"], [data-tone="falling"]) ~ .side-pill { margin-left: 0; }
 .side-pill[data-tone="falling"] { color: #ff8a82; border-color: #ff8a82; }
-.side-pill[data-tone="done"] { line-height: 30px; font-weight: 500; color: #81c995; background: none; border: 1px solid #4d6b55; }
+/* The Dagu pill: one dot per recent run, newest last (green passed, red failed, grey stopped, blue running). */
+.side-pill .dagu-dots { display: inline-flex; gap: 4px; margin-left: 7px; vertical-align: 1px; }
+.side-pill .dagu-dots i { width: 8px; height: 8px; border-radius: 50%; background: #81c995; }
+.side-pill .dagu-dots i.r { background: #ff6b63; }
+.side-pill .dagu-dots i.x { background: #737b86; }
+.side-pill .dagu-dots i.b { background: #7fb3ff; box-shadow: 0 0 0 3px #7fb3ff40; }
 .side-pill:hover { filter: brightness(1.08); }
 /* Open: a ring in the pill's own colour, a gap from it (a white ring read as a fourth colour). */
 .side-pill { --ring: #f5d547; }
 .side-pill[data-tone="failed"] { --ring: #ff8a82; }
-.side-pill[data-tone="running"] { --ring: #7fb3ff; }
-.side-pill[data-tone="done"] { --ring: #81c995; }
-.side-pill:is([data-tone="quiet"], [data-tone="falling"]) { --ring: currentColor; }
+.side-pill:is([data-tone="quiet"], [data-tone="score"], [data-tone="falling"]) { --ring: currentColor; }
 .side-pill[aria-pressed="true"] { box-shadow: 0 0 0 2px #23272d, 0 0 0 3.5px var(--ring); }
 .side-pill:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
 @media (pointer: coarse) { .side-pill { height: 36px; line-height: 36px; } }
