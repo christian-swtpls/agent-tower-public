@@ -45,7 +45,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   speech say`), only when your prompt asks for one ("read it to me", "tell me out loud"). The browser's own speech
   engine reads it (on-device voices first), once, on one device: every open page claims it (`POST /speech`) and the
   page you touched in the last two minutes wins. From another tab it starts with that tab's name. The session's tab then
-  shows a quiet **Read aloud** pill for ten minutes, with the text, **Play** and **Stop**. A browser that won't speak
+  shows a quiet **Read aloud** pill for ten minutes, with the text, **Play**, **Stop** and the speed (1.2× by default, kept per browser). A browser that won't speak
   without a tap (iPhone Safari) turns the pill yellow: **Tap to hear**.
 - **Drafts panel** (`drafts-panel.js`): messages an agent drafted for you (`draft_message`), newest first, beside or
   over the terminal like the questions panel: the text to edit, **Copy** (the clipboard API on https and localhost,
