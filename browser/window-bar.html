@@ -127,6 +127,35 @@
   const viewId = new URLSearchParams(location.search).getAll('arg')[1]
   let baseSession = requestedSession
   let session = requestedSession
+  // Tab-switch trace (~/.local/share/browser-tmux/tab-trace.log, with the tmux and server lines): every change of
+  // the tab this page shows, its cause, and whether the user had just clicked or typed (gesture=1), to find the
+  // switches nobody asked for. Lines are sent once a second and when the page goes away.
+  const traceTag = (viewId || 'noview').slice(0, 8)
+  const traceLines = []
+  let traceCause = 'first-load'
+  const traceName = tab => tab ? `${tab.id}(${tab.name.trim().slice(0, 24)})` : '-'
+  const traceCaller = () => (new Error().stack ?? '').split('\n').slice(3, 6)
+    .map(line => line.trim().replace(/^at /, '').replace(/ \(.*:(\d+):\d+\)$/, '@$1').replace(/^.*:(\d+):\d+$/, '@$1'))
+    .join('<')
+  function tabTrace(...parts) {
+    traceLines.push(`page ${traceTag} at=${new Date().toISOString().slice(11, 23)} ${parts.join(' ')}`)
+  }
+  function flushTrace() {
+    if (traceLines.length) fetch('/client-log?trace=1', { method: 'POST', body: traceLines.splice(0).join('\n'), keepalive: true }).catch(() => {})
+  }
+  window.setInterval(flushTrace, 1000)
+  const gesture = () => navigator.userActivation?.isActive ? 1 : 0
+  tabTrace('load', `session=${session}`, `hash=${location.hash || '-'}`, `visible=${!document.hidden}`,
+    `nav=${performance.getEntriesByType?.('navigation')?.[0]?.type ?? '?'}`)
+  document.addEventListener('visibilitychange', () => { tabTrace(document.hidden ? 'hidden' : 'visible'); if (document.hidden) flushTrace() })
+  window.addEventListener('pageshow', event => { if (event.persisted) tabTrace('pageshow from cache') })
+  window.addEventListener('pagehide', () => { tabTrace('pagehide'); flushTrace() })
+  // The 🌐 Chrome view greys the terminal tabs out without changing tmux: log it too, it looks like a switch.
+  let traceChrome = false
+  new MutationObserver(() => {
+    const on = document.body.classList.contains('chrome-mode')
+    if (on !== traceChrome) { traceChrome = on; tabTrace('chrome-view', on ? 'on' : 'off', `gesture=${gesture()}`) }
+  }).observe(document.body, { attributeFilter: ['class'] })
   const sessionQuery = () => session ? '?session=' + encodeURIComponent(session) : ''
   const sessionSelect = document.createElement('select')
   sessionSelect.className = 'phone-session-select'
@@ -204,7 +233,9 @@
       // Same fallback as attach-session.sh: an unknown session shows the default one.
       baseSession = data.sessions.includes(requestedSession) ? requestedSession : data.default
       const view = viewId && `${baseSession}__${viewId}`
-      session = view && (data.views ?? []).includes(view) ? view : baseSession
+      const nextSession = view && (data.views ?? []).includes(view) ? view : baseSession
+      if (nextSession !== session) tabTrace('session', `${session}->${nextSession}`, `views=${(data.views ?? []).length}`)
+      session = nextSession
       const waiting = new Set(data.needs_input ?? [])
       const label = name => name !== baseSession && waiting.has(name) ? name + ' ●' : name
       const names = data.sessions.map(label).join('\n')
@@ -533,6 +564,8 @@
         try { last = Number(sessionStorage.getItem('tower-reconnect-reload')) || 0 } catch {}
         if (Date.now() - last < 15000) { node.style.visibility = ''; return }   // reloaded just now: ask after all
         try { sessionStorage.setItem('tower-reconnect-reload', String(Date.now())) } catch {}
+        tabTrace('reload reconnect')
+        flushTrace()
         location.reload()
       }
       connection.timer = window.setTimeout(reload, 1000)
@@ -1293,6 +1326,11 @@
   function render(nextWindows) {
     const previousActive = windows.find(window => window.active)
     const active = nextWindows.find(window => window.active)
+    if (previousActive?.id !== active?.id) {
+      tabTrace('active', `${traceName(previousActive)}->${traceName(active)}`, `cause=${traceCause}`, `session=${session}`,
+        `gesture=${gesture()}`, `chrome=${document.body.classList.contains('chrome-mode') ? 1 : 0}`)
+    }
+    traceCause = 'poll'
     windows = nextWindows
     setKeyboardWindow(active)
     const activeIds = new Set(windows.map(window => window.id))
@@ -1553,11 +1591,14 @@
       const served = response.headers.get('X-Page-Version')
       if (served && window.pageVersion && served !== window.pageVersion && !menu.open && !drag
         && !document.querySelector('dialog[open]')) {
+        tabTrace('reload new-page-version', served)
+        flushTrace()
         window.location.reload()
         return
       }
       const nextWindows = await response.json()
       if (!switching && !selectsInFlight && !menu.open && !drag && started === revision) {
+        traceCause = `poll(${query || 'no-session'})`
         render(nextWindows)
       }
       missedRefreshes = 0
@@ -1595,6 +1636,7 @@
     const seq = ++selectSeq
     const clicked = performance.now()
     revision += 1   // a refresh already on its way shows the old tab: drop it
+    traceCause = 'select'
     render(windows.map(window => ({ ...window, active: window.id === id })))
     const shown = performance.now()
     const switched = menu.open
@@ -1614,6 +1656,7 @@
     } catch (error) {
       if (seq === selectSeq) {
         revision += 1
+        tabTrace('select failed', id, String(error?.message ?? error))
         setStatus(error instanceof Error ? error.message : 'Could not switch tabs', 'error')
         update()
       }
@@ -1630,6 +1673,9 @@
   }
 
   async function perform(id, action, fields = {}) {
+    if (['select', 'bring', 'resume'].includes(action) || action.startsWith('new') || action.startsWith('split')) {
+      tabTrace('perform', action, id, `gesture=${gesture()}`, `from=${traceCaller()}`)
+    }
     if (action === 'select' && !Object.keys(fields).length) return quickSelect(id)
     if (switching) return
     // Anything that shows a terminal tab leaves the browser view first, so focus lands in a visible terminal.
@@ -1651,6 +1697,7 @@
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not update the tab')
+      traceCause = action
       render(data)
       clearStatusOf('error')
       const switched = action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')
@@ -2814,6 +2861,7 @@
       const id = pendingWindow
       if (windows.some(window => window.id === id)) {
         pendingWindow = null
+        tabTrace('pending-window', id, 'from a notification or #window=')
         if (!windows.find(window => window.id === id).active) perform(id, 'select')
       }
     }

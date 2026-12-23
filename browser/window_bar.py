@@ -34,7 +34,57 @@ NAME_PATTERN = r"[^;\x00-\x1f\x7f]{1,48}"
 
 
 def run_tmux(*args):
+    if TAB_SWITCHING.intersection(args) or ("new-window" in args and "-d" not in args):
+        tab_trace(f"server {sys._getframe(1).f_code.co_name} {' '.join(args)}")
     return subprocess.check_output([TMUX, *args], text=True, timeout=3, stderr=subprocess.DEVNULL)
+
+
+# Tab-switch trace: one timeline of every change of a tab's active window, to find the switches nobody clicked.
+# Three writers: tmux (a session-window-changed hook in every session, set by ensure_trace_hooks), this server (each
+# tmux command it sends that can move a tab, with the function that sent it) and the page (each change it shows and
+# its cause, via POST /client-log?trace=1). Times are UTC with milliseconds; read it with
+#   tail -f ~/.local/share/browser-tmux/tab-trace.log
+TAB_TRACE = Path.home() / ".local/share/browser-tmux/tab-trace.log"
+TAB_TRACE_MAX = 2_000_000
+TAB_SWITCHING = {"select-window", "switch-client", "kill-window", "next-window", "previous-window", "last-window",
+                 "swap-window", "move-window", "unlink-window"}
+TRACE_HOOK = (f"run-shell -b \"printf '%s tmux %s %s %s\\\\n' \\\"$(date -u +%H:%M:%S.%3N)\\\" "
+              f"#{{q:hook_session_name}} #{{window_id}} #{{q:window_name}} >> {TAB_TRACE}\"")
+TRACE_HOOK_INDEX = 9   # after the hooks a session sets for itself (attach-session.sh sets [0] on each view)
+_trace_hooks_checked = 0.0
+
+
+def tab_trace(line):
+    try:
+        if TAB_TRACE.exists() and TAB_TRACE.stat().st_size > TAB_TRACE_MAX:
+            TAB_TRACE.replace(TAB_TRACE.with_suffix(".old.log"))
+        stamp = time.strftime("%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1000) % 1000:03d}"
+        with TAB_TRACE.open("a") as log:
+            log.write(stamp + " " + line.rstrip("\n").replace("\n", "\n             ") + "\n")
+    except OSError:
+        pass
+
+
+def ensure_trace_hooks():
+    """The trace hook globally and in every session with hooks of its own (a session's own session-window-changed
+    hides the global one, and every view has one). At most every 10 s; new views get it on the next check."""
+    global _trace_hooks_checked
+    if time.monotonic() - _trace_hooks_checked < 10:
+        return
+    _trace_hooks_checked = time.monotonic()
+    hook = f"session-window-changed[{TRACE_HOOK_INDEX}]"
+    try:
+        if str(TAB_TRACE) not in subprocess.check_output([TMUX, "show-hooks", "-g", "session-window-changed"],
+                                                          text=True, timeout=3, stderr=subprocess.DEVNULL):
+            subprocess.run([TMUX, "set-hook", "-g", hook, TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
+        for name in sessions():
+            own = subprocess.check_output([TMUX, "show-hooks", "-t", f"={name}", "session-window-changed"],
+                                          text=True, timeout=3, stderr=subprocess.DEVNULL)
+            if "[" in own and str(TAB_TRACE) not in own:
+                subprocess.run([TMUX, "set-hook", "-t", f"={name}", hook, TRACE_HOOK], timeout=3,
+                               stderr=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        pass
 
 
 VIEW_SEP = "__"   # attach-session.sh names each browser tab's view "<session>__<view id>"
@@ -2320,6 +2370,7 @@ def handler(default_session, origin):
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
                             else tower_info(part)))
             elif url.path == "/tmux-windows":
+                ensure_trace_hooks()
                 try:
                     session = resolve_session(query.get("session", [None])[0], default_session)
                     if "layout" in query:   # the panes of one tab, for the page's close buttons
@@ -2355,7 +2406,10 @@ def handler(default_session, origin):
             except (ValueError, UnicodeError):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
-            append_client_log(lines)
+            if parse_qs(urlsplit(self.path).query).get("trace") == ["1"]:
+                tab_trace(lines)
+            else:
+                append_client_log(lines)
             self.send(HTTPStatus.OK, {})
 
         def do_POST(self):
@@ -2422,6 +2476,10 @@ def handler(default_session, origin):
             except (ValueError, UnicodeError):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
+            agent = self.headers.get("User-Agent", "")
+            device = next((name for name in ("iPhone", "iPad", "Android", "Mac", "Windows", "Linux") if name in agent), "?")
+            tab_trace(f"server request {payload.get('action', 'select')} window={payload.get('window')} "
+                      f"session={payload.get('session')} quick={bool(payload.get('quick'))} device={device}")
             try:
                 if payload.get("action") == "select" and payload.get("quick"):
                     self.send(*quick_select(resolve_session(payload.get("session"), default_session), payload.get("window")))
