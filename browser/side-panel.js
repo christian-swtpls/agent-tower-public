@@ -16,6 +16,11 @@
   row.setAttribute('aria-label', 'This session')
   document.body.append(row)
   let front = null     // the one on screen, while it is ready
+  // Each tab remembers the panel last opened in it (a pill click, or a panel that raised itself there). Coming back to
+  // a tab brings that panel back as soon as it is ready again: it may load a moment after the switch, and the panel
+  // shown meanwhile does not become the tab's choice.
+  const chosen = new Map()   // tab id -> client name
+  let tabId = null
   let taken = 0        // the width it takes from the terminal
   let lifted = false   // the terminal gave up ROW px for the pill row
 
@@ -31,7 +36,9 @@
     const box = lifted && measured.width > 0 && measured.height > 0 ? new DOMRect(measured.left, measured.top - ROW, measured.width, measured.height + ROW) : measured
     const here = box.width > 0 && box.height > 0
     const full = box.width
-    if (!front?.ready()) front = clients.find(client => client.ready()) ?? null
+    const wanted = clients.find(client => client.name === chosen.get(tabId))
+    if (wanted?.ready()) front = wanted
+    else if (!front?.ready()) front = clients.find(client => client.ready()) ?? null
     const width = here && front && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
     for (const client of clients) if (client !== front || !here) client.panel.hidden = true
     if (here && front) {
@@ -100,7 +107,7 @@
       client.chip.classList.add('side-pill')
       client.chip.hidden = true
       clients.push(client)
-      return { raise() { front = client } }
+      return { raise() { front = client; if (tabId) chosen.set(tabId, client.name) } }
     },
   }
 
@@ -127,6 +134,7 @@
   chip.addEventListener('click', () => { window.term?.scrollToBottom?.(); window.term?.focus() })
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
+    tabId = tab?.id ?? null   // before the panels' own listeners (this script loads first), so their place() knows the tab
     place()
   })
 })()
