@@ -661,11 +661,9 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 @keyframes new-tab-open-countdown { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @media (prefers-reduced-motion: reduce) { .phone-tab-menu .phone-tab-voice-field.is-counting::after { animation: none; } }
 /* On a computer: no scroll-down button (the wheel and the terminal's own scroll do it) and no photo button (paste an
-   image instead); the mic sits at the right end, after the bell. */
+   image instead). Bell and mic stay centred in the row, the mic last. */
 @media (hover: hover) and (pointer: fine) {
   .phone-status-actions :is(.phone-terminal-bottom, .phone-terminal-photo) { display: none; }
   .phone-status-actions .phone-terminal-mic { order: 1; }
-  .tabs-side .phone-status-row:not(.has-message):not(.is-reconnecting) { justify-content: flex-end; }
-  .tabs-side .phone-status-row.has-message .phone-status-actions { justify-content: flex-end; }
-  .phone-status-actions { margin-left: auto; }
+  .phone-status-actions { gap: 16px; }
 }
