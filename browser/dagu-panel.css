@@ -1,28 +1,40 @@
 /* Dagu's own page in the side panel (dagu-panel.js), under one line of ours. */
-.dagu-panel header { padding: 6px 8px 6px 14px; }
+.dagu-panel header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; row-gap: 2px; padding: 10px 10px 12px 16px; }
+.dagu-panel header :is(h2, p) { margin: 0; }
+/* Title with Full page (and ✕ when there is no run row) on its line; the inputs and the state the whole width. */
+.dagu-panel header > div { display: contents; }
+.dagu-panel header h2 { grid-column: 1; }
+.dagu-panel header > a { grid-row: 1; grid-column: 2; }
+.dagu-panel header > .questions-close { grid-row: 1; grid-column: 3; }
+.dagu-panel header p { grid-column: 1 / -1; }
+.dagu-runs > .questions-close { margin-left: auto; min-height: 30px; width: 30px; padding: 0; border: 0; background: none; }
+.dagu-runs > .dagu-clear ~ .questions-close { margin-left: 0; }
 .dagu-panel h2 { font-size: 15px; }
-.dagu-panel .dagu-inputs { color: #aeb6c2; font-size: 13px; overflow-wrap: anywhere; }
-.dagu-panel .dagu-inputs b { color: #eaedf2; font-weight: 600; }
+.dagu-panel .dagu-inputs { color: #aeb6c2; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The state: what happens in bold, how far and how long under it; tinted when it waits for you or failed. */
+.dagu-panel header p:last-child { margin-top: 6px; display: flex; flex-direction: column; gap: 1px; font-size: 13px; }
+.dagu-panel header p:last-child b { color: #eaedf2; font-size: 14px; font-weight: 600; }
 .dagu-panel header a { flex: none; color: #aeb6c2; font-size: 13px; }
 .dagu-panel iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #181b20; }
 .dagu-panel iframe.dagu-loading { visibility: hidden; }
-.dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }
-.dagu-failed header { box-shadow: inset 3px 0 #ff5c57; }
-/* One button per run, when the session has several. */
-.dagu-runs { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; max-height: 100px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
+.dagu-waiting header { background: #3b3520; }
+.dagu-waiting header p:last-child b { color: #fff3b8; }
+.dagu-failed header { background: #2e2324; }
+.dagu-failed header p:last-child b { color: #ffd9d6; }
+/* One quiet pill per run, when the session has several: a dot in its colour (blue works, yellow waits for you, red
+   failed, green passed, grey stopped), a red tint only for a failed one. Finished ones go with one "Clear finished". */
+.dagu-runs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; max-height: 84px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
 .dagu-runs[hidden] { display: none; }
-.dagu-run { flex: none; display: flex; align-items: center; border: 1px solid #353a43; border-left: 3px solid var(--run); border-radius: 7px; background: #20242b; }
-.dagu-run button { min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; color: #aeb6c2; background: transparent; font: 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.dagu-run { flex: none; display: flex; border: 1px solid var(--edge, #3c424c); border-radius: 14px; background: var(--bg, #2a2f36); }
+.dagu-panel .dagu-run button { min-height: 28px; margin: 0; padding: 0 11px 0 9px; display: flex; align-items: center; gap: 7px; border: 0; border-radius: 14px; color: #c4ccd6; background: transparent; font: 500 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.dagu-panel .dagu-run button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot); }
 .dagu-run b { color: #eaedf2; font-weight: 600; }
-.dagu-run .dagu-away { min-width: 30px; padding: 0 8px 0 2px; }
-.dagu-run .dagu-away:hover { color: #eaedf2; }
-.dagu-run:has([aria-pressed="true"]) { background: #353b45; border-color: #59616e; border-left-color: var(--run); }
-.dagu-run button:focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
-.dagu-run-works { --run: #7fb3ff; }
-.dagu-run-done { --run: #81c995; }
-.dagu-run-failed { --run: #ff5c57; }
-.dagu-run-stopped { --run: #ff8bcb; }
-.dagu-run-waits { --run: #f5d547; }
-.dagu-run-waits button { color: #f5d547; }
-.dagu-run-failed button:not(.dagu-away) { color: #ff8a86; }
-.dagu-run .dagu-away { border-left: 1px solid #353a43; border-radius: 0 6px 6px 0; padding: 0 8px; }
+.dagu-run:has([aria-pressed="true"]) { border-color: #8b94a0; box-shadow: 0 0 0 1px #8b94a0; }
+.dagu-run button:focus-visible, .dagu-panel .dagu-clear:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
+.dagu-run-works { --dot: #7fb3ff; }
+.dagu-run-waits { --dot: #f5d547; --bg: #3b3520; --edge: #5c5128; }
+.dagu-run-failed { --dot: #ff6b63; --bg: #3e2424; --edge: #6a3a36; }
+.dagu-run-done { --dot: #81c995; }
+.dagu-run-stopped { --dot: #737b86; }
+.dagu-panel .dagu-clear { margin-left: auto; min-height: 28px; padding: 0 6px; border: 0; background: none; color: #aeb6c2; font: 500 13px system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
+.dagu-panel .dagu-clear:hover { color: #eaedf2; background: none; }

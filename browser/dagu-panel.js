@@ -132,8 +132,13 @@
     ${part('ww-bar')} button { min-width: 36px; height: 36px; font-size: 14px; font-weight: 600; }
     ${part('ww-run-split')} button[aria-label="Start"] { color: var(--foreground); background: var(--secondary); border-color: var(--input); } /* green is the answer's: this one starts another run */
     ${part('ww-dock')} { background: var(--background); }
-    ${part('ww-run-picker')} { height: 40px; background: var(--card); font-size: 14px; }
-    ${part('ww-run-picker')} .font-mono { font-size: 12px; }
+    ${part('ww-run-picker')} { display: none !important; }   /* our run pills and status line say the same */
+    /* Words on Dagu's buttons and tabs: in a narrow frame it hides them and leaves bare icons. */
+    ${part('ww-bar')} button:has(> .sr-only) { width: auto !important; padding: 0 12px !important; gap: 6px !important; }
+    ${part('ww-bar')} button > .sr-only { position: static !important; width: auto !important; height: auto !important; margin: 0 !important; overflow: visible !important; clip: auto !important; clip-path: none !important; white-space: nowrap !important; }
+    ${part('ww-bar')} button[aria-label="Start"] > .sr-only { display: none !important; }
+    ${part('ww-bar')} button[aria-label="Start"]::after { content: "Run again"; }
+    ${part('ww-dock')} [role="tab"] > span { display: inline !important; }
     ${part('ww-dock')} [role="tablist"] { height: 48px; padding: 0 12px; gap: 4px; scrollbar-width: none; }
     ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
     ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
@@ -416,33 +421,51 @@
     return short
   }
 
+  // What a run works on: its first input when that is a word ("profile"), else nothing. Its label: the workflow and that.
+  const subjectOf = r => {
+    const [input, first = ''] = given(r.params)[0] ?? []
+    const value = /^(TARGET|ENV|REF|BRANCH|PR)$/i.test(input) ? '' : first
+    return /[a-z]/i.test(value) ? plain(value.split('/').pop()) : ''
+  }
+  const runLabel = r => subjectOf(r) ? `${plain(r.dag)} · ${subjectOf(r)}` : plain(r.dag)
+  const pillLabel = r => runLabel(r).replace(/^(\w+)-extension\b/, '$1')   // "deploy · profile": the panel title has the whole name
+
   let drawn = ''
   function buttons(f) {
-    const list = runs(tab)
+    // One pill per workflow and what it works on: its newest run (older ones are in Dagu's History), and the one on
+    // screen if that is an older one.
+    const all = runs(tab), latest = new Map()
+    for (const r of [...all].sort((a, b) => b.id - a.id)) if (!latest.has(`${r.dag}|${subjectOf(r)}`)) latest.set(`${r.dag}|${subjectOf(r)}`, r)
+    const list = [...latest.values()]
+    if (!list.some(r => r.id === f.id)) list.push(f)
     strip.hidden = list.length < 2
+    if (strip.hidden) { drawn = ''; if (shut.parentNode !== bar) bar.append(shut) }   // the panel's ✕: in the run row while there is one
     const front = [...list].sort((a, b) => (b.state === 'waiting') - (a.state === 'waiting') || b.id - a.id)
-    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params])])
+    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params]), all.length])
     if (strip.hidden || key === drawn) return
     drawn = key
-    const short = names(list), had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
+    const twice = new Set(list.map(runLabel).filter((name, i, names) => names.indexOf(name) !== i))
+    const short = new Map(list.map(r => [r.id, twice.has(runLabel(r)) ? `${pillLabel(r)} #${r.id}` : pillLabel(r)]))
+    const had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
     strip.replaceChildren(...front.map(r => {
       const ended = ENDED.includes(r.state)
       const item = make('span', { className: `dagu-run dagu-run-${r.state === 'waiting' ? 'waits' : RED.includes(r.state) ? 'failed' : r.state === 'succeeded' ? 'done' : ended ? 'stopped' : 'works'}` })
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
+      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
-      if (ended) {
-        const away = make('button', { type: 'button', className: 'dagu-away', title: 'Put this run away' })
-        away.append(TowerIcons.icon('x'))
-        away.setAttribute('aria-label', `Put ${short.get(r.id)} away`)
-        away.addEventListener('click', () => dismiss(r))
-        item.append(away)
-      }
       return item
     }))
+    // Finished runs go together, with one button, not a ✕ on each.
+    const over = all.filter(r => ENDED.includes(r.state))
+    if (over.length) {
+      const clear = make('button', { type: 'button', className: 'dagu-clear', textContent: "Clear finished" })
+      clear.addEventListener('click', () => { for (const r of over) dismiss(r) })
+      strip.append(clear)
+    }
+    strip.append(shut)
     if (had) strip.querySelector(`[data-id="${had}"] button`)?.focus()
   }
   async function dismiss(r) {
@@ -454,12 +477,17 @@
     } catch { gone.delete(r.id); sync() }   // it comes back: the tower still has it
   }
 
+  // What the run was started with, on one line: the values, not the names ("PR #3139 · test3 · issue/3115-…"); the
+  // first one is in the title already. All of it, names too, on hover.
   function tell(params) {
     const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
     if (inputs.title === text) return
     inputs.title = text
     inputs.hidden = !text
-    inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
+    const shownSubject = (title.textContent.split(' · ')[1] ?? '')
+    const words = list.filter(([name, value], i) => !(i === 0 && plain(value.split('/').pop()) === shownSubject)).map(([name, value]) => /^PR$/i.test(name) ? `PR #${value}` : /^(REF|BRANCH)$/i.test(name) ? value.replace(/^origin\//, '') : value)
+    inputs.textContent = words.join(' · ')
+    inputs.hidden = !words.length
   }
 
   // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
@@ -488,8 +516,15 @@
     if (!f || shown !== f.id) return
     const now = seen?.id === f.id ? seen : f
     tell(now === seen ? seen.params : '')
-    const last = past.run === now.run && past.total ? `, last time ${took(past.total)}${past.of ? ` (${past.of})` : ''}` : ''
-    status.textContent = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
+    const last = past.run === now.run && past.total ? ` (last time ${took(past.total)}${past.of ? `, ${past.of}` : ''})` : ''
+    // Two lines: what happens ("Failed: Live tests (one run)"), then how far and how long.
+    const [state, ...rest] = say(now).split(' · ')
+    const more = [rest.join(' · ') + (now === seen ? counted.text : ''), now === seen && spent ? `${took(spent)}${last}` : ''].filter(Boolean).join(' · ')
+    const head = state.charAt(0).toUpperCase() + state.slice(1)
+    if (status.dataset.text !== head + more) {
+      status.dataset.text = head + more
+      status.replaceChildren(make('b', { textContent: head }), ...(more ? [make('span', { textContent: more })] : []))
+    }
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
     question(now === seen ? seen : null)
@@ -649,7 +684,7 @@
         run = f.run
         if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
-      title.textContent = f.dag
+      title.textContent = runLabel(f)
       full.href = f.run ? `${f.path}?run=${encodeURIComponent(f.run)}` : f.path
       buttons(f)
       show()
