@@ -77,6 +77,8 @@ def ensure_trace_hooks():
         if str(TAB_TRACE) not in subprocess.check_output([TMUX, "show-hooks", "-g", "session-window-changed"],
                                                           text=True, timeout=3, stderr=subprocess.DEVNULL):
             subprocess.run([TMUX, "set-hook", "-g", hook, TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
+        # attach-session.sh copies it into each view it makes, so a view gets it from its first switch.
+        subprocess.run([TMUX, "set-option", "-g", "@tab_trace_hook", TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
         names = sessions()
     except (subprocess.SubprocessError, OSError):
         return
