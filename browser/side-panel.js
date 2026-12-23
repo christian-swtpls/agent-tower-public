@@ -1,13 +1,23 @@
-// The place beside the terminal for panels that belong to the session on screen (questions-panel.js, runbook-panel.js).
-// The terminal gives up width at its right and the panel fills it, wherever the terminal is (tabs on top or at the left,
-// Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time. Above the terminal a
-// row of pills, one per panel with something to say, opens them; the terminal gives up that row's height, so no pill
-// ever covers its text. No terminal on screen, no panel and no row.
+// The place beside the terminal for panels that belong to the session on screen (questions, drafts, Dagu, sign-in,
+// read aloud, score). The terminal gives up width at its right and the panel fills it, wherever the terminal is (tabs on
+// top or at the left, Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time.
+// Above the terminal a row of pills, one per panel with something to say, opens them; the terminal gives up that row's
+// height, so no pill ever covers its text. No terminal on screen, no panel and no row.
+//
+// Which panel is open is kept here, for every panel, in one place:
+// - Each tab has a stack of the panels opened in it, the latest on top. The top one that has something to show for the
+//   tab is on screen; closing it takes it off, and the one under it comes back. Switching tabs and reloading keep it
+//   (sessionStorage, per browser tab).
+// - A panel opens when the user asks (its pill, the tab menu, even for another tab) or when one of its items (a question
+//   set, a draft, a Dagu run, a sign-in) is new to this browser, except over a narrow terminal someone types in: then
+//   only its pill says it is there.
+// - A panel only draws: update(tab, open) after every poll and every change, open = it is the one on screen.
 (() => {
   const terminal = document.getElementById('terminal-container')
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
   const ROW = 44       // the pill row above the terminal: the terminal gives up this much height while it shows
-  const clients = []   // { name, panel, chip, ready(), chipText(), tone()?, draw(chip)?, covers(bool) }
+  // { name, panel, chip, chipText(tab), tone(tab)?, draw(chip, tab)?, items(tab)?, update(tab, open)?, covers(bool) }
+  const clients = []
   // A pill's colour says one thing: you = it waits for you (yellow), failed (red). Quiet ones are outlines at the right
   // end: quiet (the Dagu runs as dots), then score (red while falling). Ones that want something come first.
   const ORDER = { failed: 0, you: 1, quiet: 2, score: 3, falling: 3 }
@@ -15,17 +25,58 @@
   row.setAttribute('role', 'toolbar')
   row.setAttribute('aria-label', 'This session')
   document.body.append(row)
-  let front = null     // the one on screen, while it is ready
-  // Each tab remembers the panel last opened in it (a pill click, or a panel that raised itself there). Coming back to
-  // a tab opens that panel straight away. Its content may load a moment after the switch (the questions are fetched
-  // per tab): meanwhile its place stays open and empty, and no other panel is shown in between. If it has nothing to
-  // show after WAIT_MS (answered elsewhere), the next ready panel takes the place.
-  const WAIT_MS = 2000
-  const chosen = new Map()   // tab id -> client name
-  let tabId = null
-  let switchedAt = 0
+
+  const STATE = 'side-panels'
+  let saved = {}
+  try { saved = JSON.parse(sessionStorage.getItem(STATE) || '{}') } catch {}
+  const stacks = new Map(Object.entries(saved.open ?? {}))   // tab id -> names of the panels opened there, latest last
+  const known = new Set(saved.known ?? [])                  // 'panel:item' this browser tab has seen
+  const save = () => {
+    try { sessionStorage.setItem(STATE, JSON.stringify({ open: Object.fromEntries([...stacks].slice(-200)), known: [...known].slice(-1000) })) } catch {}
+  }
+  const stack = id => stacks.get(id) ?? []
+  const push = (id, name) => {
+    const names = [...stack(id).filter(n => n !== name), name]
+    stacks.delete(id)   // to the end: the oldest tabs go first when the list is cut
+    stacks.set(id, names)
+    save()
+  }
+  const pull = (id, name) => { const rest = stack(id).filter(n => n !== name); if (rest.length) stacks.set(id, rest); else stacks.delete(id); save() }
+
+  let tab = null       // the tab on screen, from the last poll
+  let front = null     // the panel on screen
+  let focusFor = null  // a tab whose panel the user just opened: it takes the keyboard once it shows
+  let syncing = false
   let taken = 0        // the width it takes from the terminal
   let lifted = false   // the terminal gave up ROW px for the pill row
+  const typing = () => Boolean(document.activeElement?.matches?.('#terminal-container textarea'))
+  const narrow = () => (terminal?.getBoundingClientRect().width ?? 0) + taken < NARROW
+  const offers = client => Boolean(tab && client.chipText(tab))
+
+  // Work out which panel is open for the tab on screen, let every panel draw (or let go), then lay it all out.
+  function sync() {
+    if (syncing) return
+    syncing = true
+    try {
+      if (tab) for (const client of clients) {
+        const fresh = (client.items?.(tab) ?? []).map(key => `${client.name}:${key}`).filter(key => !known.has(key))
+        if (!fresh.length) continue
+        for (const key of fresh) known.add(key)
+        if (!(narrow() && typing())) push(tab.id, client.name)   // never cover the terminal under someone's fingers
+        save()
+      }
+      const names = tab ? stack(tab.id) : []
+      front = names.map(name => clients.find(client => client.name === name)).filter(Boolean).reverse().find(offers) ?? null
+      for (const client of clients) client.update?.(tab, client === front)
+      place()
+      if (front && focusFor === tab?.id && !front.panel.hidden) {
+        focusFor = null
+        front.panel.focus({ preventScroll: true })
+      }
+    } finally {
+      syncing = false
+    }
+  }
 
   function place() {
     if (!terminal) return
@@ -39,10 +90,6 @@
     const box = lifted && measured.width > 0 && measured.height > 0 ? new DOMRect(measured.left, measured.top - ROW, measured.width, measured.height + ROW) : measured
     const here = box.width > 0 && box.height > 0
     const full = box.width
-    const wanted = clients.find(client => client.name === chosen.get(tabId))
-    const loading = wanted && !wanted.ready() && wanted.chipText() && Date.now() - switchedAt < WAIT_MS
-    if (wanted?.ready() || loading) front = wanted
-    else if (!front?.ready()) front = clients.find(client => client.ready()) ?? null
     const width = here && front && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
     for (const client of clients) if (client !== front || !here) client.panel.hidden = true
     if (here && front) {
@@ -67,15 +114,16 @@
     }
     // The pill row: one pill per panel that has something to say, over the part of the terminal the panel leaves,
     // never over its text. The open panel's pill is ringed: it is that panel's tab.
-    const shown = here ? clients.filter(client => client.chipText()) : []
-    shown.sort((a, b) => ORDER[a.tone?.() ?? 'you'] - ORDER[b.tone?.() ?? 'you'] || clients.indexOf(a) - clients.indexOf(b))
+    const shown = here && tab ? clients.filter(offers) : []
+    const tone = client => client.tone?.(tab) ?? 'you'
+    shown.sort((a, b) => ORDER[tone(a)] - ORDER[tone(b)] || clients.indexOf(a) - clients.indexOf(b))
     for (const client of clients) {
-      const text = shown.includes(client) ? client.chipText() : ''
+      const text = shown.includes(client) ? client.chipText(tab) : ''
       client.chip.hidden = !text
       if (!text) continue
-      if (client.draw) client.draw(client.chip)   // more than words (the Dagu dots)
+      if (client.draw) client.draw(client.chip, tab)   // more than words (the Dagu dots)
       else if (client.chip.textContent !== text) client.chip.textContent = text
-      client.chip.dataset.tone = client.tone?.() ?? 'you'
+      client.chip.dataset.tone = tone(client)
       client.chip.setAttribute('aria-pressed', String(client === front && !client.panel.hidden && Boolean(width)))
     }
     if (shown.map(client => client.chip).some((chip, i) => row.children[i] !== chip)) row.replaceChildren(...shown.map(client => client.chip))
@@ -103,43 +151,56 @@
   for (const event of ['resize', 'scroll']) window.visualViewport?.addEventListener(event, place)
 
   window.sidePanel = {
-    place,
-    narrow: () => (terminal?.getBoundingClientRect().width ?? 0) + taken < NARROW,
+    place,   // lay out again (a panel's content changed size); which panel is open stays
+    sync,    // a panel's offer changed (loaded, answered, gone): work out again which one is open
+    narrow,
+    get tab() { return tab },
     add(client) {
       client.covered = false
-      client.name ??= String(clients.length)
       client.chip.classList.add('side-pill')
       client.chip.hidden = true
       clients.push(client)
-      return { raise() { front = client; if (tabId) chosen.set(tabId, client.name) } }
     },
+    // Open a panel in a tab, by default the one on screen; for another tab it shows once that tab is selected.
+    open(name, tabId = tab?.id, { focus = true } = {}) {
+      if (!tabId) return
+      push(tabId, name)
+      if (focus) focusFor = tabId
+      if (tabId === tab?.id) sync()
+    },
+    close(name) {
+      if (!tab) return
+      const client = clients.find(c => c.name === name)
+      const focused = client?.panel.contains(document.activeElement)
+      pull(tab.id, name)
+      sync()
+      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
+    },
+    isOpen: name => front?.name === name && !front.panel.hidden,
   }
 
   // The tab waits for you but no panel says why (a permission prompt, a question in the terminal): its dot is yellow, so
   // a yellow pill says it here too, with the tab's line. It has no panel; a click brings the terminal's prompt to you.
   // Silent while another pill already says the tab needs you (questions, a sign-in, a Dagu step).
   if (!terminal) return
-  let tab = null
   const waits = Object.assign(document.createElement('section'), { hidden: true })
   const chip = Object.assign(document.createElement('button'), { type: 'button', hidden: true })
   document.body.append(waits, chip)
   const self = {
     name: 'needs-you', panel: waits, chip,
-    ready: () => false,
     tone: () => 'you',
-    chipText: () => {
-      if (!tab?.needs_input) return ''
-      if (clients.some(client => client !== self && (client.tone?.() ?? 'you') === 'you' && client.chipText())) return ''
-      return String(tab.line ?? '').replace(/^[⏳■]\s*/u, '').trim() || 'Needs you'
+    chipText: t => {
+      if (!t?.needs_input) return ''
+      if (clients.some(client => client !== self && (client.tone?.(t) ?? 'you') === 'you' && client.chipText(t))) return ''
+      return String(t.line ?? '').replace(/^[⏳■]\s*/u, '').trim() || 'Needs you'
     },
     covers() {},
   }
   window.sidePanel.add(self)
   chip.addEventListener('click', () => { window.term?.scrollToBottom?.(); window.term?.focus() })
+  // This script loads before the panels, so this runs before their own listeners: they find the new tab here.
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
-    const id = tab?.id ?? null   // before the panels' own listeners (this script loads first), so their place() knows the tab
-    if (id !== tabId) { tabId = id; switchedAt = Date.now(); window.setTimeout(place, WAIT_MS + 50) }
-    place()
+    sync()
   })
 })()
