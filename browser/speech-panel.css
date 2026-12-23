@@ -1,0 +1,11 @@
+/* Read aloud (speech-panel.js): the questions panel's frame; the reply's text, Play and Stop. */
+.speech-chip { display: inline-flex; align-items: center; gap: 6px; }
+.speech-chip .ti { width: 15px; height: 15px; flex: none; }
+.speech-item { padding: 14px 16px 16px; }
+.speech-panel .speech-text { color: #eaedf2; font: 15px/1.55 system-ui, sans-serif; white-space: pre-wrap; }
+.speech-actions { display: flex; gap: 8px; margin-top: 14px; }
+.speech-panel .speech-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.speech-panel .speech-actions .questions-go { flex: 1 1 auto; }
+.speech-panel .ti { width: 16px; height: 16px; flex: none; }
+.questions-cover.speech-panel .speech-text { font-size: 16px; }
+.questions-cover.speech-panel .speech-actions button { min-height: 48px; font-size: 16px; }

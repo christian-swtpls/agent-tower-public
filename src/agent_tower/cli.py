@@ -148,6 +148,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="show: as JSON")
     p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
     p.add_argument("--session", help="ask: session key (default: the calling session)")
+    p = sub.add_parser("speech", help="spoken replies the browser reads aloud (the speak tool): say TEXT (or stdin), "
+                                      "show ID")
+    p.add_argument("action", choices=("say", "show"))
+    p.add_argument("args", nargs="*", help="say: the text; show: the spoken reply's id")
+    p.add_argument("--json", action="store_true", help="show: as JSON")
+    p.add_argument("--session", help="say: session key (default: the calling session)")
     p = sub.add_parser("drafts", help="message drafts beside the session, to copy or stage (the draft_message tool): "
                                       "show ID, add (JSON list on stdin), open, result ID --staged|--failed")
     p.add_argument("action", choices=("add", "show", "open", "stage", "shorten", "done", "result", "deliver"))
@@ -295,6 +301,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "drafts":
         from . import drafts
         return drafts.cli(cfg, args)
+    elif args.cmd == "speech":
+        from . import speech
+        return speech.cli(cfg, args)
     elif args.cmd == "dagu":
         from . import dagu
         return dagu.cli(cfg, args)
@@ -426,11 +435,12 @@ def whoami(conn, pane: str | None = None) -> str | None:
 
 def snapshot(conn, cfg, roots, include_finished=False) -> dict:
     """Everything a supervisor needs in one read: sessions (observed vs reported), signals, background work, runs."""
-    from . import codex_panes, dagu, drafts, inbox, questions, runs, view
+    from . import codex_panes, dagu, drafts, inbox, questions, runs, speech, view
     now = time.time()
     notes = inbox.by_session(conn)
     asked = questions.by_session(conn)
     drafted = drafts.by_session(conn)
+    said = speech.by_session(cfg.home)
     flows = dagu.by_session(cfg.home)
 
     def agent(v):
@@ -467,6 +477,7 @@ def snapshot(conn, cfg, roots, include_finished=False) -> dict:
             "notifications": notes.get(v.key) if r["kind"] == "session" else None,
             "questions": asked.get(v.key) if r["kind"] == "session" else None,
             "drafts": drafted.get(v.key) if r["kind"] == "session" else None,
+            "speech": said.get(v.key) if r["kind"] == "session" else None,
             "dagu": flows.get(v.key) if r["kind"] == "session" else None,
         }
     sessions = [agent(v) for v in roots if include_finished or v.is_active]
