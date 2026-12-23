@@ -150,13 +150,38 @@
   document.addEventListener('visibilitychange', () => { tabTrace(document.hidden ? 'hidden' : 'visible'); if (document.hidden) flushTrace() })
   window.addEventListener('pageshow', event => { if (event.persisted) tabTrace('pageshow from cache') })
   window.addEventListener('pagehide', () => { tabTrace('pagehide'); flushTrace() })
+  // What is green on screen: the tabs whose button has aria-current (window-bar.css), whoever set it. Logged as
+  // "green A -> B" whenever that set changes, so a green tab never changes without a line, even one no code path
+  // above traces. Checked on every change of the bar's buttons.
+  let traceGreen = ''
+  new MutationObserver(() => {
+    const green = [...bar.querySelectorAll('button[aria-current]')]
+      .map(button => {
+        const tab = button.dataset.window && windows.find(window => window.id === button.dataset.window)
+        return tab ? traceName(tab) : button.dataset.window || button.className.split(' ')[0] || 'button'
+      })
+      .join(',') || 'none'
+    if (green === traceGreen) return
+    tabTrace('green', `${traceGreen || '-'} -> ${green}`, `gesture=${gesture()}`, `session=${session}`,
+      `visible=${!document.hidden}`)
+    traceGreen = green
+  }).observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-current'] })
   // The 🌐 Chrome view greys the terminal tabs out without changing tmux: log it too, it looks like a switch.
   let traceChrome = false
   new MutationObserver(() => {
     const on = document.body.classList.contains('chrome-mode')
     if (on !== traceChrome) { traceChrome = on; tabTrace('chrome-view', on ? 'on' : 'off', `gesture=${gesture()}`) }
   }).observe(document.body, { attributeFilter: ['class'] })
-  const sessionQuery = () => session ? '?session=' + encodeURIComponent(session) : ''
+  // The page always names its view too: while the view is gone (the page was away, the terminal is reattaching) the
+  // server answers with the view's remembered tab, not the base session's (window_bar.py resolve_view).
+  const sessionQuery = () => {
+    const params = new URLSearchParams()
+    if (session) params.set('session', session)
+    if (viewId) params.set('view', viewId)
+    const text = params.toString()
+    return text ? '?' + text : ''
+  }
+  const sessionFields = () => ({ ...(session ? { session } : {}), ...(viewId ? { view: viewId } : {}) })
   const sessionSelect = document.createElement('select')
   sessionSelect.className = 'phone-session-select'
   sessionSelect.setAttribute('aria-label', 'tmux session')
@@ -1648,7 +1673,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action: 'select', quick: true, ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: id, action: 'select', quick: true, ...sessionFields() }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not switch tabs')
@@ -1693,7 +1718,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action, ...fields, ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: id, action, ...fields, ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not update the tab')
@@ -2050,7 +2075,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: target.id, action: 'bottom', ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: target.id, action: 'bottom', ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2243,7 +2268,7 @@
     const response = await fetch('/tmux-windows', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...(session ? { session } : {}) }),
+      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...sessionFields() }),
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2961,7 +2986,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ window: active.id, action: 'close-pane', pane: pane.id, confirmed: pane.agent,
-                               ...(session ? { session } : {}) }),
+                               ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not close the pane')

@@ -142,6 +142,49 @@ def resolve_session(requested, default):
     return requested if isinstance(requested, str) and requested in sessions() else default
 
 
+VIEW_ID = re.compile(r"[a-z0-9]{1,32}")
+
+
+def resolve_view(requested, view, default):
+    """(session, missing view id). A page names its own view (attach-session.sh: "<session>__<view>"); it is gone
+    while the page is away (it goes with its client) and until the terminal attaches again. Meanwhile the page is
+    answered from the base session, with the view's remembered tab as the active one (missing = the view id),
+    never with the base session's own tab: that showed another tab for a moment on every return."""
+    if not (isinstance(view, str) and VIEW_ID.fullmatch(view)):
+        return resolve_session(requested, default), None
+    names = sessions()
+    base = base_session(requested if isinstance(requested, str) and requested in names else default)
+    own = f"{base}{VIEW_SEP}{view}"
+    return (own, None) if own in names else (base, view)
+
+
+def view_tab(view):
+    """The tab a view was last on (attach-session.sh keeps it in @view_tab_<view>), or None."""
+    try:
+        return run_tmux("show-options", "-gqv", f"@view_tab_{view}").strip() or None
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def with_view_tab(result, view):
+    """The tab list with the missing view's remembered tab as the active one, when that tab still exists."""
+    remembered = view_tab(view)
+    if not any(window["id"] == remembered for window in result):
+        return result
+    tab_trace(f"server view {view} missing: showing its tab {remembered}")
+    return [dict(window, active=window["id"] == remembered) for window in result]
+
+
+def select_for_missing_view(view, target, current):
+    """A switch while the page's view is gone: remembered for the view (it opens there when the terminal attaches
+    again), so the base session, which other things show, does not move."""
+    if not any(window["id"] == target for window in current):
+        return HTTPStatus.NOT_FOUND, {"error": "That tab is no longer available."}
+    tab_trace(f"server view {view} missing: select {target} remembered for it")
+    run_tmux("set-option", "-g", f"@view_tab_{view}", target)
+    return HTTPStatus.OK, [dict(window, active=window["id"] == target) for window in current]
+
+
 TOWER = shutil.which("agent-tower") or str(Path.home() / ".local/bin/agent-tower")
 TOWER_CACHE_S = 2.0
 LONG_WAIT_S = 15 * 60   # a dot turns red after waiting this long
@@ -2382,14 +2425,17 @@ def handler(default_session, origin):
             elif url.path == "/tmux-windows":
                 ensure_trace_hooks()
                 try:
-                    session = resolve_session(query.get("session", [None])[0], default_session)
+                    session, missing = resolve_view(query.get("session", [None])[0], query.get("view", [None])[0],
+                                                    default_session)
                     if "layout" in query:   # the panes of one tab, for the page's close buttons
                         self.send(HTTPStatus.OK, pane_layout(session, query["layout"][0]))
                         return
                     if "peek" in query:   # the last lines of every tab, for the phone's session grid
                         self.send(HTTPStatus.OK, peek(session))
                         return
-                    self.send(HTTPStatus.OK, windows(session, viewing=query.get("viewing", ["0"])[0] == "1"))
+                    viewing = query.get("viewing", ["0"])[0] == "1" and not missing
+                    result = windows(session, viewing=viewing)
+                    self.send(HTTPStatus.OK, with_view_tab(result, missing) if missing else result)
                 except (subprocess.SubprocessError, OSError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "tmux session unavailable"})
             else:
@@ -2491,11 +2537,16 @@ def handler(default_session, origin):
             tab_trace(f"server request {payload.get('action', 'select')} window={payload.get('window')} "
                       f"session={payload.get('session')} quick={bool(payload.get('quick'))} device={device}")
             try:
+                session, missing = resolve_view(payload.get("session"), payload.get("view"), default_session)
+                if payload.get("action", "select") == "select" and missing:
+                    status, result = select_for_missing_view(missing, payload.get("window"), windows(session))
+                    self.send(status, {"selected": payload.get("window")} if payload.get("quick") and status == HTTPStatus.OK
+                              else result)
+                    return
                 if payload.get("action") == "select" and payload.get("quick"):
-                    self.send(*quick_select(resolve_session(payload.get("session"), default_session), payload.get("window")))
+                    self.send(*quick_select(session, payload.get("window")))
                     return
                 with WINDOW_ACTION_LOCK:
-                    session = resolve_session(payload.get("session"), default_session)
                     status, result = apply_window_action(session, windows(session), payload)
                 self.send(status, result)
             except (subprocess.SubprocessError, OSError):
