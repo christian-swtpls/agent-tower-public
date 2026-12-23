@@ -28,26 +28,32 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 
   The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
 - On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `Q` questions, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- **Pill row** (`side-panel.js`): above the terminal, one pill per panel with something to say for the session on
+  screen; the terminal gives up the row's height while it shows, so no pill covers its text. The colour says what it is:
+  yellow waits for you (questions, a sign-in, drafts, a Dagu run waiting), red failed, blue a Dagu run working
+  (`deploy-extension · profile 4/8`), an outline the score (`Score 223 ↑`, at the right end; red while it falls).
+  Those that want something come first. A pill opens its panel and is ringed while that panel is open; it goes when
+  what it shows is done, so pills have no ✕. A panel that covers the terminal (a phone) covers the row too.
 - **Questions panel** (`questions-panel.js`): an agent's list of questions opens beside its terminal, or over it on a
   narrow screen: there one question at a time, a tapped answer leads to the next, and a check of all answers comes
-  before sending. It never takes the keyboard, and while you type in a narrow terminal it waits behind a yellow chip.
-  ✕ closes it and keeps your answers in this browser; the chip, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
+  before sending. It never takes the keyboard, and while you type in a narrow terminal it waits behind its yellow pill.
+  ✕ closes it and keeps your answers in this browser; its pill, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
   Ctrl/Cmd+Enter sends. With no questions open, the same key asks the agent for its open ones. Answers that could not
   be typed into the session stay in the panel with **Send again**.
 - **Drafts panel** (`drafts-panel.js`): messages an agent drafted for you (`draft_message`), newest first, beside or
   over the terminal like the questions panel: the text to edit, **Copy** (the clipboard API on https and localhost,
   else a copy from the selected field, which also works over plain http on a phone), **Stage** (typed into the
-  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. ✕ (on the panel or
-  its chip) discards every draft in it for good, as Done does (the agent is not told); Escape only hides the panel, and
-  the blue chip or the tab menu's **Message drafts** brings it back. Each draft shows a
+  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. ✕ on the panel
+  discards every draft in it for good, as Done does (the agent is not told); Escape only hides the panel, and
+  its pill or the tab menu's **Message drafts** brings it back. Each draft shows a
   preview as Slack would (emoji for `:shortcodes:` from a built-in map, mrkdwn, links; built with text nodes only, never
   as HTML), with the raw text under **Edit text**; Copy and Stage send the raw text. **Shorter** types
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
 - **Score panel** (`score-panel.js`, `score_state.py`): the session score of a scored agent session, beside or over the
   terminal like the drafts panel. A hook in another repo writes one state file per Claude session
   (`$XDG_STATE_HOME/lola-objective/<session_id>.json`, default `~/.local/state`); the tab's session key is that file's
-  name, so a tab whose session has no usable file (or a `skip` one) has no chip and no panel. The chip (`▲<total>`) or
-  the tab menu's **Session score** opens it; a drop in the total brings a hidden chip back. It shows the total with its
+  name, so a tab whose session has no usable file (or a `skip` one) has no pill and no panel. Its pill (`Score <total> ↑`) or
+  the tab menu's **Session score** opens it; while the total drops the pill turns red (`↓`). It shows the total with its
   24 h change, the beat and the idle count, a 24 h line, the cards grouped as Working, At its stop and Waiting (a red `!`
   marks a low one), each row opening its hint, its own history and a link to GitHub, and the last change. It refreshes every
   20 s while open. `GET /score?session=<key>` serves the same numbers. The 24 h line starts from card scores only,

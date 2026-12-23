@@ -59,12 +59,18 @@
     if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
     return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
   }
-  // The chip over a terminal that has no room for more: "map needs you +2".
+  // The pill in the row above the terminal: the workflow and what it works on, "deploy-extension · profile 4/8 +1".
   const brief = target => {
     const list = runs(target), f = first(list)
     if (!f) return ''
     const how = f.state === 'waiting' ? 'needs you' : f.state && ENDED.includes(f.state) ? f.state.replaceAll('_', ' ') : f.total ? `${f.done}/${f.total}` : '…'
-    return `${names(list).get(f.id)} ${how}${list.length > 1 ? ` +${list.length - 1}` : ''}`
+    const name = names(list).get(f.id), dag = plain(f.dag)
+    return `${name === dag ? dag : `${dag} · ${name}`} ${how}${list.length > 1 ? ` +${list.length - 1}` : ''}`
+  }
+  // Its colour: blue while it works, yellow when it waits for you, red when it failed, an outline once it is over.
+  const tone = target => {
+    const f = first(runs(target))
+    return !f ? 'quiet' : f.state === 'waiting' ? 'you' : RED.includes(f.state) ? 'failed' : ENDED.includes(f.state) ? 'done' : 'running'
   }
   const label = target => {
     const list = runs(target), f = first(list)
@@ -72,9 +78,7 @@
   }
   // ✕ puts the panel away for the runs it had: a new one opens it again.
   const open = () => runs(tab).some(f => !closed.has(f.id))
-  // A hidden chip comes back for a new run, or when one waits for the user or fails; not for each step done.
-  const chipKey = () => runs(tab).map(f => `${f.id}${f.state === 'waiting' ? 'w' : RED.includes(f.state) ? 'r' : ''}`).join()
-  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), chipKey, covers() {} })
+  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), tone: () => tone(tab), covers() {} })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {

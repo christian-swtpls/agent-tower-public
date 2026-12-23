@@ -24,7 +24,7 @@
   let timer = 0
   let loading = false
   const opened = new Set()   // refs of cards whose detail box is open
-  const totals = new Map()   // session -> { last total, drops }: a drop gives the chip a new chipKey
+  const totals = new Map()   // session -> { last total, drops, falling }: a falling score turns its pill red
 
   const RANGES = [[1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '7 d']]
   let hours = Number(localStorage.getItem('score-hours')) || 24
@@ -167,11 +167,9 @@
   const side = window.sidePanel.add({
     name: 'score', panel, chip,
     ready: () => wanted && Boolean(tab?.score),
-    chipKey() {
-      const t = totals.get(tab?.score?.session)
-      return `${tab?.score?.session ?? ''}:${t?.drops ?? 0}`
-    },
-    chipText: () => tab?.score ? `${totals.get(tab.score.session)?.falling ? '▼' : '▲'}${tab.score.total}` : '',
+    // Quiet at the right end of the row; red while it falls.
+    tone: () => totals.get(tab?.score?.session)?.falling ? 'falling' : 'quiet',
+    chipText: () => tab?.score ? `Score ${tab.score.total} ${totals.get(tab.score.session)?.falling ? '↓' : '↑'}` : '',
     covers() { if (data) render() },
   })
   const place = window.sidePanel.place

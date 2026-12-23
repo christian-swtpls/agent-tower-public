@@ -50,7 +50,7 @@
       const s = signins(tab)[0]
       return s ? `${title(s)} needs you` : ''
     },
-    chipKey: () => signins(tab).map(keyOf).join(),
+    tone: () => 'you',
     covers() {},
   })
 

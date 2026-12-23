@@ -1,19 +1,24 @@
 // The place beside the terminal for panels that belong to the session on screen (questions-panel.js, runbook-panel.js).
 // The terminal gives up width at its right and the panel fills it, wherever the terminal is (tabs on top or at the left,
-// Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time: the others show
-// their chip. No terminal on screen, no panel.
+// Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time. Above the terminal a
+// row of pills, one per panel with something to say, opens them; the terminal gives up that row's height, so no pill
+// ever covers its text. No terminal on screen, no panel and no row.
 (() => {
   const terminal = document.getElementById('terminal-container')
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
-  const clients = []   // { name, panel, chip, ready(), chipText(), chipKey()?, covers(bool) }
-  // A chip put away with its ✕ stays away while it is about the same thing (chipKey: new questions, a new run or a run
-  // that now waits for the user bring it back); kept over a reload. The panel itself is still opened from the tab.
-  const HIDDEN = 'side-chips-hidden'
-  let hidden
-  try { hidden = JSON.parse(sessionStorage.getItem(HIDDEN) || '[]') } catch { hidden = [] }
-  const keyOf = client => `${client.name}:${client.chipKey?.() ?? client.chipText()}`
+  const ROW = 44       // the pill row above the terminal: the terminal gives up this much height while it shows
+  const clients = []   // { name, panel, chip, ready(), chipText(), tone()?, covers(bool) }
+  // A pill's colour says one thing: you = it waits for you (yellow), failed (red), running (blue: a Dagu run), done
+  // (outline, green: a run that is over), quiet (outline at the right end: the score), falling (the same, red: the score
+  // drops). Ones that want something come first, quiet last.
+  const ORDER = { failed: 0, you: 1, running: 2, done: 3, quiet: 4, falling: 4 }
+  const row = Object.assign(document.createElement('div'), { className: 'side-row', hidden: true })
+  row.setAttribute('role', 'toolbar')
+  row.setAttribute('aria-label', 'This session')
+  document.body.append(row)
   let front = null     // the one on screen, while it is ready
   let taken = 0        // the width it takes from the terminal
+  let lifted = false   // the terminal gave up ROW px for the pill row
 
   function place() {
     if (!terminal) return
@@ -21,8 +26,10 @@
     // and a terminal of 0 px must not be taken for one that is off screen.
     const { width: given, marginLeft } = terminal.style
     if (taken) Object.assign(terminal.style, { width: '', marginLeft: '' })
-    const box = terminal.getBoundingClientRect()
+    const measured = terminal.getBoundingClientRect()
     if (taken) Object.assign(terminal.style, { width: given, marginLeft })
+    // Without the pill row's share either: the row sits in the room the terminal gave up at its top.
+    const box = lifted && measured.width > 0 && measured.height > 0 ? new DOMRect(measured.left, measured.top - ROW, measured.width, measured.height + ROW) : measured
     const here = box.width > 0 && box.height > 0
     const full = box.width
     if (!front?.ready()) front = clients.find(client => client.ready()) ?? null
@@ -48,23 +55,26 @@
         left: `${box.left + full - (width || full)}px`, width: `${width || full}px` })
       if (typing) document.activeElement.scrollIntoView({ block: 'nearest' })
     }
-    let down = 10
+    // The pill row: one pill per panel that has something to say, over the part of the terminal the panel leaves,
+    // never over its text. The open panel's pill is ringed: it is that panel's tab.
+    const shown = here ? clients.filter(client => client.chipText()) : []
+    shown.sort((a, b) => ORDER[a.tone?.() ?? 'you'] - ORDER[b.tone?.() ?? 'you'] || clients.indexOf(a) - clients.indexOf(b))
     for (const client of clients) {
-      let text = here && client.panel.hidden ? client.chipText() : ''
-      if (text && hidden.includes(keyOf(client))) text = ''
-      client.chip.hidden = client.shut.hidden = !text
+      const text = shown.includes(client) ? client.chipText() : ''
+      client.chip.hidden = !text
       if (!text) continue
-      client.chip.textContent = text
-      const right = box.left + full - width   // of what is left of the terminal
-      Object.assign(client.chip.style, { top: `${box.top + down}px`, left: `${full < NARROW ? right - 8 : (box.left + right) / 2}px` })
-      client.chip.classList.toggle('questions-corner', full < NARROW)
-      // Over a covering panel there is no room for another's chip: it comes back when that one is closed.
-      if (front && !width) client.chip.hidden = client.shut.hidden = true
-      else {
-        down += 42
-        const at = client.chip.getBoundingClientRect()   // its ✕ sits inside its right end
-        Object.assign(client.shut.style, { top: `${at.top + (at.height - 24) / 2}px`, left: `${at.right - 30}px` })
-      }
+      if (client.chip.textContent !== text) client.chip.textContent = text
+      client.chip.dataset.tone = client.tone?.() ?? 'you'
+      client.chip.setAttribute('aria-pressed', String(client === front && !client.panel.hidden && Boolean(width)))
+    }
+    if (shown.map(client => client.chip).some((chip, i) => row.children[i] !== chip)) row.replaceChildren(...shown.map(client => client.chip))
+    const rowOn = here && shown.length > 0 && !(front && !width)   // a covering panel (a phone) takes the whole height
+    row.hidden = !rowOn
+    if (rowOn) Object.assign(row.style, { top: `${box.top}px`, left: `${box.left}px`, width: `${full - width}px`, height: `${ROW}px` })
+    if (here && rowOn !== lifted) {
+      lifted = rowOn
+      terminal.style.marginTop = lifted ? `${ROW}px` : ''
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
     }
     if (here && width !== taken) {
       taken = width
@@ -87,20 +97,8 @@
     add(client) {
       client.covered = false
       client.name ??= String(clients.length)
-      client.chip.classList.add('side-chip')
-      const shut = client.shut = Object.assign(document.createElement('button'),
-        { type: 'button', className: 'side-chip-close', title: client.dismiss ? 'Discard' : 'Hide this', hidden: true })
-      shut.setAttribute('aria-label', shut.title)
-      shut.append(TowerIcons.icon('x'))
-      shut.addEventListener('click', event => {
-        event.stopPropagation()
-        if (client.dismiss?.()) { window.term?.focus(); return }   // e.g. drafts: gone for good
-        hidden = [...hidden.filter(key => key !== keyOf(client)), keyOf(client)].slice(-200)
-        try { sessionStorage.setItem(HIDDEN, JSON.stringify(hidden)) } catch {}
-        place()
-        window.term?.focus()
-      })
-      client.chip.after(shut)
+      client.chip.classList.add('side-pill')
+      client.chip.hidden = true
       clients.push(client)
       return { raise() { front = client } }
     },

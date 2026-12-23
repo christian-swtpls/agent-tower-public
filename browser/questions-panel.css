@@ -4,7 +4,7 @@
   color: #eaedf2; background: #181b20; border-left: 1px solid #353a43; font: 15px/1.45 system-ui, sans-serif;
   outline: none; touch-action: manipulation;
 }
-.questions-panel[hidden], .questions-chip[hidden], .questions-note[hidden] { display: none; }
+.questions-panel[hidden], .questions-chip[hidden], .questions-note[hidden], .side-row[hidden] { display: none; }
 .questions-panel * { box-sizing: border-box; min-width: 0; }
 .questions-panel :is(h2, h3, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
 .questions-panel header { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #2a2f37; }
@@ -59,8 +59,7 @@
 .questions-panel dl { padding: 4px 16px 16px; }
 .questions-panel dt { margin-top: 12px; color: #aeb6c2; font-size: 13px; }
 .questions-panel dd { white-space: pre-wrap; }
-.questions-chip, .questions-note { position: fixed; z-index: 5; transform: translateX(-50%); border-radius: 18px; font: 600 13px/1.3 system-ui, sans-serif; }
-.questions-chip { min-height: 36px; padding: 0 14px; color: #20291a; background: #f5d547; border: 0; box-shadow: 0 2px 10px #0008; cursor: pointer; }
+.questions-note { position: fixed; z-index: 5; transform: translateX(-50%); border-radius: 18px; font: 600 13px/1.3 system-ui, sans-serif; }
 .questions-note {
   z-index: 7; left: 50%; bottom: 76px; margin: 0; max-width: calc(100vw - 32px); padding: 9px 16px; box-sizing: border-box;
   color: #eaedf2; background: #272c34; border: 1px solid #3c424c; box-shadow: 0 2px 10px #0008;
@@ -96,13 +95,28 @@
 .questions-answer b { font-size: 16px; }
 .questions-answer.questions-open b { color: #f5d547; }
 .questions-answer ~ .questions-accept { margin-top: 16px; }
-.questions-chip.questions-corner { min-height: 34px; padding: 0 12px; transform: translateX(-100%); }
-/* Every chip beside the terminal has its own ✕ (side-panel.js), inside its right end. */
-.questions-chip.side-chip { padding-right: 36px; }
-.side-chip-close {
-  position: fixed; z-index: 6; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
-  color: #20291a; background: #0000001f; font: 600 12px/24px system-ui, sans-serif; text-align: center; cursor: pointer;
+/* The pill row above the terminal (side-panel.js). Colour = what it is: yellow waits for you, red failed, blue a
+   Dagu run working, outline quiet (the score; red text while it falls). The open panel's pill has a ring. */
+.side-row {
+  position: fixed; z-index: 5; display: flex; align-items: center; gap: 8px; box-sizing: border-box; padding: 0 10px;
+  background: #23272d; border-bottom: 1px solid #353a43; overflow-x: auto; scrollbar-width: none;
 }
-.side-chip-close:hover { background: #00000040; }
-.side-chip-close:focus-visible { outline: 2px solid #cfed94; outline-offset: 1px; }
-.side-chip-close[hidden] { display: none; }
+.side-row::-webkit-scrollbar { display: none; }
+.side-pill {
+  flex: none; max-width: 42ch; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font: 600 13.5px/32px system-ui, sans-serif; cursor: pointer;
+  color: #20291a; background: #f5d547;
+}
+.side-pill[hidden] { display: none; }
+.side-pill[data-tone="failed"] { color: #2a1212; background: #ff8a82; }
+.side-pill[data-tone="running"] { color: #10233f; background: #7fb3ff; }
+.side-pill:is([data-tone="quiet"], [data-tone="falling"]) {
+  margin-left: auto; line-height: 30px; font-weight: 500; color: #aeb6c2; background: none; border: 1px solid #5a616c;
+}
+.side-pill[data-tone="falling"] { color: #ff8a82; border-color: #ff8a82; }
+.side-pill[data-tone="done"] { line-height: 30px; font-weight: 500; color: #81c995; background: none; border: 1px solid #4d6b55; }
+.side-pill:hover { filter: brightness(1.08); }
+.side-pill[aria-pressed="true"] { box-shadow: 0 0 0 2px #23272d, 0 0 0 4px currentColor; }
+.side-pill:not([data-tone="quiet"], [data-tone="falling"])[aria-pressed="true"] { box-shadow: 0 0 0 2px #23272d, 0 0 0 4px #eaedf2; }
+.side-pill:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
+@media (pointer: coarse) { .side-pill { height: 36px; line-height: 36px; } }

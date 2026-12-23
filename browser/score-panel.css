@@ -41,5 +41,4 @@
 .score-history b { color: #eaedf2; }
 .score-detail a { display: inline-flex; align-items: center; min-height: 44px; color: #9ec5f0; }
 .score-last { padding: 8px 16px 16px; color: #9aa3b0; font-size: 12.5px; }
-.questions-chip.score-chip { background: #cfed94; white-space: nowrap; }
 .questions-cover.score-panel .score-card { min-height: 52px; }
