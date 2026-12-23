@@ -150,6 +150,22 @@
   document.addEventListener('visibilitychange', () => { tabTrace(document.hidden ? 'hidden' : 'visible'); if (document.hidden) flushTrace() })
   window.addEventListener('pageshow', event => { if (event.persisted) tabTrace('pageshow from cache') })
   window.addEventListener('pagehide', () => { tabTrace('pagehide'); flushTrace() })
+  // What is green on screen: the tabs whose button has aria-current (window-bar.css), whoever set it. Logged as
+  // "green A -> B" whenever that set changes, so a green tab never changes without a line, even one no code path
+  // above traces. Checked on every change of the bar's buttons.
+  let traceGreen = ''
+  new MutationObserver(() => {
+    const green = [...bar.querySelectorAll('button[aria-current]')]
+      .map(button => {
+        const tab = button.dataset.window && windows.find(window => window.id === button.dataset.window)
+        return tab ? traceName(tab) : button.dataset.window || button.className.split(' ')[0] || 'button'
+      })
+      .join(',') || 'none'
+    if (green === traceGreen) return
+    tabTrace('green', `${traceGreen || '-'} -> ${green}`, `gesture=${gesture()}`, `session=${session}`,
+      `visible=${!document.hidden}`)
+    traceGreen = green
+  }).observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-current'] })
   // The 🌐 Chrome view greys the terminal tabs out without changing tmux: log it too, it looks like a switch.
   let traceChrome = false
   new MutationObserver(() => {
