@@ -576,7 +576,20 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-status-row.has-message .phone-status-close { order: -1; }
 .tabs-side .phone-status-row.has-message .phone-status-actions { flex-basis: 100%; justify-content: center; }
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
-.tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* Every tab in the list has the same height whatever it shows: the name stays on one line ("…", the whole name is
+   in the tooltip) with its clock and running badge beside it, then the model line and the doing line (always there,
+   blank when idle). A wrapped name or a badge on a line of its own made tabs grow and shrink as agents worked. */
+.tabs-side .phone-tabs button[data-window] > span:first-child {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, max-content) auto auto minmax(0, 1fr);
+  align-items: center;
+}
+.tabs-side .phone-tabs button[data-window] > span:first-child > .phone-tab-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tabs-side .phone-tabs button[data-window] > span:first-child > :is(small, .phone-tab-doing) {
+  grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  contain: inline-size;   /* a long line is cut, it never widens the columns (the name's) above it */
+}
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
 /* The state bar is a short upright mark inside the tab's left edge: yellow needs input, red waiting long. (No bar
    for unread: its bold name is enough.) */
