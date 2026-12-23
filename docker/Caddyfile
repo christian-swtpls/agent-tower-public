@@ -13,7 +13,7 @@
 	@not_app not path_regexp ^/apps/[1-9][0-9]{3,4}/
 	header @not_app Cache-Control "no-store"
 	header X-Frame-Options "DENY"
-	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /score /dagu /signin /signin-qr /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /score /dagu /signin /signin-qr /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
 	# Dagu (dagu.sh; docs/dagu.md) answers only to its own address, so its gate is asked under that one, after the check
 	# it can no longer make: that the request comes from this page and not from another website.
 	@dagu path /apps/18095 /apps/18095/*

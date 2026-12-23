@@ -271,6 +271,19 @@ def draft_message(ctx: Context, drafts: list[dict], replace: bool = False, open:
 
 
 @mcp.tool()
+def speak(ctx: Context, text: str, agent_key: str | None = None) -> dict:
+    """Read a short reply aloud to the user in the browser terminal (the browser's own voice, on the device they use).
+    Only when the user's prompt clearly asks for something they can hear: "read it to me", "read that back", "tell me
+    out loud", "say it", "voice reply", "I'm driving / walking, tell me …". Never on your own, never for dictated
+    prompts that don't ask for it; when unsure, don't. Write it to be heard, not read: a few plain sentences, the
+    answer first, numbers as said ("about three minutes"), no code, tables, paths or ids (markdown is stripped anyway).
+    At most ~4000 characters; a minute of speech is ~900. Put the same words in your text reply too. Returns at once."""
+    from . import speech
+    with _conn() as conn:
+        return speech.say(cfg.home, _session(conn, _key(conn, agent_key, ctx)), text)
+
+
+@mcp.tool()
 def draft_result(ctx: Context, id: int, staged: bool, link: str | None = None, reason: str | None = None,
                  agent_key: str | None = None) -> dict:
     """Report how staging draft #id went (after "[stage draft #id]", or when you staged it yourself); the panel shows it.

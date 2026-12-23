@@ -9,7 +9,7 @@
 http://127.0.0.1:{$DEMO_PORT} {
 	header Cache-Control "no-store"
 	header X-Frame-Options "DENY"
-	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /dagu /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /dagu /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
 	handle_path /cdp/* {
 		reverse_proxy 127.0.0.1:9222 {
 			header_up Host 127.0.0.1:9222
