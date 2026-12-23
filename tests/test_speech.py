@@ -24,16 +24,25 @@ def test_spoken_takes_out_what_should_not_be_read_aloud():
 
 
 def test_say_keeps_the_newest_and_each_session_offers_its_own(tmp_path):
-    assert speech.say(tmp_path, "s1", "first", now=100)["id"] == 1
-    assert speech.say(tmp_path, "s2", "other", now=101)["id"] == 2
-    assert speech.say(tmp_path, "s1", "second", now=102)["id"] == 3
-    assert speech.by_session(tmp_path, now=110) == {"s1": {"id": 3, "at": 102}, "s2": {"id": 2, "at": 101}}
+    first = speech.say(tmp_path, "s1", "first", now=100)["id"]
+    other = speech.say(tmp_path, "s2", "other", now=100.01)["id"]   # same tenth of a second: still a new id
+    second = speech.say(tmp_path, "s1", "second", now=102)["id"]
+    assert (first, other, second) == (1000, 1001, 1020)
+    assert speech.by_session(tmp_path, now=110) == {"s1": {"id": second, "at": 102}, "s2": {"id": other, "at": 100.01}}
     assert speech.by_session(tmp_path, now=102 + speech.FRESH_S) == {}
-    assert speech.get(tmp_path, 1)["text"] == "first"
+    assert speech.get(tmp_path, first)["text"] == "first"
     for n in range(speech.KEEP):
         speech.say(tmp_path, "s1", f"n{n}", now=200 + n)
-    assert speech.get(tmp_path, 1) is None   # only the newest KEEP are kept
-    assert speech.say(tmp_path, "s1", "later", now=200 + speech.KEEP_S + 100)["id"] == 1   # all older than a day: gone
+    assert speech.get(tmp_path, first) is None   # only the newest KEEP are kept
+
+
+def test_ids_never_repeat_after_the_store_is_cleared_or_ages_out(tmp_path):
+    old = speech.say(tmp_path, "s1", "old", now=1798034212.19)["id"]
+    later = speech.say(tmp_path, "s1", "later", now=1798034212.19 + speech.KEEP_S + 100)["id"]   # the old one aged out
+    speech._path(tmp_path).unlink()
+    cleared = speech.say(tmp_path, "s1", "after clearing", now=1798034212.19 + speech.KEEP_S + 200)["id"]
+    assert old < later < cleared
+    assert len(str(cleared)) <= 12   # GET /speech takes ids of up to 12 digits
 
 
 @pytest.mark.parametrize("text", ["", "   ", "```\ncode only\n```"[:0], "x" * (speech.MAX_CHARS + 1)])
@@ -48,7 +57,7 @@ def test_status_json_and_the_tab_carry_the_newest_reply(conn, cfg, monkeypatch):
     import time
     speech.say(cfg.home, "s1", "hello", now=time.time())
     snap = cli.snapshot(conn, cfg, view.load(conn, cfg))
-    assert snap["sessions"][0]["speech"]["id"] == 1
+    assert snap["sessions"][0]["speech"]["id"] == speech.by_session(cfg.home)["s1"]["id"]
     monkeypatch.setattr(window_bar, "_window_panes", lambda session: {"@1": ("%5", "%6"), "@2": ("%7",)})
     monkeypatch.setattr(window_bar, "_pane_info", {
         "%5": {"key": "s1", "state": "idle", "open": [], "unread": 0, "speech": {"id": 4, "at": 10}},
@@ -61,10 +70,10 @@ def test_cli_say_and_show(cfg, capsys, monkeypatch):
     monkeypatch.setattr(sys, "stdin", type("I", (), {"read": staticmethod(lambda: "**hi** there")})())
     assert cli.main(["speech", "say", "--session", "s9"]) == 0
     said = json.loads(capsys.readouterr().out)
-    assert said["ok"] and said["id"] == 1
-    assert cli.main(["speech", "show", "1", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) | {"at": 0} == {"ok": True, "id": 1, "key": "s9", "text": "hi there", "at": 0}
-    assert cli.main(["speech", "show", "2", "--json"]) == 1
+    assert said["ok"]
+    assert cli.main(["speech", "show", str(said["id"]), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) | {"at": 0} == {"ok": True, "id": said["id"], "key": "s9", "text": "hi there", "at": 0}
+    assert cli.main(["speech", "show", str(said["id"] + 1), "--json"]) == 1
 
 
 def test_first_claim_wins_and_the_same_page_may_claim_again(monkeypatch):
