@@ -80,7 +80,9 @@ def say(home: Path, key: str, text, *, now: float | None = None) -> dict:
     now = now or time.time()
     with _locked(home) as path:
         items = [i for i in _read(path) if now - i.get("at", 0) < KEEP_S]
-        new_id = max((i["id"] for i in items), default=0) + 1
+        # Tenths of a second since 1970, and always above the last: never the id of an older reply, even after the
+        # file was cleared or its replies aged out, so a browser that played an old one never skips a new one.
+        new_id = max(max((i["id"] for i in items), default=0) + 1, int(now * 10))
         items = (items + [{"id": new_id, "key": key, "text": words, "at": now}])[-KEEP:]
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(items))
