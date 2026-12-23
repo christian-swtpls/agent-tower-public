@@ -692,3 +692,6 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .phone-terminal-limits b { min-width: 6ch; color: #c7cdd6; font-weight: 700; }
 .phone-terminal-limits .raised { color: #f5d547; }
 .phone-terminal-limits .high { color: #ff6b6b; }
+/* Side list: a little air around and between a tab's three lines (they read crammed at 3 px). */
+.tabs-side .phone-tabs button[data-window]:has(.phone-tab-doing) { padding-top: 8px; padding-bottom: 8px; }
+.tabs-side .phone-tabs button[data-window] > span:first-child { row-gap: 2px; }
