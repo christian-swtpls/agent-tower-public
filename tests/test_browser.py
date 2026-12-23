@@ -710,6 +710,21 @@ def test_tab_shows_five_states_background_as_working(monkeypatch):
     assert window_bar.tab_state("s", "@3")["background"] is False     # a live turn outranks background work
 
 
+def test_tab_with_running_dagu_run_shows_as_background_work(monkeypatch):
+    """An idle turn whose Dagu run still goes gets the working dot: the run wakes it when it ends."""
+    base = {"open": [], "unread": 0, "unread_body": None, "tool": "", "tools": 0, "subagents": 0, "running": []}
+    monkeypatch.setattr(window_bar, "_pane_info", {
+        "%1": {**base, "key": "a", "state": "idle", "dagu": [{"id": 1, "state": "running"}]},
+        "%2": {**base, "key": "b", "state": "idle", "dagu": [{"id": 2, "state": "succeeded"}]},
+        "%3": {**base, "key": "c", "state": "idle", "dagu": [{"id": 3, "state": "queued"}]}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    assert {k: window_bar.tab_state("s", "@1")[k] for k in ("state", "background")} == {"state": "working",
+                                                                                         "background": True}
+    assert window_bar.tab_state("s", "@2")["state"] == "idle"          # an ended run is not work
+    assert window_bar.tab_state("s", "@3")["state"] == "working"
+
+
 def test_a_reported_blocker_needs_the_user_only_while_idle(monkeypatch):
     """An agent's open blocker makes its tab need you, with the blocker as the line, but not while it works on."""
     def status(state):

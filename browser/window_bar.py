@@ -768,6 +768,10 @@ def tab_state(session, window):
     found = [info[p] for p in panes if p in info]
     states = [f["state"] for f in found if f.get("state") in STATE_RANK]
     state = min(states, key=STATE_RANK.index) if states else None
+    dagu = [run for f in found for run in f.get("dagu") or ()]
+    # A Dagu run it started wakes it when it ends (`dagu watch`): background work, like a background shell.
+    if state == "idle" and any(run.get("state") in ("queued", "running") for run in dagu):
+        state = "background"
     background = state == "background"
     state = TAB_STATE.get(state, state)
     signin = _signins.get(window)
@@ -793,7 +797,7 @@ def tab_state(session, window):
             # Its session score (score-panel.js): the session whose state file the hook wrote, and the total.
             "score": next(filter(None, (score_state.chip(f["key"]) for f in found)), None),
             # The Dagu runs beside it (dagu-panel.js).
-            "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
+            "dagu": dagu or None,
             # A sign-in waiting on the user (signin-panel.js).
             "signin": signin or None,
             "agent": any(f.get("state") != "dead" for f in found),
