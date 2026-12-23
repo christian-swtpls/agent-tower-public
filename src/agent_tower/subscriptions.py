@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -83,6 +84,25 @@ def save_claude_limits(payload: dict, base: Path = BASE, now: float | None = Non
     tmp = base / f".{CLAUDE_LIMITS}.{os.getpid()}"
     tmp.write_text(json.dumps(out))
     tmp.replace(base / CLAUDE_LIMITS)
+    return True
+
+
+CONTEXT_DIR = "context"   # <session id>.json per Claude session: Claude Code's own context use (the tab bar reads it)
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+def save_claude_context(payload: dict, base: Path = BASE, now: float | None = None) -> bool:
+    """Called by `agent-tower statusline`: keeps Claude Code's context_window.used_percentage per session, the number
+    it compacts by. The tab bar's own estimate needs the model's window size, which a transcript does not say."""
+    sid, window = payload.get("session_id"), payload.get("context_window")
+    pct = _pct(window.get("used_percentage")) if isinstance(window, dict) else None
+    if pct is None or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return False
+    folder = base / CONTEXT_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".{sid}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps({"pct": pct, "at": now or time.time()}))
+    tmp.replace(folder / f"{sid}.json")
     return True
 
 

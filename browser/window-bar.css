@@ -545,7 +545,7 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box; padding-left: var(--side-width); }
 .tabs-side .phone-terminal-toolbar {
   position: fixed; inset: 0 auto 0 0; z-index: 4; box-sizing: border-box; width: var(--side-width);
-  display: grid; grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
+  display: grid; grid-template: auto minmax(0, 1fr) auto auto auto / minmax(0, 1fr) auto; border-right: 1px solid #353a43;
 }
 .tabs-side .phone-terminal-toolbar .phone-session-select { grid-area: 1 / 1 / 2 / -1; max-width: none; margin: 8px 8px 0; }
 .tabs-side .phone-terminal-toolbar .phone-tabs {
@@ -564,7 +564,7 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-terminal-load span { width: min-content; white-space: normal; text-align: center; line-height: 1.3; }
 .tabs-side .phone-tabs-layout { grid-area: 2 / 2; min-width: 40px; padding: 4px 8px 0 0; }
 .tabs-side .phone-status-row {
-  grid-area: 4 / 1 / 5 / -1; max-width: none; min-height: 40px; box-sizing: border-box; padding: 4px 10px;
+  grid-area: 5 / 1 / 6 / -1; max-width: none; min-height: 40px; box-sizing: border-box; padding: 4px 10px;
   border: 0; border-top: 1px solid #353a43;
 }
 .tabs-side .phone-status-row:not(.has-message):not(.is-reconnecting) { justify-content: center; }
@@ -576,7 +576,20 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-status-row.has-message .phone-status-close { order: -1; }
 .tabs-side .phone-status-row.has-message .phone-status-actions { flex-basis: 100%; justify-content: center; }
 .tabs-side .phone-tabs button { box-sizing: border-box; width: 100%; padding-left: 10px; touch-action: pan-y; }
-.tabs-side .phone-tabs button[data-window] > span:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* Every tab in the list has the same height whatever it shows: the name stays on one line ("…", the whole name is
+   in the tooltip) with its clock and running badge beside it, then the model line and the doing line (always there,
+   blank when idle). A wrapped name or a badge on a line of its own made tabs grow and shrink as agents worked. */
+.tabs-side .phone-tabs button[data-window] > span:first-child {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, max-content) auto auto minmax(0, 1fr);
+  align-items: center;
+}
+.tabs-side .phone-tabs button[data-window] > span:first-child > .phone-tab-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tabs-side .phone-tabs button[data-window] > span:first-child > :is(small, .phone-tab-doing) {
+  grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  contain: inline-size;   /* a long line is cut, it never widens the columns (the name's) above it */
+}
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
 /* The state bar is a short upright mark inside the tab's left edge: yellow needs input, red waiting long. (No bar
    for unread: its bold name is enough.) */
@@ -667,3 +680,18 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   .phone-status-actions .phone-terminal-mic { order: 1; }
   .phone-status-actions { gap: 16px; }
 }
+
+/* Subscription limits, once for all tabs, above the status row of the side list (the top bar has no room for them). */
+.phone-terminal-limits { display: none; }
+.tabs-side .phone-terminal-limits:not(:empty) {
+  grid-area: 4 / 1 / 5 / -1; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px;
+  border-top: 1px solid #353a43; color: #9aa3b0; font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums; cursor: help;
+}
+.phone-terminal-limits > span { display: flex; gap: 8px; white-space: nowrap; }
+.phone-terminal-limits b { min-width: 6ch; color: #c7cdd6; font-weight: 700; }
+.phone-terminal-limits .raised { color: #f5d547; }
+.phone-terminal-limits .high { color: #ff6b6b; }
+/* Side list: a little air around and between a tab's three lines (they read crammed at 3 px). */
+.tabs-side .phone-tabs button[data-window]:has(.phone-tab-doing) { padding-top: 8px; padding-bottom: 8px; }
+.tabs-side .phone-tabs button[data-window] > span:first-child { row-gap: 2px; }

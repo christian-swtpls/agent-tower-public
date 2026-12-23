@@ -232,6 +232,7 @@ def tower_panes():
                               "blockers": blockers, "questions": item.get("questions"), "dagu": item.get("dagu"),
                               "drafts": item.get("drafts"), "speech": item.get("speech"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
+                              "idle_for_s": item.get("idle_for_s"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
@@ -458,6 +459,30 @@ def load_by_tab(session):
 _seen_titles: dict[str, str] = {}
 
 
+USAGE_CACHE_S = 20
+_usage_cache = (0.0, (), {"sessions": {}, "limits": []})
+
+
+def tower_usage(session_ids=()):
+    """`agent-tower usage`: each session's cost at list prices (Claude, Codex and opencode alike, tokens.py) and the
+    subscriptions' limits. Cached USAGE_CACHE_S; empty when the Tower is missing or fails."""
+    global _usage_cache
+    ids = tuple(sorted(session_ids))
+    stamp, cached_ids, data = _usage_cache
+    if time.monotonic() - stamp < USAGE_CACHE_S and set(ids) <= set(cached_ids):
+        return data
+    try:
+        data = json.loads(subprocess.run([TOWER, "usage", *ids], capture_output=True, text=True, timeout=5,
+                                         check=True).stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        data = {"sessions": {}, "limits": []}
+    _usage_cache = (time.monotonic(), ids, data)
+    return data
+
+
+_window_usage = {}   # window id -> {"cost": "$14.80", "tokens": "212K"}, filled by window_models for windows()
+
+
 def window_models(session):
     """Window id -> labels of the models running in its panes, for live sessions the Tower tracks.
 
@@ -470,7 +495,9 @@ def window_models(session):
         return {}
     states = resume.session_states(live)
     pane_session = {pane: sid for sid, pane in live.items() if sid in states}
+    costs = tower_usage(states).get("sessions", {})
     result, agents_in = {}, {}
+    _window_usage.clear()
     rows = run_tmux("list-panes", "-s", "-t", f"={session}", "-F", "#{pane_id}\t#{window_id}\t#{window_name}")
     for row in rows.splitlines():
         pane, window, name = row.split("\t", 2)
@@ -480,11 +507,18 @@ def window_models(session):
         agents_in.setdefault(window, []).append((sid, name))
         model, context = states[sid]["model"], states[sid].get("context")
         tokens = resume.short_tokens(states[sid].get("tokens"))
-        # "Claude Opus 5.5 | 14% | 136K": the model, how full its context window is, and the tokens in it.
-        label = resume.model_label(model) + (f" | {context}%" if context is not None else "") \
-            + (f" | {tokens}" if tokens else "") if model else None
+        cost = (costs.get(sid) or {}).get("text")
+        # "Claude Opus 5.5 · ctx 53% · $14.80": the model, how full its context is (the CLI's own number where it
+        # gives one) and what the session cost so far at list prices. The tokens in context go to the tooltip.
+        label = " · ".join(part for part in (resume.model_label(model), f"ctx {context}%" if context is not None else "",
+                                             cost or "") if part) if model else None
         if label and label not in result.setdefault(window, []):
             result[window].append(label)
+        usage = _window_usage.setdefault(window, {"cost": [], "tokens": []})
+        if cost:
+            usage["cost"].append(cost)
+        if tokens:
+            usage["tokens"].append(tokens)
     for window, agents in agents_in.items():
         for sid, name in agents:
             title = states[sid]["title"] or ""
@@ -704,6 +738,8 @@ def windows(session, viewing=False):
         result.append(dict(id=item, index=index, active=active == "1", panes=int(panes), name=name,
                            needs_input=item in waiting,
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
+                           cost=" + ".join(_window_usage.get(item, {}).get("cost", [])) or None,
+                           context_tokens=" + ".join(_window_usage.get(item, {}).get("tokens", [])) or None,
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCKS),
@@ -858,6 +894,15 @@ def runs_shell(item):
         or any(runs_shell(child) for child in item.get("children") or [])
 
 
+def short_age(seconds):
+    """'now', '4m', '2h', '3d'."""
+    if not isinstance(seconds, (int, float)) or seconds < 60:
+        return "now"
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit}"
+
+
 def tab_state(session, window):
     """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
     shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
@@ -885,7 +930,11 @@ def tab_state(session, window):
     # The third line: what runs now; between tool calls of a working turn, the last tool it ran.
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
+    # When nothing runs: the last thing it did and how long ago, so an idle tab still says where it got to.
+    last = next((f"✓ {short_age(f.get('idle_for_s'))} · {f['tool'][:RUNNING_CLIP]}" for f in found   # age first: never cut
+                 if f.get("tool") and f.get("state") != "working"), "")
     return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
+            "last": last,
             "running": running, "shell": any(f.get("shell") for f in found),
             "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
@@ -2378,6 +2427,8 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.OK, dict(zip(("x", "y", "width", "height"), desktop.workarea())))
                 except (subprocess.SubprocessError, OSError, ValueError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Desktop unavailable"})
+            elif url.path == "/limits":   # the subscriptions' 5-hour and weekly use, any CLI that has them
+                self.send(HTTPStatus.OK, {"limits": tower_usage().get("limits", [])})
             elif url.path == "/system-load":
                 try:
                     by_tab = query.get("by") == ["tab"]

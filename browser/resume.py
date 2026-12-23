@@ -300,6 +300,19 @@ def codex_names(ids) -> dict[str, str]:
         return {}
 
 
+# Claude Code's own context use per session, saved by `agent-tower statusline` (subscriptions.save_claude_context).
+# It is the number Claude compacts by; a transcript says the tokens but not the model's window, so the estimate can be
+# off by half. Codex logs its window, opencode's catalog has it: those two keep their own numbers.
+CLAUDE_CONTEXT_DIR = HOME / ".local/share/agent-tower/context"
+
+
+def claude_context(session_id: str) -> int | None:
+    try:
+        return round(json.loads((CLAUDE_CONTEXT_DIR / f"{session_id}.json").read_text())["pct"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def session_states(session_ids) -> dict[str, dict]:
     """Session id -> {"model", "title", "context"} for live sessions the Tower knows.
 
@@ -319,6 +332,9 @@ def session_states(session_ids) -> dict[str, dict]:
     states = {}
     for session_id, transcript, model in rows:
         latest, title, context, tokens = opencode.get(session_id) or transcript_state(transcript)
+        if not session_id.startswith("ses_") and not (transcript and "/.codex/" in transcript):
+            exact = claude_context(session_id)
+            context = exact if exact is not None else context
         states[session_id] = dict(model=latest or model, title=names.get(session_id) or title, context=context,
                                   tokens=tokens)
     return states
