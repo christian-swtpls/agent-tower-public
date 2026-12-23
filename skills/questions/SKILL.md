@@ -50,7 +50,7 @@ ask_user(questions=[
   changes). `multi: true` if several can apply. Without options it is a text question.
 - Recommend an option only if you would defend it. "Accept recommended" takes all of them with one click, so never
   recommend something destructive, costly or on prod without saying so in its label.
-- No "Other", "Skip" or "You decide" options: the panel has them. "Not now" only when parking is a real choice.
+- No "Other", "Skip", "More context" or "You decide" options: the panel has them. "Not now" only when parking is a real choice.
 
 More questions later: call it again, they are added to the open list. The user answered in the chat instead: call it
 with `replace=true` and only what is still open (`[]` closes the panel).
@@ -68,6 +68,9 @@ Then go on with work that doesn't depend on the answers, or end your turn. Don't
 
 - **A choice, with `+ text` after it:** the text is their note on it and wins where the two differ.
 - **you decide:** choose, and say in one line what you chose.
+- **more context please** (maybe `: what is unclear`): not an answer yet. Ask that question again with `ask_user`,
+  with a fuller `why` (what it is about, what each option leads to, what you would do and why) and option `detail`s
+  that answer what was unclear. Don't act on it meanwhile.
 - **skipped** or **not answered:** not a yes. Don't do what needed it; go on without it, and don't ask again unless it blocks you.
 - The message says to read them with `agent-tower questions show 12`: run that first, the answers were too long to type.
 - A go for something hard to undo (prod, money, deleting) counts only if the chosen option named it. Everything else

@@ -22,7 +22,7 @@
   const finished = new Set()  // sent or dismissed here; a poll that started before may still list them
   let tab = null              // the active tab, from the last poll
   let current = null          // the set on screen: { id, state, questions, answered, error }
-  let draft = []              // one per question: { picked: [index], text, choice: '' | 'you' | 'skip' }
+  let draft = []              // one per question: { picked: [index], text, choice: '' | 'you' | 'skip' | 'more' }
   let loading = null
   let asked = null            // a set the user asked for: a failed load says so
   let showing = false         // the panel is the one open for the tab on screen
@@ -114,6 +114,7 @@
   function drawAnswer(question, index) {
     const a = draft[index]
     const said = a.choice === 'you' ? 'You decide' : a.choice === 'skip' ? 'Skipped'
+      : a.choice === 'more' ? ['More context', a.text.trim()].filter(Boolean).join(': ')
       : [a.picked.map(i => question.options[i].label).join(', '), a.text.trim()].filter(Boolean).join(' + ')
     return h('button', { type: 'button', className: `questions-answer${said ? '' : ' questions-open'}`, onclick: () => go(index) },
       h('span', { textContent: question.question }), h('b', { textContent: said || 'Not answered' }))
@@ -181,16 +182,20 @@
     text.setAttribute('aria-labelledby', id)
     text.addEventListener('input', () => {
       draft[index].text = text.value
-      if (text.value.trim()) draft[index].choice = ''
+      // "More context" keeps the note: it says what is unclear.
+      if (text.value.trim() && draft[index].choice !== 'more') draft[index].choice = ''
       changed()
     })
     const choice = (value, label) => {
       const b = button(label, 'questions-choice', () => {
         const a = draft[index]
         a.choice = a.choice === value ? '' : value
-        if (a.choice) { a.picked = []; a.text = ''; text.value = '' }
+        if (a.choice) a.picked = []
+        if (a.choice && a.choice !== 'more') { a.text = ''; text.value = '' }
         changed()
-        if (a.choice) leadOn()
+        if (a.choice === 'more' && text.hidden) { adds?.remove(); text.hidden = false }
+        if (a.choice === 'more') { text.placeholder = 'What is unclear? (optional)'; text.focus() }
+        else if (a.choice) leadOn()
       })
       b.dataset.choice = value
       return b
@@ -206,7 +211,7 @@
       h('h3', { id }, h('span', { textContent: `${index + 1} ` }), question.question),
       question.why ? h('p', { className: 'questions-why', textContent: question.why }) : null,
       options.length ? group : null, text,
-      h('div', { className: 'questions-choices' }, adds, choice('you', 'You decide'), choice('skip', 'Skip')))
+      h('div', { className: 'questions-choices' }, adds, choice('more', 'More context'), choice('you', 'You decide'), choice('skip', 'Skip')))
     section.dataset.index = String(index)
     return section
   }
