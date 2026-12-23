@@ -132,8 +132,13 @@
     ${part('ww-bar')} button { min-width: 36px; height: 36px; font-size: 14px; font-weight: 600; }
     ${part('ww-run-split')} button[aria-label="Start"] { color: var(--foreground); background: var(--secondary); border-color: var(--input); } /* green is the answer's: this one starts another run */
     ${part('ww-dock')} { background: var(--background); }
-    ${part('ww-run-picker')} { height: 40px; background: var(--card); font-size: 14px; }
-    ${part('ww-run-picker')} .font-mono { font-size: 12px; }
+    ${part('ww-run-picker')} { display: none !important; }   /* our run pills and status line say the same */
+    /* Words on Dagu's buttons and tabs: in a narrow frame it hides them and leaves bare icons. */
+    ${part('ww-bar')} button:has(> .sr-only) { width: auto !important; padding: 0 12px !important; gap: 6px !important; }
+    ${part('ww-bar')} button > .sr-only { position: static !important; width: auto !important; height: auto !important; margin: 0 !important; overflow: visible !important; clip: auto !important; clip-path: none !important; white-space: nowrap !important; }
+    ${part('ww-bar')} button[aria-label="Start"] > .sr-only { display: none !important; }
+    ${part('ww-bar')} button[aria-label="Start"]::after { content: "Run again"; }
+    ${part('ww-dock')} [role="tab"] > span { display: inline !important; }
     ${part('ww-dock')} [role="tablist"] { height: 48px; padding: 0 12px; gap: 4px; scrollbar-width: none; }
     ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
     ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
@@ -434,15 +439,15 @@
       show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
-      if (ended) {
-        const away = make('button', { type: 'button', className: 'dagu-away', title: 'Put this run away' })
-        away.append(TowerIcons.icon('x'))
-        away.setAttribute('aria-label', `Put ${short.get(r.id)} away`)
-        away.addEventListener('click', () => dismiss(r))
-        item.append(away)
-      }
       return item
     }))
+    // Finished runs go together, with one button, not a ✕ on each.
+    const over = list.filter(r => ENDED.includes(r.state))
+    if (over.length) {
+      const clear = make('button', { type: 'button', className: 'dagu-clear', textContent: over.length > 1 ? `Clear ${over.length} finished` : 'Clear finished' })
+      clear.addEventListener('click', () => { for (const r of over) dismiss(r) })
+      strip.append(clear)
+    }
     if (had) strip.querySelector(`[data-id="${had}"] button`)?.focus()
   }
   async function dismiss(r) {
@@ -488,8 +493,9 @@
     if (!f || shown !== f.id) return
     const now = seen?.id === f.id ? seen : f
     tell(now === seen ? seen.params : '')
-    const last = past.run === now.run && past.total ? `, last time ${took(past.total)}${past.of ? ` (${past.of})` : ''}` : ''
-    status.textContent = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
+    const last = past.run === now.run && past.total ? ` (last time ${took(past.total)}${past.of ? `, ${past.of}` : ''})` : ''
+    const line = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
+    status.textContent = line.charAt(0).toUpperCase() + line.slice(1)
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
     question(now === seen ? seen : null)

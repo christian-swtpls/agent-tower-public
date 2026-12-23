@@ -8,21 +8,19 @@
 .dagu-panel iframe.dagu-loading { visibility: hidden; }
 .dagu-waiting header { box-shadow: inset 3px 0 #f5d547; }
 .dagu-failed header { box-shadow: inset 3px 0 #ff5c57; }
-/* One button per run, when the session has several. */
-.dagu-runs { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; max-height: 100px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
+/* One pill per run, when the session has several: the same colours as the pill row above the terminal (blue works,
+   yellow waits for you, red failed, an outline once over). Finished ones go with one "Clear finished". */
+.dagu-runs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; max-height: 100px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
 .dagu-runs[hidden] { display: none; }
-.dagu-run { flex: none; display: flex; align-items: center; border: 1px solid #353a43; border-left: 3px solid var(--run); border-radius: 7px; background: #20242b; }
-.dagu-run button { min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; color: #aeb6c2; background: transparent; font: 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
-.dagu-run b { color: #eaedf2; font-weight: 600; }
-.dagu-run .dagu-away { min-width: 30px; padding: 0 8px 0 2px; }
-.dagu-run .dagu-away:hover { color: #eaedf2; }
-.dagu-run:has([aria-pressed="true"]) { background: #353b45; border-color: #59616e; border-left-color: var(--run); }
-.dagu-run button:focus-visible { outline: 2px solid #cfed94; outline-offset: -2px; }
-.dagu-run-works { --run: #7fb3ff; }
-.dagu-run-done { --run: #81c995; }
-.dagu-run-failed { --run: #ff5c57; }
-.dagu-run-stopped { --run: #ff8bcb; }
-.dagu-run-waits { --run: #f5d547; }
-.dagu-run-waits button { color: #f5d547; }
-.dagu-run-failed button:not(.dagu-away) { color: #ff8a86; }
-.dagu-run .dagu-away { border-left: 1px solid #353a43; border-radius: 0 6px 6px 0; padding: 0 8px; }
+.dagu-run { flex: none; display: flex; border: 1px solid var(--edge, transparent); border-radius: 16px; background: var(--bg); color: var(--fg); }
+.dagu-run button { min-height: 30px; margin: 0; padding: 0 12px; border: 0; border-radius: 16px; color: inherit; background: transparent; font: 500 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.dagu-run b { font-weight: 700; }
+.dagu-run:has([aria-pressed="true"]) { box-shadow: 0 0 0 2px #22262c, 0 0 0 3.5px var(--ring, var(--bg)); }
+.dagu-run button:focus-visible, .dagu-clear:focus-visible { outline: 2px solid #cfed94; outline-offset: 2px; }
+.dagu-run-works { --bg: #7fb3ff; --fg: #10233f; }
+.dagu-run-waits { --bg: #f5d547; --fg: #20291a; }
+.dagu-run-failed { --bg: #ff8a82; --fg: #2a1212; }
+.dagu-run-done { --bg: transparent; --fg: #81c995; --edge: #4d6b55; --ring: #81c995; }
+.dagu-run-stopped { --bg: transparent; --fg: #aeb6c2; --edge: #5a616c; --ring: #aeb6c2; }
+.dagu-clear { margin-left: auto; min-height: 30px; padding: 0 8px; border: 0; background: none; color: #aeb6c2; font: 13px system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
+.dagu-clear:hover { color: #eaedf2; }
