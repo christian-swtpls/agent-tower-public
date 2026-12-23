@@ -59,12 +59,24 @@
     if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
     return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
   }
-  // The chip over a terminal that has no room for more: "map needs you +2".
-  const brief = target => {
-    const list = runs(target), f = first(list)
-    if (!f) return ''
-    const how = f.state === 'waiting' ? 'needs you' : f.state && ENDED.includes(f.state) ? f.state.replaceAll('_', ' ') : f.total ? `${f.done}/${f.total}` : '…'
-    return `${names(list).get(f.id)} ${how}${list.length > 1 ? ` +${list.length - 1}` : ''}`
+  // A run that waits for the user is a yellow request ("profile needs you"); else one quiet pill beside the score with a
+  // dot per recent run.
+  const waiting = target => runs(target).find(f => f.state === 'waiting')
+  const tone = target => waiting(target) ? 'you' : 'quiet'
+  const RECENT = 5
+  const dot = f => f.state === 'succeeded' ? '' : RED.includes(f.state) ? 'r' : ENDED.includes(f.state) ? 'x' : 'b'
+  function drawPill(chip) {
+    const list = runs(tab), wait = waiting(tab), short = names(list)
+    const recent = [...list].sort((a, b) => a.id - b.id).slice(-RECENT)
+    const key = [...list].map(f => `${f.id}${f.state}${f.done ?? ''}`).join()
+    if (chip.dataset.key === key) return
+    chip.dataset.key = key
+    chip.title = [...list].sort((a, b) => a.id - b.id).map(f => `${short.get(f.id)}: ${say(f)}`).join('\n')
+    if (wait) { chip.textContent = `${short.get(wait.id)} needs you`; chip.removeAttribute('aria-label'); return }
+    const dots = make('span', { className: 'dagu-dots' })
+    dots.append(...recent.map(f => make('i', { className: dot(f) })))
+    chip.replaceChildren('Dagu', dots)
+    chip.setAttribute('aria-label', `Dagu: ${recent.map(f => `${short.get(f.id)} ${say(f)}`).join('; ')}`)
   }
   const label = target => {
     const list = runs(target), f = first(list)
@@ -72,9 +84,7 @@
   }
   // ✕ puts the panel away for the runs it had: a new one opens it again.
   const open = () => runs(tab).some(f => !closed.has(f.id))
-  // A hidden chip comes back for a new run, or when one waits for the user or fails; not for each step done.
-  const chipKey = () => runs(tab).map(f => `${f.id}${f.state === 'waiting' ? 'w' : RED.includes(f.state) ? 'r' : ''}`).join()
-  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), chipKey, covers() {} })
+  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => runs(tab).length ? 'Dagu' : '', tone: () => tone(tab), draw: drawPill, covers() {} })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {

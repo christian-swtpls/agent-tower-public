@@ -258,10 +258,7 @@
 
   const side = window.sidePanel.add({
     name: 'questions', panel, chip,
-    chipKey() {   // more questions or a failed delivery bring a hidden chip back
-      const set = offered()
-      return set ? `${set.id}:${set.count}:${set.state}` : ''
-    },
+    tone: () => offered()?.state === 'failed' ? 'failed' : 'you',
     ready: () => Boolean(current),
     chipText() {
       const set = offered()

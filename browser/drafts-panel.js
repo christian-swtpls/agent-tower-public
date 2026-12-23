@@ -400,8 +400,7 @@ window.SlackPreview = (() => {
   const isOpen = () => list.length > 0 && (wanted || list.some(d => !closed.has(d.id)))
   const side = window.sidePanel.add({
     name: 'drafts', panel, chip,
-    dismiss: () => api.discard(),   // the chip's ✕ discards too
-    chipKey: () => offered()?.key ?? '',
+    tone: () => list.some(x => x.state === 'failed') ? 'failed' : 'you',
     ready: isOpen,
     chipText() {
       const d = offered()

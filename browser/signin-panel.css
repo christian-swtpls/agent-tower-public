@@ -33,5 +33,4 @@
 .signin-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f5d547; }
 .signin-dot.signin-sent, .signin-dot.signin-sending { background: #7fb3ff; }
 .signin-dot.signin-failed { background: #ff5c57; }
-.signin-chip { max-width: 80vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .questions-cover.signin-panel .signin-qr { width: 168px; height: 168px; }

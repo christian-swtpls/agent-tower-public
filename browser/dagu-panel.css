@@ -26,4 +26,3 @@
 .dagu-run-waits button { color: #f5d547; }
 .dagu-run-failed button:not(.dagu-away) { color: #ff8a86; }
 .dagu-run .dagu-away { border-left: 1px solid #353a43; border-radius: 0 6px 6px 0; padding: 0 8px; }
-.dagu-chip { max-width: 80vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
