@@ -40,27 +40,33 @@
   document.body.append(panel, chip)
 
   let tab = null            // the active tab, from the last poll
-  let wanted = false        // the panel is open
+  let wanted = false        // the panel is the one on screen (side-panel.js keeps which is open, per tab)
   let state = 'idle'        // idle | speaking | blocked
   let blockedItem = null    // {id, at} of the reply a tap should play: its yellow pill shows on any tab
   let shown = null          // {id, text} loaded for the panel
   const texts = new Map()   // id -> text
 
-  const offered = () => (state === 'blocked' && blockedItem) || tab?.speech || null
-  const side = window.sidePanel.add({
+  const offered = (t = tab) => (state === 'blocked' && blockedItem) || t?.speech || null
+  const pill = t => {
+    const s = offered(t)
+    if (!s) return ''
+    if (state === 'blocked') return 'Tap to hear'
+    return state === 'speaking' && playing === s.id ? 'Speaking…' : 'Read aloud'
+  }
+  window.sidePanel.add({
     name: 'speech', panel, chip,
     tone: () => state === 'blocked' ? 'you' : 'quiet',
-    ready: () => wanted && Boolean(offered()),
-    chipText() {
-      const s = offered()
-      if (!s) return ''
-      if (state === 'blocked') return 'Tap to hear'
-      return state === 'speaking' && playing === s.id ? 'Speaking…' : 'Read aloud'
-    },
-    draw(node) {
-      const text = this.chipText()
+    chipText: pill,
+    draw(node, t) {
+      const text = pill(t)
       if (node.textContent === text) return
       node.replaceChildren(TowerIcons.icon('speaker'), h('span', { textContent: text }))
+    },
+    update(t, open) {
+      tab = t
+      const was = wanted
+      wanted = open
+      if (open) { if (!was) render(); load() }
     },
     covers() {},
   })
@@ -231,14 +237,7 @@
     }
   }
 
-  let lastTab = null
-  document.addEventListener('phone-tabs:windows', event => {
-    tab = event.detail.find(window => window.active) ?? null
-    if (tab?.id !== lastTab) { lastTab = tab?.id ?? null; wanted = false }
-    consider(event.detail)
-    if (wanted) load()
-    place()
-  })
+  document.addEventListener('phone-tabs:windows', event => consider(event.detail))
   chip.addEventListener('click', () => {
     const s = offered()
     if (!s) return
@@ -252,19 +251,8 @@
   })
 
   const api = {
-    open() {
-      wanted = true
-      side.raise()
-      render()
-      load()
-      place()
-    },
-    close() {
-      wanted = false
-      const focused = panel.contains(document.activeElement)
-      place()
-      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
-    },
+    open() { window.sidePanel.open('speech') },
+    close() { window.sidePanel.close('speech') },
     stop,
   }
   window.speechPanel = api

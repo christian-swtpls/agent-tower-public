@@ -1,7 +1,7 @@
 // The questions panel: a session's open decisions (the ask_user tool, agent_tower/questions.py) as a clickable list
 // beside its terminal; on a narrow screen it covers it, one question at a time with a check at the end. It opens by itself on the tab that asks, without taking the
-// keyboard, and stays closed once the user closed it (a chip brings it back). Picks and text are kept per browser
-// (localStorage) until they are sent. The Tower types the answers into the session once the agent is idle.
+// keyboard, and stays closed once the user closed it until more questions come (a chip brings it back; which panel is
+// open, per tab, is side-panel.js's). Picks and text are kept per browser (localStorage) until they are sent. The Tower types the answers into the session once the agent is idle.
 (() => {
   const terminal = document.getElementById('terminal-container')
   if (!terminal) return
@@ -19,15 +19,13 @@
   document.body.append(panel, chip, note)
 
   const DRAFT = 'questions-draft-'
-  const CLOSED = 'questions-closed'
-  let closed                  // set id -> how many questions it had when the user closed it: more of them reopen it
-  try { closed = JSON.parse(sessionStorage.getItem(CLOSED) || '{}') } catch { closed = {} }
   const finished = new Set()  // sent or dismissed here; a poll that started before may still list them
   let tab = null              // the active tab, from the last poll
   let current = null          // the set on screen: { id, state, questions, answered, error }
   let draft = []              // one per question: { picked: [index], text, choice: '' | 'you' | 'skip' }
   let loading = null
-  let wanted = null           // a set the user asked for from another tab's menu
+  let asked = null            // a set the user asked for: a failed load says so
+  let showing = false         // the panel is the one open for the tab on screen
   let busy = false
   let cover = false           // the panel covers the terminal: one question at a time
   let step = 0                // which one; after the last comes the check of all answers
@@ -35,7 +33,7 @@
   let touched = 0             // when the panel was last tapped or clicked
 
   const plural = n => `${n} question${n === 1 ? '' : 's'}`
-  const offered = () => tab?.questions && !finished.has(tab.questions.id) ? tab.questions : null
+  const offered = (t = tab) => t?.questions && !finished.has(t.questions.id) ? t.questions : null
 
   // ---------------------------------------------------------------- drafts
 
@@ -256,13 +254,23 @@
 
   // ---------------------------------------------------------------- showing and placing
 
-  const side = window.sidePanel.add({
+  window.sidePanel.add({
     name: 'questions', panel, chip,
-    tone: () => offered()?.state === 'failed' ? 'failed' : 'you',
-    ready: () => Boolean(current),
-    chipText() {
-      const set = offered()
+    tone: t => offered(t)?.state === 'failed' ? 'failed' : 'you',
+    chipText(t) {
+      const set = offered(t)
       return !set ? '' : set.state === 'failed' ? 'Answers not delivered' : plural(set.count)
+    },
+    // More questions in the same set open it again.
+    items: t => { const set = offered(t); return set ? [`${set.id}:${set.count}`] : [] },
+    update(t, open) {
+      tab = t
+      showing = open
+      const set = open ? offered() : null
+      if (current && current.id !== set?.id) hide()
+      if (!set) return
+      if (!current) load(set, asked === set.id)
+      else if (!busy && (current.questions.length !== set.count || current.state !== set.state)) load(set, false)
     },
     covers(now) {
       cover = now
@@ -294,11 +302,12 @@
     try {
       const response = await fetch(`/questions?id=${set.id}`, { cache: 'no-store' })
       const data = await response.json()
-      if (offered()?.id !== set.id) return   // another tab by now
+      if (offered()?.id !== set.id || !showing) return   // another tab, or closed, by now
+      if (focus) asked = null
       if (!response.ok || !['open', 'failed'].includes(data.state)) {
         if (data.gone || response.ok) finished.add(set.id)
         else if (focus) say(data.text || 'Could not load the questions.')
-        place()
+        window.sidePanel.sync()
         return
       }
       const had = current?.id === data.id ? current.questions.length : 0
@@ -309,9 +318,7 @@
         step = firstOpen()
       }
       render()
-      if (focus) side.raise()
       place()
-      if (focus) panel.focus({ preventScroll: true })
     } catch {
       if (focus) say('Could not load the questions.')
     } finally {
@@ -319,31 +326,6 @@
     }
   }
 
-  function sync() {
-    const set = offered()
-    if (current && current.id !== set?.id) hide()
-    if (!set) { place(); return }
-    if (wanted === set.id) {
-      wanted = null
-      delete closed[set.id]
-      load(set, true)
-      return
-    }
-    if (current) {
-      if (!busy && (current.questions.length !== set.count || current.state !== set.state)) load(set, false)
-      return
-    }
-    const typing = document.activeElement?.matches?.('#terminal-container textarea')
-    const covers = window.sidePanel.narrow()
-    if (closed[set.id] === undefined || set.count > closed[set.id]) {
-      if (!(covers && typing)) load(set, false)   // never cover the terminal under someone's fingers
-    }
-    place()
-  }
-  document.addEventListener('phone-tabs:windows', event => {
-    tab = event.detail.find(window => window.active) ?? null
-    sync()
-  })
   chip.addEventListener('click', () => { if (tab) api.open(tab) })
 
   // ---------------------------------------------------------------- sending
@@ -371,6 +353,7 @@
       if (action === 'resend') window.setTimeout(() => finished.delete(id), 10000)   // it can fail again
       dropDraft(id)
       if (current?.id === id) hide()
+      window.sidePanel.sync()
       say(result.text)
     } else if (current?.id === id) {
       if (result.grown && offered()) await load(offered(), false)
@@ -400,18 +383,13 @@
   const api = {
     label: tab => !tab.questions ? 'Ask for open questions'
       : tab.questions.state === 'failed' ? 'Answers not delivered…' : `Answer ${plural(tab.questions.count)}`,
-    shown: () => !panel.hidden,
+    shown: () => window.sidePanel.isOpen('questions'),
     open(target) {
-      wanted = target.questions?.id ?? null
-      finished.delete(wanted)
-      if (tab?.id === target.id) sync()
+      asked = target.questions?.id ?? null
+      finished.delete(asked)
+      window.sidePanel.open('questions', target.id)
     },
-    close() {
-      if (!current) return
-      closed[current.id] = current.questions.length
-      try { sessionStorage.setItem(CLOSED, JSON.stringify(closed)) } catch {}
-      hide()
-    },
+    close() { window.sidePanel.close('questions') },
     async request(target, session) {
       return (await post({ action: 'request', window: target.id, ...(session ? { session } : {}) })).text
     },

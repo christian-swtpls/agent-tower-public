@@ -1,7 +1,8 @@
 // The session score beside the terminal (score_state.py, `GET /score`): the total with its 24 h change, whether the
 // session has its beat, a line of the last 24 h, and the cards that make it up, grouped by where they stand. Beside or
 // over the terminal like the questions and drafts panels. It opens from its chip, the tab menu or the tab's own chip
-// and refreshes every 20 s while open; a tab whose session has no state file has no chip and no panel.
+// and refreshes every 20 s while open; a tab whose session has no state file has no chip and no panel. Whether it is
+// open, per tab, is side-panel.js's; this file only draws the score of the session on screen.
 (() => {
   if (!document.getElementById('terminal-container')) return
   const h = (tag, props = {}, ...children) => {
@@ -17,12 +18,11 @@
   const chip = h('button', { type: 'button', className: 'questions-chip score-chip', hidden: true })
   document.body.append(panel, chip)
 
-  let tab = null        // the active tab, from the last poll
-  let data = null       // the last /score answer for it
-  let wanted = false    // opened from the chip or the menu
-  let pending = null    // a tab whose score was asked for from its menu: open it once it is selected
+  let tab = null        // the tab on screen while the panel is open, else null
+  let data = null       // the last /score answer, with the session it is for (data.session)
   let timer = 0
-  let loading = false
+  const loading = new Set()  // sessions whose answer is on its way
+  const last = new Map()     // session -> its last answer: shown at once when its tab comes back, then refreshed
   const opened = new Set()   // refs of cards whose detail box is open
   const totals = new Map()   // session -> { last total, drops, falling }: a falling score turns its pill red
 
@@ -101,7 +101,7 @@
         if (value === hours) return
         hours = value
         try { localStorage.setItem('score-hours', String(hours)) } catch {}
-        load(false)
+        load()
       })
       bar.append(b)
     }
@@ -140,7 +140,7 @@
     close.append(TowerIcons.icon('x'))
     close.title = 'Close'
     close.setAttribute('aria-label', 'Close')
-    close.addEventListener('click', () => api.close())
+    close.addEventListener('click', () => window.sidePanel.close('score'))
     const delta = data.delta24h
     const now = Date.now() / 1000
     const body = h('div', { className: 'questions-list' },
@@ -164,54 +164,60 @@
 
   // ---------------------------------------------------------------- showing and placing
 
-  const side = window.sidePanel.add({
-    name: 'score', panel, chip,
-    ready: () => wanted && Boolean(tab?.score),
-    // Quiet at the right end of the row; red while it falls.
-    tone: () => totals.get(tab?.score?.session)?.falling ? 'falling' : 'score',
-    chipText: () => tab?.score ? `Score ${tab.score.total} ${totals.get(tab.score.session)?.falling ? '↓' : '↑'}` : '',
-    covers() { if (data) render() },
-  })
+  const session = () => tab?.score?.session
   const place = window.sidePanel.place
 
-  async function load(focus) {
-    const session = tab?.score?.session
-    if (!session || loading) return
-    loading = true
+  // Each answer belongs to the session it was asked for: it is drawn only while that session is on screen, and one
+  // on its way for another tab never holds up this one's.
+  async function load() {
+    const asked = session()
+    if (!asked || loading.has(asked)) return
+    loading.add(asked)
     try {
-      const response = await fetch(`/score?session=${encodeURIComponent(session)}&hours=${hours}`, { cache: 'no-store' })
-      if (tab?.score?.session !== session) return   // another tab by now
-      if (!response.ok) { data = null; wanted = false; place(); return }
-      data = await response.json()
+      const response = await fetch(`/score?session=${encodeURIComponent(asked)}&hours=${hours}`, { cache: 'no-store' })
+      if (session() !== asked) return   // another tab, or closed, by now
+      if (!response.ok) { data = null; window.sidePanel.close('score'); return }
+      data = { ...await response.json(), session: asked }
+      last.delete(asked)
+      last.set(asked, data)
+      if (last.size > 30) last.delete(last.keys().next().value)
       render()
-      if (focus) side.raise()
       place()
-      if (focus) panel.focus({ preventScroll: true })
     } catch {
       // keep what is on screen: the next refresh tries again
     } finally {
-      loading = false
+      loading.delete(asked)
     }
   }
 
-  function sync() {
-    const open = wanted && Boolean(tab?.score)
-    if (open && !timer) timer = window.setInterval(() => load(false), REFRESH_MS)
-    if (!open && timer) { window.clearInterval(timer); timer = 0 }
-    if (!open && data) { data = null; panel.replaceChildren() }
-    place()
-  }
+  window.sidePanel.add({
+    name: 'score', panel, chip,
+    // Quiet at the right end of the row; red while it falls.
+    tone: t => totals.get(t.score?.session)?.falling ? 'falling' : 'score',
+    chipText: t => t.score ? `Score ${t.score.total} ${totals.get(t.score.session)?.falling ? '↓' : '↑'}` : '',
+    update(t, open) {
+      const before = session()
+      tab = open ? t : null
+      if (!open) {
+        if (timer) { window.clearInterval(timer); timer = 0 }
+        if (data) { data = null; opened.clear(); panel.replaceChildren() }
+        return
+      }
+      if (!timer) timer = window.setInterval(load, REFRESH_MS)
+      if (data?.session !== session()) {   // another tab's score, or none yet: never show the last tab's
+        if (before !== session()) opened.clear()
+        data = last.get(session()) ?? null
+        if (data) render()
+        else panel.replaceChildren(h('header', {}, h('div', {}, h('h2', { id: 'score-title', textContent: t.name ?? 'Score' }), h('p', { textContent: 'Loading…' }))))
+        load()
+      }
+    },
+    covers() { if (data) render() },
+  })
 
-  let lastTab = null
+  // A drop in any tab's total turns its pill red.
   document.addEventListener('phone-tabs:windows', event => {
-    tab = event.detail.find(window => window.active) ?? null
-    if (tab?.id !== lastTab) {   // another tab: its own score
-      lastTab = tab?.id ?? null
-      wanted = false
-      data = null
-      opened.clear()
-    }
-    for (const window of event.detail) {   // a drop in any tab's total gives its chip back
+    for (const window of event.detail) {
       const s = window.score
       if (!s) continue
       const seen = totals.get(s.session)
@@ -222,36 +228,18 @@
         seen.total = s.total
       }
     }
-    if (pending && pending === tab?.id) {
-      pending = null
-      wanted = true
-      load(true)
-    }
-    sync()
   })
-  chip.addEventListener('click', () => api.open(tab))
+  chip.addEventListener('click', () => window.sidePanel.open('score'))
   panel.addEventListener('keydown', event => {
     if (event.isComposing || event.key !== 'Escape') return
-    api.close()
+    window.sidePanel.close('score')
     event.preventDefault()
   })
 
-  const api = {
+  window.scorePanel = {
     label: target => target.score ? `Session score (${target.score.total})` : '',
-    shown: () => !panel.hidden,
-    open(target) {
-      if (!target?.score) return
-      if (tab?.id !== target.id) { pending = target.id; return }
-      wanted = true
-      load(true)
-      sync()
-    },
-    close() {
-      wanted = false
-      const focused = panel.contains(document.activeElement)
-      sync()
-      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
-    },
+    shown: () => window.sidePanel.isOpen('score'),
+    open(target) { if (target?.score) window.sidePanel.open('score', target.id) },
+    close() { window.sidePanel.close('score') },
   }
-  window.scorePanel = api
 })()
