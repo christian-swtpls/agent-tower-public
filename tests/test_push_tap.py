@@ -81,7 +81,7 @@ const windows = [{ id: '@3', active: true }, { id: '@12', active: false }]
 const ctx = {
   location: { hash, pathname: '/', search: '?arg=main' }, history: { replaceState: () => {} },
   windows, switching: false, perform: (id, action) => { calls.push([id, action]); windows.forEach(w => { w.active = w.id === id }) },
-  window: { questionsPanel: { open: target => opened.push(target.id) } }, URLSearchParams, Date,
+  window: { questionsPanel: { open: target => opened.push(target.id) } }, URLSearchParams, Date, tabTrace: () => {},
 }
 const known = haveQuestions === '1'
 if (known) windows[1].questions = { id: 7, count: 2 }
