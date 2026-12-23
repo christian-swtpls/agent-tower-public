@@ -232,6 +232,7 @@ def tower_panes():
                               "blockers": blockers, "questions": item.get("questions"), "dagu": item.get("dagu"),
                               "drafts": item.get("drafts"), "speech": item.get("speech"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
+                              "idle_for_s": item.get("idle_for_s"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
@@ -893,6 +894,15 @@ def runs_shell(item):
         or any(runs_shell(child) for child in item.get("children") or [])
 
 
+def short_age(seconds):
+    """'now', '4m', '2h', '3d'."""
+    if not isinstance(seconds, (int, float)) or seconds < 60:
+        return "now"
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit}"
+
+
 def tab_state(session, window):
     """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
     shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
@@ -920,7 +930,11 @@ def tab_state(session, window):
     # The third line: what runs now; between tool calls of a working turn, the last tool it ran.
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
+    # When nothing runs: the last thing it did and how long ago, so an idle tab still says where it got to.
+    last = next((f"✓ {f['tool'][:RUNNING_CLIP]} · {short_age(f.get('idle_for_s'))}" for f in found
+                 if f.get("tool") and f.get("state") != "working"), "")
     return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
+            "last": last,
             "running": running, "shell": any(f.get("shell") for f in found),
             "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),

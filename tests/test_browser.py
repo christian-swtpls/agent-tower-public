@@ -1675,3 +1675,17 @@ def test_quick_select_switches_without_the_tab_list(monkeypatch):
     assert window_bar.quick_select("s", "@404")[0] == HTTPStatus.NOT_FOUND
     for bad in (None, "2", "@2;kill-server", "=s:@2"):
         assert window_bar.quick_select("s", bad)[0] == HTTPStatus.BAD_REQUEST
+
+
+def test_an_idle_tab_says_what_it_did_last_and_how_long_ago(monkeypatch):
+    base = {"open": [], "unread": 0, "unread_body": None, "tools": 0, "subagents": 0, "running": []}
+    monkeypatch.setattr(window_bar, "_pane_info", {
+        "%1": {**base, "key": "a", "state": "idle", "tool": "Edit window_bar.py", "idle_for_s": 250},
+        "%2": {**base, "key": "b", "state": "working", "tool": "Bash pytest", "idle_for_s": 0},
+        "%3": {**base, "key": "c", "state": "idle", "tool": "", "idle_for_s": 9}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    assert window_bar.tab_state("s", "@1")["last"] == "✓ Edit window_bar.py · 4m"
+    assert window_bar.tab_state("s", "@2")["last"] == ""          # working: the doing line says what runs
+    assert window_bar.tab_state("s", "@3")["last"] == ""          # nothing done yet
+    assert [window_bar.short_age(s) for s in (None, 30, 60, 7200, 200000)] == ["now", "now", "1m", "2h", "2d"]

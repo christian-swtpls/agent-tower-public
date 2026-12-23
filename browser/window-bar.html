@@ -1460,16 +1460,7 @@
       if (badge) TowerIcons.set(badge, count)
       if (badge && !count) badge.remove()
       const runningLines = window.running ?? []
-      // The cost goes up beside the name when the agent's status message takes the model line.
-      const costText = !home && window.line && window.cost ? window.cost : ''
-      let costPill = title.querySelector('.phone-tab-cost')
-      if (costText && !costPill) {
-        costPill = document.createElement('span')
-        costPill.className = 'phone-tab-cost'
-        ;(title.querySelector('.phone-tab-count') ?? title.querySelector('.phone-tab-mark') ?? title.firstChild).after(costPill)
-      }
-      if (costPill && !costText) costPill.remove()
-      else if (costPill) { costPill.textContent = costText; costPill.title = 'What the session cost so far, at API list prices' }
+      title.querySelector('.phone-tab-cost')?.remove()
       if (badge) badge.title = [...runningLines, pages ? `${pages.slice(2)} Chrome page${pages.slice(2) === '1' ? '' : 's'} its agent opened` : ''].filter(Boolean).join('\n')
       // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
       let doing = title.querySelector('.phone-tab-doing')
@@ -1479,13 +1470,14 @@
         title.append(doing)
       }
       if (doing && home) doing.remove()
-      else if (doing) TowerIcons.set(doing, window.doing || '\u00a0') 
+      // Third line: what runs now, else the agent's status message, else the last thing it did and how long ago.
+      else if (doing) TowerIcons.set(doing, window.doing || window.line || window.last || '\u00a0') 
       // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
       const model = (window.models ?? []).filter(name => home || !name.startsWith('🌐'))
         .map(name => name.replace(/^Claude /, '')).join(' · ')
       let small = title.querySelector('small')
-      // Under the name: what the session wants or is doing (hooks), else the model.
-      const sub = home ? '' : window.line || model
+      // Under the name: always the model, its context and cost (the status message is on the third line).
+      const sub = home ? '' : model || '\u00a0'   // kept when blank: every tab has three lines
       if (sub && !small) {
         small = document.createElement('small')
         title.insertBefore(small, title.querySelector('.phone-tab-doing'))

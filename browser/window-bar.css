@@ -692,11 +692,3 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .phone-terminal-limits b { min-width: 6ch; color: #c7cdd6; font-weight: 700; }
 .phone-terminal-limits .raised { color: #f5d547; }
 .phone-terminal-limits .high { color: #ff6b6b; }
-/* Two lines per tab in the side list: the name with its pills, then the model line or the agent's status message.
-   What runs now is in the running pill and its tooltip. */
-.tabs-side .phone-tabs button[data-window] > span:first-child > .phone-tab-doing { display: none; }
-.phone-tabs button .phone-tab-cost {
-  margin-left: 6px; padding: 0 5px; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap;
-  color: #d7e4c4; background: #34402b; border-radius: 8px;
-}
-.phone-tabs button[aria-current] .phone-tab-cost { color: #20291a; background: #b5d67a; }
