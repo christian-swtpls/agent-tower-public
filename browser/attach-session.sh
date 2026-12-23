@@ -35,4 +35,7 @@ fi
 # it at once.
 /usr/bin/tmux new-session -d -t "=$session" -s "$view" \; select-window -t "=$view:$current" \; \
   set-hook -t "$view" session-window-changed "set-option -gF $seen '#{window_id}'"
+# The tab-switch trace (window_bar.py, tab-trace.log): this hook hides the global one, so the view gets its own copy.
+trace=$(/usr/bin/tmux show-options -gqv @tab_trace_hook)
+[ -n "$trace" ] && /usr/bin/tmux set-hook -t "$view" 'session-window-changed[9]' "$trace"
 exec /usr/bin/tmux attach-session -t "=$view" \; set-option -t "$view" destroy-unattached on

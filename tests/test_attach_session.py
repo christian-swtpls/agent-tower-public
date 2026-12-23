@@ -82,3 +82,12 @@ def test_view_whose_tab_was_closed_opens_on_the_sessions_tab(server):
     tmux("kill-window", "-t", "=main:c")
     connect("phone123")
     assert tab(tmux, "main__phone123") == "a"
+
+
+def test_a_new_view_gets_the_tab_trace_hook(server):
+    tmux, connect, _ = server
+    tmux("set-option", "-g", "@tab_trace_hook", "display-message -p traced")
+    connect("v1")
+    hooks = tmux("show-hooks", "-t", "=main__v1:", "session-window-changed")
+    assert "session-window-changed[9] display-message -p traced" in hooks
+    assert "@view_tab_v1" in hooks   # its own hook stays
