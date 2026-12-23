@@ -101,19 +101,34 @@
 
   let playing = 0
   let run = 0
-  function speak(id, words) {
+  // Speed: 1.2× by default (the engines' 1× is slow for listening to a status), kept per browser. A change while it
+  // speaks goes on from the piece it is in.
+  const RATES = [1, 1.2, 1.4, 1.7, 2]
+  let rate = RATES.includes(Number(localStorage.getItem('speech-rate'))) ? Number(localStorage.getItem('speech-rate')) : 1.2
+  let current = null   // {id, parts, at}: what speaks now, and the piece it is in
+  function setRate(next) {
+    rate = next
+    try { localStorage.setItem('speech-rate', String(next)) } catch {}
+    if (state === 'speaking' && current) speak(current.id, current.parts, current.at)
+    else render()
+  }
+
+  function speak(id, words, from = 0) {
     synth.cancel()
     const mine = ++run
     playing = id
     state = 'speaking'
-    const parts = pieces(words)
+    const parts = Array.isArray(words) ? words : pieces(words)
+    current = { id, parts, at: from }
     let started = false
     const chosen = voice()
     parts.forEach((part, i) => {
+      if (i < from) return
       const u = new SpeechSynthesisUtterance(part)
       u.lang = 'en-US'
+      u.rate = rate
       try { if (chosen) { u.voice = chosen; u.lang = chosen.lang } } catch {}   // the default voice then
-      u.onstart = () => { started = true }
+      u.onstart = () => { started = true; if (mine === run) current.at = i }
       u.onend = () => { if (mine === run && i === parts.length - 1) finish() }
       u.onerror = event => {
         if (mine !== run) return
@@ -128,7 +143,7 @@
     render()
     place()
   }
-  function finish() { state = 'idle'; playing = 0; render(); place() }
+  function finish() { state = 'idle'; playing = 0; current = null; render(); place() }
   function blocked(id) {
     run += 1
     synth.cancel()
@@ -167,7 +182,13 @@
       h('header', {}, h('div', {}, h('h2', { id: 'speech-title', textContent: 'Read aloud' }),
         h('p', { textContent: s ? new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '' })), close),
       h('div', { className: 'questions-list' }, h('div', { className: 'speech-item' }, body,
-        h('div', { className: 'speech-actions' }, replay, halt))))
+        h('div', { className: 'speech-actions' }, replay, halt),
+        h('div', { className: 'speech-speed', role: 'group', ariaLabel: 'Speed' }, h('span', { textContent: 'Speed' }),
+          ...RATES.map(r => {
+            const b = h('button', { type: 'button', textContent: `${r}×`, onclick: () => setRate(r) })
+            b.setAttribute('aria-pressed', String(r === rate))
+            return b
+          })))))
   }
   async function load() {
     const s = offered()

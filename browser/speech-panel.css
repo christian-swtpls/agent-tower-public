@@ -9,3 +9,8 @@
 .speech-panel .ti { width: 16px; height: 16px; flex: none; }
 .questions-cover.speech-panel .speech-text { font-size: 16px; }
 .questions-cover.speech-panel .speech-actions button { min-height: 48px; font-size: 16px; }
+.speech-speed { display: flex; align-items: center; gap: 6px; margin-top: 12px; color: #aeb6c2; font: 13px system-ui, sans-serif; }
+.speech-speed span { margin-right: 4px; }
+.speech-panel .speech-speed button { min-height: 34px; padding: 4px 10px; font-weight: 500; }
+.speech-panel .speech-speed button[aria-pressed="true"] { color: #20291a; background: #cfed94; border-color: #cfed94; }
+.questions-cover.speech-panel .speech-speed button { min-height: 44px; flex: 1; font-size: 15px; }
