@@ -584,8 +584,20 @@ def test_tab_shows_the_models_context_use(monkeypatch):
     monkeypatch.setattr(resume, "session_states",
                         lambda ids: {CLAUDE_ID: {"model": "claude-opus-5-5", "title": None, "context": 14,
                                                  "tokens": 136_141}})
+    monkeypatch.setattr(window_bar, "tower_usage",
+                        lambda ids=(): {"sessions": {CLAUDE_ID: {"usd": 14.8, "text": "$14.80"}}, "limits": []})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
-    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 | 14% | 136K"]}
+    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 · ctx 14% · $14.80"]}
+    assert window_bar._window_usage["@2"] == {"cost": ["$14.80"], "tokens": ["136K"]}   # the tokens: tooltip only
+
+
+def test_tab_without_a_known_cost_shows_model_and_context(monkeypatch):
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {CLAUDE_ID: "%5"}))
+    monkeypatch.setattr(resume, "session_states",
+                        lambda ids: {CLAUDE_ID: {"model": "gpt-6.2-sol", "title": None, "context": 68, "tokens": 324_004}})
+    monkeypatch.setattr(window_bar, "tower_usage", lambda ids=(): {"sessions": {}, "limits": []})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
+    assert window_bar.window_models("s") == {"@2": ["gpt-6.2-sol · ctx 68%"]}
 
 
 def test_short_tokens_are_whole_numbers():
@@ -1663,3 +1675,17 @@ def test_quick_select_switches_without_the_tab_list(monkeypatch):
     assert window_bar.quick_select("s", "@404")[0] == HTTPStatus.NOT_FOUND
     for bad in (None, "2", "@2;kill-server", "=s:@2"):
         assert window_bar.quick_select("s", bad)[0] == HTTPStatus.BAD_REQUEST
+
+
+def test_an_idle_tab_says_what_it_did_last_and_how_long_ago(monkeypatch):
+    base = {"open": [], "unread": 0, "unread_body": None, "tools": 0, "subagents": 0, "running": []}
+    monkeypatch.setattr(window_bar, "_pane_info", {
+        "%1": {**base, "key": "a", "state": "idle", "tool": "Edit window_bar.py", "idle_for_s": 250},
+        "%2": {**base, "key": "b", "state": "working", "tool": "Bash pytest", "idle_for_s": 0},
+        "%3": {**base, "key": "c", "state": "idle", "tool": "", "idle_for_s": 9}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    assert window_bar.tab_state("s", "@1")["last"] == "✓ 4m · Edit window_bar.py"
+    assert window_bar.tab_state("s", "@2")["last"] == ""          # working: the doing line says what runs
+    assert window_bar.tab_state("s", "@3")["last"] == ""          # nothing done yet
+    assert [window_bar.short_age(s) for s in (None, 30, 60, 7200, 200000)] == ["now", "now", "1m", "2h", "2d"]

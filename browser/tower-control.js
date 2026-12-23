@@ -453,7 +453,7 @@
   function goToTab(name, windowId) {
     const buttons = [...bar.querySelectorAll('button[data-window]')]
     const target = (windowId && buttons.find(b => b.dataset.window === windowId))
-      || buttons.find(b => (b.firstElementChild?.firstChild?.nodeValue || '').replace(/^\d+ /, '') === name)
+      || buttons.find(b => (b.firstElementChild?.firstChild?.textContent || '').replace(/^\d+ /, '') === name)
     if (!target) return null
     return h('button', { type: 'button', class: 'tc-link', onclick: () => { leave(); target.click() } }, name)
   }

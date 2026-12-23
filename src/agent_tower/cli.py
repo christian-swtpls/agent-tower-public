@@ -179,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pane", help="tmux pane of the agent (default: $TMUX_PANE)")
     p.add_argument("--toggle", action="store_true", help="open the pane beside the agent, or close it if open")
     p.add_argument("--width", type=int, default=46, help="pane width in columns (default 46)")
+    p = sub.add_parser("usage", help="cost of sessions (any CLI, at list prices) and subscription limits, as JSON "
+                                     "(the browser terminal's tabs)")
+    p.add_argument("sessions", nargs="*", help="session ids")
     p = sub.add_parser("tokens", help="token use of Claude, Codex and opencode sessions (tokens.py)")
     p.add_argument("--by", choices=("session", "day", "model"), default="session")
     p.add_argument("--days", type=float, default=7, help="how far back (default 7; 0 = everything)")
@@ -278,9 +281,21 @@ def main(argv: list[str] | None = None) -> int:
             payload = {}
         try:
             subscriptions.save_claude_limits(payload)
+            subscriptions.save_claude_context(payload)
         except OSError:
             pass   # a status line must always print
         print(subscriptions.statusline_text(payload))
+    elif args.cmd == "usage":
+        from . import db, subscriptions, tokens
+        conn = db.connect(cfg.db)
+        found = tokens.by_session(conn, args.sessions)
+        print(json.dumps({
+            "sessions": {sid: {"usd": round(tokens.usd(total), 4), "text": tokens.cost_text(total)}
+                         for sid, total in found.items()},
+            "limits": [{"name": sub["name"], "level": sub.get("level"),
+                        "limits": [{"name": lim["name"], "used_pct": lim["used_pct"], "stale": lim.get("stale")}
+                                   for lim in sub["limits"]]}
+                       for sub in subscriptions.collect() if sub.get("signed_in") and sub["limits"]]}))
     elif args.cmd == "tokens":
         from . import db, tokens
         conn = db.connect(cfg.db)

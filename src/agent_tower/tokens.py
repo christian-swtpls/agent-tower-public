@@ -32,7 +32,7 @@ from pathlib import Path
 
 from .prices import PARTS, cost
 
-SCAN_EVERY_S = 300
+SCAN_EVERY_S = 60   # the tab bar shows each session's cost; a scan reads on from the last offset
 COUNTS = ("replies", "input", "cache_write", "cache_write_1h", "cache_read", "output", "thinking")
 log = logging.getLogger("agent_tower.tokens")
 

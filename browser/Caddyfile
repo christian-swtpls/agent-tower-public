@@ -14,7 +14,7 @@ http://:80 {
 	header @not_app Cache-Control "no-store"
 	header X-Frame-Options "DENY"
 	handle @owner {
-		@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /score /dagu /signin /signin-qr /tower /system-load /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+		@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /score /dagu /signin /signin-qr /tower /system-load /limits /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
 		# Web tabs (browser/web-tabs.js): /apps/<port>/… goes to a server on 127.0.0.1:<port>, port 1000 or above, for
 		# the owner only like everything here. The path is kept, so the server must run under that base path. Only these
 		# pages may be framed, and only by this page; everything else keeps X-Frame-Options DENY.
