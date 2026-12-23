@@ -616,12 +616,44 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
 .tabs-side .phone-tabs button.phone-tab-cron-open::before { inset: -7px auto 50% -10px; width: 2px; height: auto; border-radius: 0 0 2px 2px; }
 .phone-status-row:not(.has-message):not(.is-reconnecting):has(.phone-terminal-mic[hidden]) { display: none; }
 
-/* Tab menu: "This tab" / "Its agent" headings, the closing pair at the end, and Esc instead of a Cancel button
-   where there is a keyboard (phones keep Cancel). */
-.phone-tab-section { margin: 10px 4px 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
-  text-transform: uppercase; color: #8b949e; }
-.phone-tab-section:first-child { margin-top: 2px; }
-.phone-tab-closing { display: flex; flex-direction: column; gap: inherit; margin-top: 10px; }
+/* Tab menu: a list of flat rows, not a stack of boxed buttons. A row lights up on hover and focus (focus adds a
+   green bar on its left); thin rules set off the Chrome tabs and the closing pair. Rows are 34 px with a mouse,
+   44 px on touch. Esc instead of a Cancel button where there is a keyboard (phones keep Cancel). */
+.phone-tab-menu .phone-tab-options { gap: 1px; }
+.phone-tab-menu .phone-tab-options > button, .phone-tab-menu .phone-tab-closing > button {
+  width: auto; margin-inline: -8px; min-height: 34px; padding: 5px 8px;
+  border-color: transparent; background: none; border-radius: 6px;
+}
+.phone-tab-menu :is(.phone-tab-options, .phone-tab-closing) > button:hover:not(:disabled) { background: #262b33; }
+.phone-tab-menu :is(.phone-tab-options, .phone-tab-closing) > button.phone-tab-danger:hover:not(:disabled) { background: #3a2a2a; }
+.phone-tab-menu :is(.phone-tab-options, .phone-tab-closing) > button:focus-visible {
+  outline: none; background: #262b33; box-shadow: inset 2px 0 0 #cfed94;
+}
+.phone-tab-menu :is(.phone-tab-options, .phone-tab-closing) kbd {
+  min-width: 1.4em; padding: 0 5px; border: 0; background: #262b33; color: #7d8590; font-size: 11px; line-height: 18px;
+}
+.phone-tab-menu :is(.phone-tab-options, .phone-tab-closing) > button:is(:hover, :focus-visible) kbd { background: #323843; }
+.phone-tab-menu .phone-tab-options .phone-tab-colors {
+  margin-inline: -8px; min-height: 34px; padding-left: 8px; border-color: transparent; background: none;
+}
+.phone-tab-menu .phone-tab-options .phone-tab-colors button { min-height: 30px; width: 30px; }
+.phone-tab-menu .phone-tab-options .phone-tab-colors button::before { width: 16px; height: 16px; }
+.phone-tab-menu .phone-tab-options .phone-tab-chrome { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid #2c313a; gap: 0; }
+.phone-tab-menu .phone-tab-options .phone-tab-chrome-head { padding: 4px 0 2px; }
+.phone-tab-menu .phone-tab-options .phone-tab-chrome-row { margin-inline: -8px; }
+.phone-tab-menu .phone-tab-options button.phone-tab-chrome-page { min-height: 32px; padding: 4px 8px; color: #c9d1d9; }
+.phone-tab-menu .phone-tab-options button.phone-tab-chrome-close { min-height: 32px; padding: 2px 8px; }
+.phone-tab-menu .phone-tab-options button.phone-tab-chrome-all { min-height: 24px; padding: 0; }
+.phone-tab-closing { display: flex; flex-direction: column; gap: 1px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #2c313a; }
+.phone-tab-menu h2:has(+ .phone-tab-model:not([hidden])) { margin-bottom: 2px; }
+.phone-tab-menu .phone-tab-model { margin-bottom: 10px; }
+@media (pointer: coarse) {
+  .phone-tab-menu .phone-tab-options > button, .phone-tab-menu .phone-tab-closing > button,
+  .phone-tab-menu .phone-tab-options .phone-tab-colors { min-height: 44px; }
+  .phone-tab-menu .phone-tab-options button.phone-tab-chrome-page,
+  .phone-tab-menu .phone-tab-options button.phone-tab-chrome-close { min-height: 40px; }
+  .phone-tab-menu .phone-tab-options .phone-tab-colors button { min-height: 40px; width: 36px; }
+}
 .phone-tab-esc { margin: 6px 0 0; text-align: center; font-size: 12px; color: #8b949e; }
 @media (hover: hover) and (pointer: fine) { .phone-tab-menu .phone-tab-cancel { display: none; } }
 @media not ((hover: hover) and (pointer: fine)) { .phone-tab-menu .phone-tab-esc { display: none; } }

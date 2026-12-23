@@ -2,7 +2,6 @@
   <h2 id="phone-tab-title"></h2>
   <p class="phone-tab-model" hidden></p>
   <div class="phone-tab-options">
-    <p class="phone-tab-section" data-section="tab">This tab</p>
     <button type="button" data-action="rename" data-key="r" aria-keyshortcuts="R"><span>Rename</span><kbd>R</kbd></button>
     <div class="phone-tab-colors" role="group" aria-labelledby="phone-tab-colors-label">
       <span id="phone-tab-colors-label">Tab colour</span>
@@ -19,11 +18,8 @@
     <button type="button" data-action="fold-group" data-key="f" aria-keyshortcuts="F" hidden><span>Fold group</span><kbd>F</kbd></button>
     <button type="button" data-action="ungroup" data-key="o" aria-keyshortcuts="O" hidden><span>Take out of group</span><kbd>O</kbd></button>
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
-    <p class="phone-tab-section" data-section="agent" hidden>Its agent</p>
     <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
     <button type="button" data-action="drafts" hidden><span>Message drafts</span></button>
-    <button type="button" data-action="score" hidden><span>Session score</span></button>
-    <button type="button" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
     <div class="phone-tab-closing">
@@ -768,16 +764,6 @@
     const draftsButton = menu.querySelector('[data-action="drafts"]')
     draftsButton.hidden = !windows[index].drafts
     draftsButton.querySelector('span').textContent = window.draftsPanel?.label(windows[index]) ?? ''
-    // Its session score (score-panel.js).
-    const scoreButton = menu.querySelector('[data-action="score"]')
-    scoreButton.hidden = !windows[index].score
-    scoreButton.querySelector('span').textContent = window.scorePanel?.label(windows[index]) ?? ''
-    const daguButton = menu.querySelector('[data-action="dagu"]')
-    daguButton.hidden = !windows[index].dagu
-    daguButton.querySelector('span').textContent = window.daguPanel?.label(windows[index]) ?? ''
-    // "Its agent": shown when one of its items is
-    menu.querySelector('[data-section="agent"]').hidden = questionsButton.hidden && daguButton.hidden && draftsButton.hidden && scoreButton.hidden
-      && menu.querySelector('[data-action="keep-open"]').hidden
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
     webButton.hidden = !windows[index].web
@@ -843,27 +829,11 @@
     if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
-  // Another tab's workflow opens once that tab is selected.
-  function openWorkflow(tab) {
-    if (menu.open) menu.close()
-    if (!tab?.dagu) return
-    window.daguPanel.open(tab)
-    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
-  }
-
   // Another tab's drafts open once that tab is selected.
   function openDrafts(tab) {
     if (menu.open) menu.close()
     if (!tab?.drafts) return
     window.draftsPanel.open(tab)
-    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
-  }
-
-  // Another tab's score opens once that tab is selected.
-  function openScore(tab) {
-    if (menu.open) menu.close()
-    if (!tab?.score) return
-    window.scorePanel.open(tab)
     if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
@@ -1065,10 +1035,6 @@
       perform(menuId, 'close', { confirmed: true })
     } else if (action === 'questions') {
       openQuestions(windows.find(window => window.id === menuId))
-    } else if (action === 'dagu') {
-      openWorkflow(windows.find(window => window.id === menuId))
-    } else if (action === 'score') {
-      openScore(windows.find(window => window.id === menuId))
     } else if (action === 'drafts') {
       openDrafts(windows.find(window => window.id === menuId))
     } else if (action === 'web-view') {
