@@ -34,7 +34,8 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   right end two quiet outlines: **Dagu** with one dot per recent run, newest last (green passed, red failed, blue
   running; the tooltip names them), then the score (`Score 223 ↑`, red while it falls). Those that want something come
   first. A pill opens its panel and is ringed while that panel is open; it goes when
-  what it shows is done, so pills have no ✕. A panel that covers the terminal (a phone) covers the row too.
+  what it shows is done, so pills have no ✕. The row stays above a panel that covers the terminal (a phone): another pill changes to its
+  panel, the ringed one goes back to the terminal. Only while a phone's keyboard leaves little room is it covered.
 - **Questions panel** (`questions-panel.js`): an agent's list of questions opens beside its terminal, or over it on a
   narrow screen: there one question at a time, a tapped answer leads to the next, and a check of all answers comes
   before sending. It never takes the keyboard, and while you type in a narrow terminal it waits behind its yellow pill.

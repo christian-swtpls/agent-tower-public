@@ -16,7 +16,8 @@ class El {
   constructor(tag) { this.tag = tag; this.style = {}; this.dataset = {}; this.attrs = {}; this.children = []; this.hidden = false; this.textContent = ''
     this.classList = { add() {}, toggle() {} } }
   setAttribute(k, v) { this.attrs[k] = v }
-  addEventListener() {}
+  addEventListener(name, fn, capture) { const l = ((this.on ??= {})[name] ??= []); capture ? l.unshift(fn) : l.push(fn) }
+  click() { let go = true; for (const fn of this.on?.click ?? []) if (go) fn({ stopImmediatePropagation() { go = false } }) }
   append(...c) { this.children.push(...c) }
   replaceChildren(...c) { this.children = c }
   contains() { return false }
@@ -25,11 +26,14 @@ class El {
 }
 let focused = null
 const terminal = new El('div')
-terminal.box = { left: 0, top: 0, width: Number(process.argv[3] || 1200), height: 800 }
+let refits = 0   // how often the terminal's height changed for the pill row
+terminal.getBoundingClientRect = () => { const up = parseInt(terminal.style.marginTop) || 0
+  return { left: 0, top: 62 + up, width: Number(process.argv[3] || 1200) - (parseInt(terminal.style.width?.split('- ')[1]) || 0), height: 782 - up, bottom: 844 } }
 const listeners = {}
-global.window = { addEventListener() {}, matchMedia: () => ({ matches: false }), requestAnimationFrame() {}, dispatchEvent() {}, term: { focus() { focused = 'terminal' } } }
+const body = []
+global.window = { addEventListener() {}, matchMedia: () => ({ matches: false }), requestAnimationFrame() { refits++ }, dispatchEvent() {}, term: { focus() { focused = 'terminal' } } }
 global.Event = class {}
-global.DOMRect = class { constructor(left, top, width, height) { Object.assign(this, { left, top, width, height }) } }
+global.DOMRect = class { constructor(left, top, width, height) { Object.assign(this, { left, top, width, height, bottom: top + height }) } }
 global.ResizeObserver = class { observe() {} }
 const store = {}
 global.sessionStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v } }
@@ -37,7 +41,7 @@ global.document = {
   activeElement: null,
   getElementById: id => id === 'terminal-container' ? terminal : null,
   createElement: tag => new El(tag),
-  body: { append() {} },
+  body: { append(...c) { body.push(...c) } },
   addEventListener: (name, fn) => { (listeners[name] ??= []).push(fn) },
 }
 const load = () => eval(fs.readFileSync(process.argv[1], 'utf8'))
@@ -52,7 +56,11 @@ for (const name of ['questions', 'drafts', 'score']) {
     chipText: t => offer[name]?.[t.id] ?? '', items: t => items[name]?.[t.id] ?? [],
     update(t, open) { if (open) this.updates.push(t.id) }, covers() {} }
   window.sidePanel.add(panels[name])
+  panels[name].chip.addEventListener('click', () => window.sidePanel.open(name))
 }
+const row = () => body.find(el => el.className === 'side-row')
+const ringed = () => Object.values(panels).filter(p => p.chip.attrs['aria-pressed'] === 'true').map(p => p.name).join(',') || 'none'
+const layout = () => `${row().hidden ? 'no row' : `row ${row().style.top}`}, panel ${panels.score.panel.style.top} ${panels.score.panel.style.height}`
 let windows = []
 const select = id => { windows = windows.map(w => ({ ...w, active: w.id === id })); for (const fn of listeners['phone-tabs:windows']) fn({ detail: windows }) }
 const shown = () => Object.values(panels).filter(p => !p.panel.hidden).map(p => p.name).join(',') || 'none'
@@ -134,3 +142,50 @@ def test_a_reload_keeps_what_was_open():
         for (const p of Object.values(panels)) window.sidePanel.add(p)
         select('A'); say('after reload')
     """) == ["after reload: score"]
+
+
+PHONE = "windows = [{ id: 'A' }]; offer.score = { A: 'Score 4' }; offer.questions = { A: '2 questions' }; select('A');"
+
+
+def test_on_a_phone_the_pills_stay_above_the_open_panel_and_the_terminal_does_not_refit():
+    assert run(PHONE + """
+        const before = refits
+        panels.score.chip.click(); log.push(layout()); say('open'); log.push(ringed()); log.push(refits - before)
+    """, width=390) == ["row 62px, panel 106px 738px", "open: score", "score", 0]
+
+
+def test_on_a_phone_a_pill_changes_the_panel_and_the_ringed_one_goes_back_to_the_terminal():
+    assert run(PHONE + """
+        panels.score.chip.click(); panels.questions.chip.click(); say('questions pill'); log.push(ringed())
+        panels.questions.chip.click(); say('again'); log.push(ringed())
+        panels.score.chip.click(); panels.questions.chip.click(); window.sidePanel.close('questions'); say('closed with x')
+        panels.score.acts = () => true; panels.score.chip.click(); panels.score.chip.click(); say('a pill that acts')
+    """, width=390) == ["questions pill: questions", "questions", "again: none", "none", "closed with x: none", "a pill that acts: score"]
+
+
+def test_on_a_phone_the_needs_you_pill_uncovers_the_terminal():
+    assert run("""
+        windows = [{ id: 'A', needs_input: true, line: 'Allow?' }]; offer.score = { A: 'Score 4' }
+        panels.score.tone = () => 'score'; select('A')
+        panels.score.chip.click(); say('open')
+        const needs = row().children[0]; log.push(needs.textContent); needs.click(); say('tapped'); log.push(focused)
+    """, width=390) == ["open: score", "Allow?", "tapped: none", "terminal"]
+
+
+def test_on_a_phone_the_keyboard_takes_the_pill_rows_room_without_a_refit():
+    assert run(PHONE + """
+        panels.score.chip.click()
+        const before = refits
+        for (const height of [508, 450, 404, 844]) {
+          window.visualViewport = { scale: 1, offsetTop: 0, height, addEventListener() {} }
+          window.sidePanel.place(); log.push(layout())
+        }
+        log.push(refits - before)
+    """, width=390) == ["row 62px, panel 106px 402px", "no row, panel 62px 388px", "no row, panel 0px 404px",
+                        "row 62px, panel 106px 738px", 0]
+
+
+def test_beside_the_terminal_a_pill_still_only_opens_its_panel():
+    assert run(PHONE + """
+        panels.score.chip.click(); panels.score.chip.click(); say('twice'); log.push(ringed()); log.push(row().style.width)
+    """) == ["twice: score", "score", "720px"]

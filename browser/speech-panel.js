@@ -57,6 +57,7 @@
     name: 'speech', panel, chip,
     tone: () => state === 'blocked' ? 'you' : 'quiet',
     chipText: pill,
+    acts: () => state === 'blocked',   // "Tap to hear" plays, also over its open panel
     draw(node, t) {
       const text = pill(t)
       if (node.textContent === text) return

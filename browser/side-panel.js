@@ -2,7 +2,8 @@
 // read aloud, score). The terminal gives up width at its right and the panel fills it, wherever the terminal is (tabs on
 // top or at the left, Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time.
 // Above the terminal a row of pills, one per panel with something to say, opens them; the terminal gives up that row's
-// height, so no pill ever covers its text. No terminal on screen, no panel and no row.
+// height, so no pill ever covers its text. The row stays above a panel that covers the terminal (a phone): a pill there
+// changes to its panel, the open one's pill goes back to the terminal. No terminal on screen, no panel and no row.
 //
 // Which panel is open is kept here, for every panel, in one place:
 // - Each tab has a stack of the panels opened in it, the latest on top. The top one that has something to show for the
@@ -16,8 +17,10 @@
   const terminal = document.getElementById('terminal-container')
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
   const ROW = 44       // the pill row above the terminal: the terminal gives up this much height while it shows
-  // { name, panel, chip, chipText(tab), tone(tab)?, draw(chip, tab)?, items(tab)?, update(tab, open)?, covers(bool) }
+  // { name, panel, chip, chipText(tab), tone(tab)?, draw(chip, tab)?, items(tab)?, update(tab, open)?, covers(bool),
+  //   acts()? = a tap on the pill does something of its own now, also while its panel is open }
   const clients = []
+  const LITTLE = 360   // a covering panel lower than this (over a phone's keyboard) takes the room above it too
   // A pill's colour says one thing: you = it waits for you (yellow), failed (red). Quiet ones are outlines at the right
   // end: quiet (the Dagu runs as dots), then score (red while falling). Ones that want something come first.
   const ORDER = { failed: 0, you: 1, quiet: 2, score: 3, falling: 3 }
@@ -43,12 +46,14 @@
   }
   const pull = (id, name) => { const rest = stack(id).filter(n => n !== name); if (rest.length) stacks.set(id, rest); else stacks.delete(id); save() }
 
+  const waits = Object.assign(document.createElement('section'), { hidden: true })   // the stand-in panel of "Needs you", below
   let tab = null       // the tab on screen, from the last poll
   let front = null     // the panel on screen
   let focusFor = null  // a tab whose panel the user just opened: it takes the keyboard once it shows
   let syncing = false
   let taken = 0        // the width it takes from the terminal
   let lifted = false   // the terminal gave up ROW px for the pill row
+  let ringed = ''      // the tab and panel whose pill was last brought into sight in the row
   const typing = () => Boolean(document.activeElement?.matches?.('#terminal-container textarea'))
   const narrow = () => (terminal?.getBoundingClientRect().width ?? 0) + taken < NARROW
   const offers = client => Boolean(tab && client.chipText(tab))
@@ -91,18 +96,26 @@
     const here = box.width > 0 && box.height > 0
     const full = box.width
     const width = here && front && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
+    const covering = Boolean(here && front && !width)
+    const shown = here && tab ? clients.filter(offers) : []
+    const offered = shown.length > 0
+    let rowOn = offered      // the row is on screen
+    let rowTop = box.top
     for (const client of clients) if (client !== front || !here) client.panel.hidden = true
     if (here && front) {
       const { panel } = front
       panel.hidden = false
       let { top, bottom } = box
       const seen = window.visualViewport
-      if (!width && seen && seen.scale < 1.05) {   // iOS lays its keyboard over the page: stay above it
+      if (covering && seen && seen.scale < 1.05) {   // iOS lays its keyboard over the page: stay above it
         bottom = Math.min(bottom, seen.offsetTop + seen.height)
-        top = bottom - Math.max(top, seen.offsetTop) < 360 ? seen.offsetTop : Math.max(top, seen.offsetTop)   // little room: over the tabs too
+        top = rowTop = Math.max(top, seen.offsetTop)
+        if (bottom - top - ROW < LITTLE) rowOn = false        // little room: over the pills
+        if (bottom - top < LITTLE) top = seen.offsetTop       // less still: over the tabs too
       }
-      if (front.covered !== !width) {
-        front.covered = !width
+      if (covering && rowOn) top += ROW
+      if (front.covered !== covering) {
+        front.covered = covering
         panel.classList.toggle('questions-cover', front.covered)
         front.covers(front.covered)
       }
@@ -112,9 +125,9 @@
         left: `${box.left + full - (width || full)}px`, width: `${width || full}px` })
       if (typing) document.activeElement.scrollIntoView({ block: 'nearest' })
     }
-    // The pill row: one pill per panel that has something to say, over the part of the terminal the panel leaves,
-    // never over its text. The open panel's pill is ringed: it is that panel's tab.
-    const shown = here && tab ? clients.filter(offers) : []
+    // The pill row: one pill per panel that has something to say, over the part of the terminal the panel leaves (all
+    // of it when the panel covers the terminal), never over its text. The open panel's pill is ringed: it is that
+    // panel's tab.
     const tone = client => client.tone?.(tab) ?? 'you'
     shown.sort((a, b) => ORDER[tone(a)] - ORDER[tone(b)] || clients.indexOf(a) - clients.indexOf(b))
     for (const client of clients) {
@@ -124,14 +137,25 @@
       if (client.draw) client.draw(client.chip, tab)   // more than words (the Dagu dots)
       else if (client.chip.textContent !== text) client.chip.textContent = text
       client.chip.dataset.tone = tone(client)
-      client.chip.setAttribute('aria-pressed', String(client === front && !client.panel.hidden && Boolean(width)))
+      client.chip.setAttribute('aria-pressed', String(client === front && !client.panel.hidden))
     }
     if (shown.map(client => client.chip).some((chip, i) => row.children[i] !== chip)) row.replaceChildren(...shown.map(client => client.chip))
-    const rowOn = here && shown.length > 0 && !(front && !width)   // a covering panel (a phone) takes the whole height
     row.hidden = !rowOn
-    if (rowOn) Object.assign(row.style, { top: `${box.top}px`, left: `${box.left}px`, width: `${full - width}px`, height: `${ROW}px` })
-    if (here && rowOn !== lifted) {
-      lifted = rowOn
+    if (rowOn) {
+      Object.assign(row.style, { top: `${rowTop}px`, left: `${box.left}px`, width: `${full - width}px`, height: `${ROW}px` })
+      const now = front ? `${tab.id}:${front.name}` : ''
+      if (now !== ringed) {   // a row that scrolls: the pill of the panel that just opened is in sight
+        ringed = now
+        if (front) {
+          const { offsetLeft: left, offsetWidth: wide } = front.chip
+          if (left < row.scrollLeft) row.scrollLeft = left - 10
+          else if (left + wide > row.scrollLeft + row.clientWidth) row.scrollLeft = left + wide + 10 - row.clientWidth
+        }
+      }
+    }
+    // The terminal keeps the row's room free also while a panel lies over the row: it needn't refit for a keyboard.
+    if (here && offered !== lifted) {
+      lifted = offered
       terminal.style.marginTop = lifted ? `${ROW}px` : ''
       window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
     }
@@ -141,6 +165,20 @@
       terminal.style.marginLeft = width ? '0' : ''   // ttyd centres it: the gap belongs at the right
       window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
     }
+  }
+
+  // A pill tapped while a panel covers the terminal: that panel goes, with those under it, so that ✕ on the next one
+  // leads back to the terminal. The open panel's own pill does only that. Runs before the pill's own click listener.
+  function tapped(client, event) {
+    if (!tab || !front?.covered || front.panel.hidden) return
+    const own = client === front
+    if (own && client.acts?.()) return
+    stacks.delete(tab.id)
+    save()
+    if (own || client.panel === waits) sync()   // else the pill's listener opens its panel
+    if (!own) return
+    event.stopImmediatePropagation()
+    if (!window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
   }
 
   // Refit xterm whenever the terminal's box really changed, not only on the one resize event above: that event can come
@@ -159,6 +197,7 @@
       client.covered = false
       client.chip.classList.add('side-pill')
       client.chip.hidden = true
+      client.chip.addEventListener('click', event => tapped(client, event), true)
       clients.push(client)
     },
     // Open a panel in a tab, by default the one on screen; for another tab it shows once that tab is selected.
@@ -183,7 +222,6 @@
   // a yellow pill says it here too, with the tab's line. It has no panel; a click brings the terminal's prompt to you.
   // Silent while another pill already says the tab needs you (questions, a sign-in, a Dagu step).
   if (!terminal) return
-  const waits = Object.assign(document.createElement('section'), { hidden: true })
   const chip = Object.assign(document.createElement('button'), { type: 'button', hidden: true })
   document.body.append(waits, chip)
   const self = {
