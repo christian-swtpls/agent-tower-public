@@ -77,14 +77,18 @@ def ensure_trace_hooks():
         if str(TAB_TRACE) not in subprocess.check_output([TMUX, "show-hooks", "-g", "session-window-changed"],
                                                           text=True, timeout=3, stderr=subprocess.DEVNULL):
             subprocess.run([TMUX, "set-hook", "-g", hook, TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
-        for name in sessions():
-            own = subprocess.check_output([TMUX, "show-hooks", "-t", f"={name}", "session-window-changed"],
+        names = sessions()
+    except (subprocess.SubprocessError, OSError):
+        return
+    for name in names:   # "=name:" (a pane target): show-hooks -t refuses a bare "=name"
+        try:
+            own = subprocess.check_output([TMUX, "show-hooks", "-t", f"={name}:", "session-window-changed"],
                                           text=True, timeout=3, stderr=subprocess.DEVNULL)
             if "[" in own and str(TAB_TRACE) not in own:
-                subprocess.run([TMUX, "set-hook", "-t", f"={name}", hook, TRACE_HOOK], timeout=3,
+                subprocess.run([TMUX, "set-hook", "-t", f"={name}:", hook, TRACE_HOOK], timeout=3,
                                stderr=subprocess.DEVNULL)
-    except (subprocess.SubprocessError, OSError):
-        pass
+        except (subprocess.SubprocessError, OSError):
+            continue   # a view that just went away
 
 
 VIEW_SEP = "__"   # attach-session.sh names each browser tab's view "<session>__<view id>"
