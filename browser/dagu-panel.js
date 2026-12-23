@@ -78,10 +78,6 @@
     chip.replaceChildren('Dagu', dots)
     chip.setAttribute('aria-label', `Dagu: ${recent.map(f => `${short.get(f.id)} ${say(f)}`).join('; ')}`)
   }
-  const label = target => {
-    const list = runs(target), f = first(list)
-    return f ? `${list.length > 1 ? `${list.length} workflows · ` : ''}${names(list).get(f.id)} ${say(f)}` : ''
-  }
   // ✕ puts the panel away for the runs it had: a new one opens it again.
   const open = () => runs(tab).some(f => !closed.has(f.id))
   const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => runs(tab).length ? 'Dagu' : '', tone: () => tone(tab), draw: drawPill, covers() {} })
@@ -697,7 +693,6 @@
     sync()
   })
   const tabs = {
-    label,
     open(target) {
       for (const f of runs(target)) { closed.delete(f.id); met.add(f.id) }
       picked.set(target.id, first(runs(target))?.id)   // what the label named

@@ -237,7 +237,6 @@
   })
 
   const api = {
-    label: target => target.score ? `Session score (${target.score.total})` : '',
     shown: () => !panel.hidden,
     open(target) {
       if (!target?.score) return
