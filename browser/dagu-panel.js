@@ -436,7 +436,7 @@
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
+      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
       show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
       item.append(show)
       return item
@@ -459,12 +459,16 @@
     } catch { gone.delete(r.id); sync() }   // it comes back: the tower still has it
   }
 
+  // What the run was started with, on one line: the values, not the names ("PR #3139 · test3 · issue/3115-…"); the
+  // first one is in the title already. All of it, names too, on hover.
   function tell(params) {
     const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
     if (inputs.title === text) return
     inputs.title = text
     inputs.hidden = !text
-    inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
+    const words = list.slice(1).map(([name, value]) => /^PR$/i.test(name) ? `PR #${value}` : /^(REF|BRANCH)$/i.test(name) ? value.replace(/^origin\//, '') : value)
+    inputs.textContent = words.join(' · ')
+    inputs.hidden = !words.length
   }
 
   // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
@@ -494,8 +498,14 @@
     const now = seen?.id === f.id ? seen : f
     tell(now === seen ? seen.params : '')
     const last = past.run === now.run && past.total ? ` (last time ${took(past.total)}${past.of ? `, ${past.of}` : ''})` : ''
-    const line = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
-    status.textContent = line.charAt(0).toUpperCase() + line.slice(1)
+    // Two lines: what happens ("Failed: Live tests (one run)"), then how far and how long.
+    const [state, ...rest] = say(now).split(' · ')
+    const more = [rest.join(' · ') + (now === seen ? counted.text : ''), now === seen && spent ? `${took(spent)}${last}` : ''].filter(Boolean).join(' · ')
+    const head = state.charAt(0).toUpperCase() + state.slice(1)
+    if (status.dataset.text !== head + more) {
+      status.dataset.text = head + more
+      status.replaceChildren(make('b', { textContent: head }), ...(more ? [make('span', { textContent: more })] : []))
+    }
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
     question(now === seen ? seen : null)
@@ -655,7 +665,8 @@
         run = f.run
         if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
-      title.textContent = f.dag
+      const subject = names(runs(tab)).get(f.id)?.replace(/ (#\d+|\S+)$/, '') ?? ''
+      title.textContent = subject && subject !== plain(f.dag) ? `${plain(f.dag)} · ${subject}` : plain(f.dag)
       full.href = f.run ? `${f.path}?run=${encodeURIComponent(f.run)}` : f.path
       buttons(f)
       show()
