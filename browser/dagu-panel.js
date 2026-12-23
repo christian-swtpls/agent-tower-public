@@ -421,15 +421,32 @@
     return short
   }
 
+  // What a run works on: its first input when that is a word ("profile"), else nothing. Its label: the workflow and that.
+  const subjectOf = r => {
+    const [input, first = ''] = given(r.params)[0] ?? []
+    const value = /^(TARGET|ENV|REF|BRANCH|PR)$/i.test(input) ? '' : first
+    return /[a-z]/i.test(value) ? plain(value.split('/').pop()) : ''
+  }
+  const runLabel = r => subjectOf(r) ? `${plain(r.dag)} · ${subjectOf(r)}` : plain(r.dag)
+  const pillLabel = r => runLabel(r).replace(/^(\w+)-extension\b/, '$1')   // "deploy · profile": the panel title has the whole name
+
   let drawn = ''
   function buttons(f) {
-    const list = runs(tab)
+    // One pill per workflow and what it works on: its newest run (older ones are in Dagu's History), and the one on
+    // screen if that is an older one.
+    const all = runs(tab), latest = new Map()
+    for (const r of [...all].sort((a, b) => b.id - a.id)) if (!latest.has(`${r.dag}|${subjectOf(r)}`)) latest.set(`${r.dag}|${subjectOf(r)}`, r)
+    const list = [...latest.values()]
+    if (!list.some(r => r.id === f.id)) list.push(f)
     strip.hidden = list.length < 2
+    if (strip.hidden) { drawn = ''; if (shut.parentNode !== bar) bar.append(shut) }   // the panel's ✕: in the run row while there is one
     const front = [...list].sort((a, b) => (b.state === 'waiting') - (a.state === 'waiting') || b.id - a.id)
-    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params])])
+    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params]), all.length])
     if (strip.hidden || key === drawn) return
     drawn = key
-    const short = names(list), had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
+    const twice = new Set(list.map(runLabel).filter((name, i, names) => names.indexOf(name) !== i))
+    const short = new Map(list.map(r => [r.id, twice.has(runLabel(r)) ? `${pillLabel(r)} #${r.id}` : pillLabel(r)]))
+    const had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
     strip.replaceChildren(...front.map(r => {
       const ended = ENDED.includes(r.state)
       const item = make('span', { className: `dagu-run dagu-run-${r.state === 'waiting' ? 'waits' : RED.includes(r.state) ? 'failed' : r.state === 'succeeded' ? 'done' : ended ? 'stopped' : 'works'}` })
@@ -442,12 +459,13 @@
       return item
     }))
     // Finished runs go together, with one button, not a ✕ on each.
-    const over = list.filter(r => ENDED.includes(r.state))
+    const over = all.filter(r => ENDED.includes(r.state))
     if (over.length) {
-      const clear = make('button', { type: 'button', className: 'dagu-clear', textContent: over.length > 1 ? `Clear ${over.length} finished` : 'Clear finished' })
+      const clear = make('button', { type: 'button', className: 'dagu-clear', textContent: "Clear finished" })
       clear.addEventListener('click', () => { for (const r of over) dismiss(r) })
       strip.append(clear)
     }
+    strip.append(shut)
     if (had) strip.querySelector(`[data-id="${had}"] button`)?.focus()
   }
   async function dismiss(r) {
@@ -466,7 +484,8 @@
     if (inputs.title === text) return
     inputs.title = text
     inputs.hidden = !text
-    const words = list.slice(1).map(([name, value]) => /^PR$/i.test(name) ? `PR #${value}` : /^(REF|BRANCH)$/i.test(name) ? value.replace(/^origin\//, '') : value)
+    const shownSubject = (title.textContent.split(' · ')[1] ?? '')
+    const words = list.filter(([name, value], i) => !(i === 0 && plain(value.split('/').pop()) === shownSubject)).map(([name, value]) => /^PR$/i.test(name) ? `PR #${value}` : /^(REF|BRANCH)$/i.test(name) ? value.replace(/^origin\//, '') : value)
     inputs.textContent = words.join(' · ')
     inputs.hidden = !words.length
   }
@@ -665,8 +684,7 @@
         run = f.run
         if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
-      const subject = names(runs(tab)).get(f.id)?.replace(/ (#\d+|\S+)$/, '') ?? ''
-      title.textContent = subject && subject !== plain(f.dag) ? `${plain(f.dag)} · ${subject}` : plain(f.dag)
+      title.textContent = runLabel(f)
       full.href = f.run ? `${f.path}?run=${encodeURIComponent(f.run)}` : f.path
       buttons(f)
       show()
