@@ -931,7 +931,7 @@ def tab_state(session, window):
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
     # When nothing runs: the last thing it did and how long ago, so an idle tab still says where it got to.
-    last = next((f"✓ {f['tool'][:RUNNING_CLIP]} · {short_age(f.get('idle_for_s'))}" for f in found
+    last = next((f"✓ {short_age(f.get('idle_for_s'))} · {f['tool'][:RUNNING_CLIP]}" for f in found   # age first: never cut
                  if f.get("tool") and f.get("state") != "working"), "")
     return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
             "last": last,

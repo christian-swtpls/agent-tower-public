@@ -1685,7 +1685,7 @@ def test_an_idle_tab_says_what_it_did_last_and_how_long_ago(monkeypatch):
         "%3": {**base, "key": "c", "state": "idle", "tool": "", "idle_for_s": 9}})
     monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
     monkeypatch.setattr(window_bar, "_asking", {})
-    assert window_bar.tab_state("s", "@1")["last"] == "✓ Edit window_bar.py · 4m"
+    assert window_bar.tab_state("s", "@1")["last"] == "✓ 4m · Edit window_bar.py"
     assert window_bar.tab_state("s", "@2")["last"] == ""          # working: the doing line says what runs
     assert window_bar.tab_state("s", "@3")["last"] == ""          # nothing done yet
     assert [window_bar.short_age(s) for s in (None, 30, 60, 7200, 200000)] == ["now", "now", "1m", "2h", "2d"]
