@@ -584,8 +584,20 @@ def test_tab_shows_the_models_context_use(monkeypatch):
     monkeypatch.setattr(resume, "session_states",
                         lambda ids: {CLAUDE_ID: {"model": "claude-opus-5-5", "title": None, "context": 14,
                                                  "tokens": 136_141}})
+    monkeypatch.setattr(window_bar, "tower_usage",
+                        lambda ids=(): {"sessions": {CLAUDE_ID: {"usd": 14.8, "text": "$14.80"}}, "limits": []})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
-    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 | 14% | 136K"]}
+    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 · ctx 14% · $14.80"]}
+    assert window_bar._window_usage["@2"] == {"cost": ["$14.80"], "tokens": ["136K"]}   # the tokens: tooltip only
+
+
+def test_tab_without_a_known_cost_shows_model_and_context(monkeypatch):
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {CLAUDE_ID: "%5"}))
+    monkeypatch.setattr(resume, "session_states",
+                        lambda ids: {CLAUDE_ID: {"model": "gpt-6.2-sol", "title": None, "context": 68, "tokens": 324_004}})
+    monkeypatch.setattr(window_bar, "tower_usage", lambda ids=(): {"sessions": {}, "limits": []})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
+    assert window_bar.window_models("s") == {"@2": ["gpt-6.2-sol · ctx 68%"]}
 
 
 def test_short_tokens_are_whole_numbers():

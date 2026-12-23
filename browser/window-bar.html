@@ -201,7 +201,10 @@
   const layout = document.createElement('button')
   layout.type = 'button'
   layout.className = 'phone-tabs-layout'
-  toolbar.append(sessionSelect, bar, offscreen, load, layout, keyboard)
+  // The subscriptions' 5-hour and weekly use (Claude, Codex: whichever CLI has a subscription), once for all tabs.
+  const limits = document.createElement('div')
+  limits.className = 'phone-terminal-limits'
+  toolbar.append(sessionSelect, bar, offscreen, load, layout, keyboard, limits)
   const LAYOUT_KEY = 'tower-tabs-layout'
   const wideScreen = window.matchMedia('(min-width: 1100px)')
   let tabsOnTop = false
@@ -247,6 +250,33 @@
   }
   loadSystem()
   window.setInterval(() => { if (!document.hidden) loadSystem() }, 3000)
+  async function loadLimits() {
+    try {
+      const response = await fetch('/limits', { cache: 'no-store' })
+      if (!response.ok) return
+      const subscriptions = (await response.json()).limits ?? []
+      const rows = subscriptions.map(sub => {
+        const shown = (sub.limits ?? []).filter(lim => lim.stale !== 'reset')
+        if (!shown.length) return null
+        const row = document.createElement('span')
+        const name = document.createElement('b')
+        name.textContent = sub.name === 'claude' ? 'Claude' : sub.name === 'codex' ? 'Codex' : sub.name
+        row.append(name)
+        for (const lim of shown) {
+          const part = document.createElement('span')
+          part.textContent = `${lim.name} ${Math.round(lim.used_pct)}%${lim.stale ? '?' : ''}`
+          part.className = lim.used_pct >= 90 ? 'high' : lim.used_pct >= 75 ? 'raised' : ''
+          if (lim.stale) part.title = 'Not live: from the last time that CLI reported it'
+          row.append(part)
+        }
+        return row
+      }).filter(Boolean)
+      limits.replaceChildren(...rows)
+      limits.title = 'Subscription use: the 5-hour and weekly limits of each coding CLI with a subscription'
+    } catch {}
+  }
+  loadLimits()
+  window.setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
   let otherSessionsWaiting = 0
 
   async function loadSessions() {
@@ -1430,6 +1460,16 @@
       if (badge) TowerIcons.set(badge, count)
       if (badge && !count) badge.remove()
       const runningLines = window.running ?? []
+      // The cost goes up beside the name when the agent's status message takes the model line.
+      const costText = !home && window.line && window.cost ? window.cost : ''
+      let costPill = title.querySelector('.phone-tab-cost')
+      if (costText && !costPill) {
+        costPill = document.createElement('span')
+        costPill.className = 'phone-tab-cost'
+        ;(title.querySelector('.phone-tab-count') ?? title.querySelector('.phone-tab-mark') ?? title.firstChild).after(costPill)
+      }
+      if (costPill && !costText) costPill.remove()
+      else if (costPill) { costPill.textContent = costText; costPill.title = 'What the session cost so far, at API list prices' }
       if (badge) badge.title = [...runningLines, pages ? `${pages.slice(2)} Chrome page${pages.slice(2) === '1' ? '' : 's'} its agent opened` : ''].filter(Boolean).join('\n')
       // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
       let doing = title.querySelector('.phone-tab-doing')
@@ -1461,7 +1501,8 @@
       button.classList.toggle('phone-tab-working', window.state === 'working' && !window.needs_input)
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
-      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [label, window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
+      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [label, window.line, runningText, window.models?.map(name => name.replace(/ · ctx (\d+)%/, ', $1% of context used').replace(/ · (\$[\d.,]+\+?\??)$/, ', $1 so far at list prices')).join(' · '),
+        window.context_tokens ? `${window.context_tokens} tokens in context` : '', window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
             stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
