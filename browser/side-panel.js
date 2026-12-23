@@ -17,10 +17,13 @@
   document.body.append(row)
   let front = null     // the one on screen, while it is ready
   // Each tab remembers the panel last opened in it (a pill click, or a panel that raised itself there). Coming back to
-  // a tab brings that panel back as soon as it is ready again: it may load a moment after the switch, and the panel
-  // shown meanwhile does not become the tab's choice.
+  // a tab opens that panel straight away. Its content may load a moment after the switch (the questions are fetched
+  // per tab): meanwhile its place stays open and empty, and no other panel is shown in between. If it has nothing to
+  // show after WAIT_MS (answered elsewhere), the next ready panel takes the place.
+  const WAIT_MS = 2000
   const chosen = new Map()   // tab id -> client name
   let tabId = null
+  let switchedAt = 0
   let taken = 0        // the width it takes from the terminal
   let lifted = false   // the terminal gave up ROW px for the pill row
 
@@ -37,7 +40,8 @@
     const here = box.width > 0 && box.height > 0
     const full = box.width
     const wanted = clients.find(client => client.name === chosen.get(tabId))
-    if (wanted?.ready()) front = wanted
+    const loading = wanted && !wanted.ready() && wanted.chipText() && Date.now() - switchedAt < WAIT_MS
+    if (wanted?.ready() || loading) front = wanted
     else if (!front?.ready()) front = clients.find(client => client.ready()) ?? null
     const width = here && front && full >= NARROW ? Math.round(Math.min(480, full * .46)) : 0
     for (const client of clients) if (client !== front || !here) client.panel.hidden = true
@@ -134,7 +138,8 @@
   chip.addEventListener('click', () => { window.term?.scrollToBottom?.(); window.term?.focus() })
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
-    tabId = tab?.id ?? null   // before the panels' own listeners (this script loads first), so their place() knows the tab
+    const id = tab?.id ?? null   // before the panels' own listeners (this script loads first), so their place() knows the tab
+    if (id !== tabId) { tabId = id; switchedAt = Date.now(); window.setTimeout(place, WAIT_MS + 50) }
     place()
   })
 })()
