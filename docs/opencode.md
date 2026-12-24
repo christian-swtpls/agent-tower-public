@@ -98,6 +98,13 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - **Claude plan.** Its Claude Agent provider runs the installed Claude Code with its own login: `opencode auth login
   claude-agent`, then models `claude-agent/opus`, `/sonnet`, `/haiku`, `/fable`. Right after connecting, the model list
   took about 8 s to load, and a prompt before that failed with "Model unavailable".
+  It needs no login step: `POST /api/integration/claude-agent/connect/external` with `{"methodID":"claude-login"}` connects
+  it on an empty profile when Claude Code is signed in (checked). ChatGPT needs one sign-in of its own; don't copy
+  Codex's tokens: two programs renewing the same login can sign each other out.
+- **Chrome.** The `chrome-devtools` MCP server with `codemode: false`; the Tower's guard refuses other people's tabs
+  (checked). The guard lets untitled pages and addresses with spaces (`data:` URLs) through, for Claude Code too.
+- **Page size.** The web app is 29 MB, 9 MB compressed: a proxy must pass `accept-encoding` on and keep its port, or a phone
+  downloads it again.
 - **Start.** `OPENCODE_PASSWORD=… opencode serve --hostname 127.0.0.1 --port N`, and the TUI as `opencode --server
   http://127.0.0.1:N -s <id>` with the same variable. Without a password of its own it prints a generated one.
 - **Page.** The web UI is WebAssembly on a canvas. It loads by relative paths and runs under `/apps/<port>/` as it is;
