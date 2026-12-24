@@ -224,6 +224,7 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
 - **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
 - **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
 - Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
+
 ### The interactive shell on the page (`skills/interactive-cmd/scripts/oc-term.mjs`)
 
 On the page, a tmux pane beside the agent stays hidden behind it, so the IDE pane and `user-run` use OpenCode's own
