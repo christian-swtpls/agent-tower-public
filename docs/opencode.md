@@ -83,8 +83,9 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
   and a script that runs first prefixes the page's requests and sockets and hides the prefix from its router.
 - **Who gets in.** The plugin puts `/apps/<port>/?token=…` on the window as `@web`, with `@web_beside`. The token becomes
   a cookie for that path only; without either the proxy answers 401. opencode's password never reaches the browser.
-- **Its tab bar.** opencode keeps its open tabs in localStorage, by address, which all pages in the Tower share. The
-  script keeps them per opencode instead, so no page works on a session that another process runs.
+- **No tab bar.** The Tower's tabs are the tabs, so the page's own bar (home, session tabs, +) is hidden by a style; its
+  review button moves into the title row. opencode still keeps its open tabs in localStorage, by address, which all
+  pages in the Tower share, so the script keeps them per opencode: no page picks up a session another process runs.
 - **A new opencode version** can change its built files: open a page and look before raising `OPENCODE_VERSION`. The
   tests use a stand-in server and can't see such a change. If the page breaks, the terminal still works.
 - The page stays where you left it: switching sessions in the TUI doesn't move an open page, or the other way round.

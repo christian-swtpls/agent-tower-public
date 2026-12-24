@@ -16,6 +16,14 @@ import { randomBytes, timingSafeEqual } from "node:crypto"
 const SHIM = "__tower/shim.js"
 const TEXT = /^(text\/(html|css|javascript)|application\/javascript)/
 
+// The Tower's tabs are the tabs: opencode's own bar (home, session tabs, +) goes. What a page puts at its right end (the
+// review panel's button) moves into the session's title row.
+const STYLE = `[data-slot="titlebar-v2"]{position:absolute!important;top:0;right:0;z-index:30;height:0!important;background:none!important}
+[data-slot="titlebar-v2"]>div{overflow:visible!important;padding:0!important}
+[data-slot="titlebar-v2"]>div>:not(:has(#opencode-titlebar-right)){display:none!important}
+#opencode-titlebar-right{position:absolute;top:18px;right:14px}
+@media (min-width:768px){[data-session-title]{padding-right:52px!important}}`
+
 const same = (a, b) => {
   const [x, y] = [Buffer.from(String(a ?? "")), Buffer.from(String(b))]
   return x.length === y.length && timingSafeEqual(x, y)
@@ -25,7 +33,7 @@ export function rewrite(text, type, prefix) {
   if (type.startsWith("text/html")) {
     return text.replace(/((?:src|href)=")\/(?!\/)/g, `$1${prefix}/`)
       .replace(/<link rel="manifest"[^>]*>/, "")   // fetched without the cookie; the Tower is the app to install
-      .replace("<head>", `<head><script src="${prefix}/${SHIM}"></script>`)
+      .replace("<head>", `<head><script src="${prefix}/${SHIM}"></script><style>${STYLE}</style>`)
   }
   const out = text.replace(/(["'`(])\/assets\//g, `$1${prefix}/assets/`)
   if (type.startsWith("text/css")) return out

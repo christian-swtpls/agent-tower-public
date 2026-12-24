@@ -88,7 +88,8 @@ def test_proxy_serves_the_page_under_the_tower_path_to_its_tab_only():
     prefix = r["prefix"]
     assert r["refused"] == [401, 401, 404] and r["before"] == 0   # nothing reached opencode without the token
     assert f"Path={prefix}/; HttpOnly; SameSite=Strict" in r["setCookie"]
-    assert r["html"].startswith(f'<head><script src="{prefix}/__tower/shim.js"></script>') and "manifest" not in r["html"]
+    assert r["html"].startswith(f'<head><script src="{prefix}/__tower/shim.js"></script><style>') and "titlebar-v2" in r["html"]
+    assert "manifest" not in r["html"]
     assert f'href="{prefix}/favicon.svg"' in r["html"] and f'src="{prefix}/assets/index-a.js"' in r["html"]
     assert r["js"] == f'const f=function(e){{return"{prefix}/"+e}};new Worker("{prefix}/assets/w.js");window.__towerReload()'
     assert r["css"] == f"@font-face{{src:url({prefix}/assets/f.woff2)}}"
