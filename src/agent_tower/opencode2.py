@@ -251,10 +251,33 @@ def new_session(api: Api, folder: str, title: str | None = None, model: str | No
     return api("/api/session", body)["data"]["id"]
 
 
+IMAGE_PATH = re.compile(r"(?<!\S)(/\S+\.(?:png|jpe?g|gif|webp))(?!\S)", re.IGNORECASE)
+MAX_ATTACHMENT = 20 * 1024 * 1024   # the API's limit for one file
+
+
+def image_files(prompt: str) -> list[dict]:
+    """The images a prompt names by path (an image pasted into the new-tab dialog becomes its path), as attachments:
+    the model then sees the image itself, as Claude Code does for a pasted path. The path stays in the text."""
+    files, seen = [], set()
+    for match in IMAGE_PATH.finditer(prompt):
+        path = Path(match.group(1))
+        try:
+            if path in seen or not path.is_file() or path.stat().st_size > MAX_ATTACHMENT:
+                continue
+        except OSError:
+            continue
+        seen.add(path)
+        files.append({"uri": path.as_uri(), "name": path.name})
+    return files
+
+
 def send_prompt(api: Api, session: str, folder: str, prompt: str) -> None:
     """The first prompt, once the folder's models are there: before that it fails with "Model unavailable"."""
     models_loaded(api, folder)
-    api(f"/api/session/{session}/prompt", {"text": prompt})
+    body: dict = {"text": prompt}
+    if files := image_files(prompt):
+        body["files"] = files
+    api(f"/api/session/{session}/prompt", body)
 
 
 # ------------------------------------------------------------------ one tab ----

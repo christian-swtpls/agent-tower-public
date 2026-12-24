@@ -54,6 +54,20 @@ def test_which_opencode_a_tab_gets(tmp_path, monkeypatch):
     assert ran == ["1.x", ["--prompt=x"], ["-s", "ses_new"], "1.x", "1.x"]
 
 
+def test_an_image_path_in_the_first_prompt_goes_in_as_an_attachment(tmp_path, monkeypatch):
+    shot = tmp_path / "paste-1.png"
+    shot.write_bytes(b"\x89PNG")
+    sent = []
+    monkeypatch.setattr(opencode2, "models_loaded", lambda api, folder: True)
+    prompt = f"fix this {shot} and {shot} - not {tmp_path / 'gone.png'} nor a.png"
+    opencode2.send_prompt(lambda path, body: sent.append((path, body)), "ses_1", str(tmp_path), prompt)
+    assert sent == [("/api/session/ses_1/prompt",
+                     {"text": prompt, "files": [{"uri": shot.as_uri(), "name": "paste-1.png"}]})]
+    sent.clear()
+    opencode2.send_prompt(lambda path, body: sent.append((path, body)), "ses_1", str(tmp_path), "no image")
+    assert sent == [("/api/session/ses_1/prompt", {"text": "no image"})]
+
+
 def test_1x_started_from_an_opencode_2_tab_stays_off_its_database():
     env = opencode_launch.launch([], {"AGENT_TOWER_OPENCODE_SESSION": "ses_a", "OPENCODE_DB": "/two.db", "PATH": "/bin"})[1]
     assert "OPENCODE_DB" not in env and env["PATH"] == "/bin"

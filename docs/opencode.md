@@ -177,8 +177,9 @@ tools hide behind `execute`, and the Chrome guard with them.
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
-- **Images pasted into the new-tab prompt** stay Claude/Codex only (opencode's handling of an image path in a
-  `--prompt` is unchecked).
+- **Images pasted into the new-tab prompt** go in as their saved path. OpenCode 2 also gets each image path in
+  the first prompt attached as a file (`opencode2.image_files`), so the model sees the image. The 1.x fallback only
+  gets the path as text.
 - **Turn reports aren't enforced.** Claude's `Stop` hook can ask once more for a missing status report; a plugin
   can't, so opencode only gets the rules and the per-turn reminder.
 - **Allow on a narrow terminal.** On a phone-width tab opencode lays the dialog's options out on separate rows; the
