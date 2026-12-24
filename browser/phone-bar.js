@@ -52,14 +52,14 @@
   // ---------------------------------------------------------------- the bar
 
   const waitingBadge = h('span', { class: 'pb-count-badge pb-home-badge', hidden: true })
-  const home = h('button', { type: 'button', class: 'pb-home', 'aria-label': 'Tower home', onclick: () => strip.querySelector('.phone-tab-home')?.click() },
+  const home = h('button', { type: 'button', class: 'pb-home', 'aria-label': 'Tower control', onclick: () => strip.querySelector('.phone-tab-home')?.click() },
     h('img', { src: '/icon.svg', alt: '' }), waitingBadge)
   // The rows of "Waiting on you" in Tower control, as a badge on the logo (tower-control.js sends it with each poll).
   document.addEventListener('tower-control:waiting', event => {
     const n = event.detail || 0
     waitingBadge.hidden = !n
     waitingBadge.textContent = n > 9 ? '9+' : String(n || '')
-    home.setAttribute('aria-label', n ? `Tower home, ${n} waiting on you` : 'Tower home')
+    home.setAttribute('aria-label', n ? `Tower control, ${n} waiting on you` : 'Tower control')
   })
   const currentName = h('span', { class: 'pb-current-name' })
   const currentDot = h('span', { class: 'pb-dot', 'aria-hidden': 'true' })
@@ -93,7 +93,7 @@
       currentDot.dataset.state = state(active)
       current.className = 'pb-current' + colorClass(active)
     } else {
-      TowerIcons.set(currentName, 'Tower home')
+      TowerIcons.set(currentName, 'Tower control')
       TowerIcons.set(currentSub, 'Tap for sessions')
       TowerIcons.set(currentDoing, '\u00a0')
       currentDot.dataset.state = ''

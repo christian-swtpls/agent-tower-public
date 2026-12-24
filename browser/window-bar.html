@@ -1419,7 +1419,7 @@
       const home = Boolean(window.home)
       button.classList.toggle('phone-tab-home', home)
       button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
-      button.setAttribute('aria-label', home ? 'Tower home' : '')
+      button.setAttribute('aria-label', home ? 'Tower control' : '')
       if (!home) button.removeAttribute('aria-label')
       const label = home ? '' : window.index + ' ' + TowerIcons.name(window.name)
       const title = button.firstElementChild
@@ -1493,7 +1493,7 @@
       button.classList.toggle('phone-tab-working', window.state === 'working' && !window.needs_input)
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
-      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [label, window.line, runningText, window.models?.map(name => name.replace(/ · ctx (\d+)%/, ', $1% of context used').replace(/ · (\$[\d.,]+\+?\??)$/, ', $1 so far at list prices')).join(' · '),
+      button.title = home ? ['Tower control', ...(window.models ?? [])].join('\n') : [label, window.line, runningText, window.models?.map(name => name.replace(/ · ctx (\d+)%/, ', $1% of context used').replace(/ · (\$[\d.,]+\+?\??)$/, ', $1 so far at list prices')).join(' · '),
         window.context_tokens ? `${window.context_tokens} tokens in context` : '', window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',

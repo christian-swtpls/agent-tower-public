@@ -17,7 +17,8 @@
 //   System    the rows of `agent-tower system`
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
 // `tokens --json` (/tower?part=…).
-// "Terminal home pane" goes to the Tower home pane as before. The drinking bird of the old dashboard stays as a
+// The tower tab's own terminal (the home pane, which also runs the scheduler) is never shown: this page takes its place
+// whenever that tab is the active one. The drinking bird of the old dashboard stays as a
 // relic beside the title, acting out the tab bar. The logo gets a red dot when a run failed in the last day, a job's latest
 // report (cron_jobs action="report") is warn or fail, jobs.toml has a bad entry or no scheduler runs.
 (() => {
@@ -31,7 +32,6 @@
   toolbar.after(view)
 
   let showing = false
-  let passThrough = false   // our own click on the home tab (Terminal button): let the bar select it
   let ownEvent = false
   let data = null
   let loadError = ''
@@ -231,6 +231,10 @@
   document.addEventListener('phone-tabs:windows', event => {
     cronTabs = event.detail.filter(t => t.cron && !t.home)
     drawCronTab()
+    // The tower tab is active (a fresh page, or the last tab was closed): this page instead of its terminal.
+    const onHome = event.detail.some(t => t.active && t.home)
+    document.body.classList.toggle('tower-tab-active', onHome)   // hides the terminal (tower-control.css)
+    if (onHome && !showing && !document.body.matches('.chrome-mode, .device-mode, .web-mode')) openHome()
   })
   function markLogo() {
     drawCronTab()
@@ -420,8 +424,7 @@
   function draw() {
     const top = h('div', { class: 'tc-top' },
       birdCanvas,
-      h('h1', {}, 'Tower control'),
-      button('Terminal home pane', toTerminal, '', 'The Tower home pane in the terminal, as before'))
+      h('h1', {}, 'Tower control'))
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
     }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
@@ -569,7 +572,7 @@
         h('dt', {}, 'Seed'), h('dd', {}, (tower?.seeds ?? []).map(s => `${s.name} @ ${s.ref}`).join(' · ') || 'no seed'),
         h('dt', {}, 'Sign-ins'), h('dd', {}, (home.access ?? []).length ? (home.access).map(a => h('span', {
           class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))
-          : h('span', { class: 'tc-muted' }, 'not checked yet (the terminal home pane checks them)'))),
+          : h('span', { class: 'tc-muted' }, 'not checked yet (the tower tab checks them in the background)'))),
         checkedLine()),
       subscriptionsCard(home.subscriptions),
       card('Patrols', jobs.length ? `${jobs.length} patrol${jobs.length === 1 ? '' : 's'}` : 'no patrols',
@@ -1690,10 +1693,9 @@
     markLogo()
     window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // ttyd refits the terminal
   }
-  function toTerminal() {
-    leave()
-    const home = bar.querySelector('button.phone-tab-home')
-    if (home) { passThrough = true; home.click(); passThrough = false }
+  function openHome() {
+    if (tab === 'cron') switchTab('overview')   // Cron has its own tab
+    enter()
   }
   document.addEventListener('phone-tabs:terminal', () => { if (!ownEvent) leave() })
   bar.addEventListener('click', event => {
@@ -1705,11 +1707,10 @@
       return
     }
     const home = event.target.closest('button.phone-tab-home')
-    if (!home || passThrough) return
-    if (tab === 'cron') switchTab('overview')   // Cron has its own tab
-    event.stopImmediatePropagation()   // the logo opens Tower control; "Terminal home pane" gets the old tab
+    if (!home) return
+    event.stopImmediatePropagation()   // the logo opens Tower control, never its terminal
     event.preventDefault()
-    enter()
+    openHome()
   }, true)
 
   // A push about a run's actions opens the job's card: from the service worker, or a page opened at #cron=<job>.
