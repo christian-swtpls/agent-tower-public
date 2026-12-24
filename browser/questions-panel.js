@@ -274,6 +274,7 @@
     },
     covers(now) {
       cover = now
+      if (!current) return   // still loading: load() draws it
       step = firstOpen()
       render()
     },
