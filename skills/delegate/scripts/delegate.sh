@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start a new Claude tab (tmux window) that works on a brief, and check that it started.
 # Usage: delegate.sh <tab-name> <brief-file> [workdir]
-#   tab-name   2-5 words joined by dashes, e.g. selfie-gap-analysis (also the session name others SendMessage to)
+#   tab-name   2-5 words joined by dashes, e.g. selfie-gap-analysis (also the name others write to with message_session)
 #   brief-file the full brief (goal, limits, deliverable, report-back); read by the new session as its first prompt
 #   workdir    where the new session starts (default: the current directory)
 # Env: DELEGATE_SESSION (tmux session, default: the current one), DELEGATE_CMD (default: claude),

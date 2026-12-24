@@ -25,7 +25,8 @@ REPORTED_STATUSES = ("starting", "working", "waiting", "blocked", "reviewing", "
 
 TEXT_LIMIT = 2000
 SIDE_PLAN_OFF = re.compile(r"^\s*/side-plan\s+off\b")
-SYNTHETIC_PROMPT_PREFIXES = ("<agent-message", "<task-notification", "<system-reminder", "[SYSTEM NOTIFICATION", "[dagu #")
+SYNTHETIC_PROMPT_PREFIXES = ("<agent-message", "<task-notification", "<system-reminder", "[SYSTEM NOTIFICATION", "[dagu #",
+                             "[message #")
 
 
 def now() -> float:
