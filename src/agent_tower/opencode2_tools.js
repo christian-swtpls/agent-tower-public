@@ -1,0 +1,99 @@
+// Beside OpenCode 2's page, in the frame around it (opencode2_page.js): photo and voice. Both end in OpenCode's message
+// box through the paste event that its page listens to itself. Shortcuts of the Tower pressed in the page reach the Tower.
+(() => {
+  const f = document.querySelector("iframe")
+  const bar = document.createElement("div"); bar.id = "tools"
+  bar.innerHTML = '<button type="button" id="photo" aria-label="Add a photo or screenshot"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1"/><path d="M4 16l5-5 4 4 2-2 5 5"/><circle cx="15" cy="9.5" r="1"/></svg></button>' +
+    '<button type="button" id="mic" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button>'
+  const words = Object.assign(document.createElement("div"), { id: "words", hidden: true })
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", multiple: true, hidden: true })
+  document.body.append(bar, words, pick)
+  const photo = bar.querySelector("#photo"), mic = bar.querySelector("#mic")
+  let fade = 0, on = null
+  const say = (text, ms) => { clearTimeout(fade); words.textContent = text; words.hidden = !text; if (ms) fade = setTimeout(() => say(""), ms) }
+  // Keeps the page's message box focused: a paste goes where the cursor is.
+  for (const b of [photo, mic]) b.addEventListener("pointerdown", (e) => e.preventDefault())
+
+  const isBox = (e) => e?.tagName === "TEXTAREA" && e.getAttribute("aria-label") === "Prompt"
+  const box = () => [...f.contentDocument.querySelectorAll('textarea,[role="textbox"]')].find((e) => e.getAttribute("aria-label") === "Prompt")
+  async function paste(fill) {
+    const w = f.contentWindow, data = new w.DataTransfer()
+    fill(data, w)
+    if (!isBox(w.document.activeElement)) {
+      w.focus(); box()?.focus(); box()?.click()
+      for (let i = 0; i < 20 && !isBox(w.document.activeElement); i++) await new Promise((r) => setTimeout(r, 50))
+    }
+    const target = w.document.activeElement
+    if (!isBox(target)) return say("Tap the message box first, then try again", 4000)
+    target.dispatchEvent(new w.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }))
+  }
+  const pasteText = (text) => paste((d) => d.setData("text/plain", text))
+  const pasteImage = async (file) => { const bytes = await file.arrayBuffer()
+    await paste((d, w) => d.items.add(new w.File([bytes], file.name || "photo.jpg", { type: file.type }))) }
+  // On a narrow page the buttons sit in opencode's own row, between "!" and Send: shown only while that row is.
+  const narrow = matchMedia("(max-width:767px)")
+  setInterval(() => {
+    const buttons = [...(f.contentDocument?.querySelectorAll('button,[role="button"]') ?? [])]
+    const row = buttons.some((b) => /^(Send|Stop)\b/.test((b.getAttribute("aria-label") || b.textContent || "").trim()))
+    bar.style.visibility = !narrow.matches || row || on ? "visible" : "hidden"
+  }, 300)
+
+  // An iPhone's HEIC, or a very large photo, is drawn again as a JPEG.
+  async function usable(file) {
+    if (["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type) && file.size < 4e6) return file
+    const bitmap = await createImageBitmap(file), k = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height))
+    const c = Object.assign(document.createElement("canvas"), { width: Math.round(bitmap.width * k), height: Math.round(bitmap.height * k) })
+    c.getContext("2d").drawImage(bitmap, 0, 0, c.width, c.height)
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.88))
+    return new File([blob], "photo.jpg", { type: "image/jpeg" })
+  }
+  photo.addEventListener("click", () => pick.click())
+  pick.addEventListener("change", async () => {
+    for (const file of [...pick.files]) { try { await pasteImage(await usable(file)) } catch { say("Could not read that image", 4000) } }
+    pick.value = ""
+  })
+
+  let host = window; try { if (parent.document) host = parent } catch {}
+  const Recognition = () => host.SpeechRecognition ?? host.webkitSpeechRecognition
+  const errors = { "not-allowed": "The browser blocks the microphone", "service-not-allowed": "Speech is turned off on this device",
+    network: "Speech needs a connection", "audio-capture": "No microphone found" }
+  function stop() { const s = on; if (!s) return; s.wanted = false; s.r.stop() }
+  function start() {
+    const R = Recognition()
+    if (!R) return say("Speech needs Chrome or Safari", 4000)
+    const s = on = { r: new R(), wanted: true, text: "", last: "", error: "" }
+    Object.assign(s.r, { lang: "en-US", continuous: true, interimResults: true })
+    s.r.onresult = (e) => {
+      let live = ""
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript.trim()
+        if (!e.results[i].isFinal) { live += " " + t; continue }
+        const fresh = s.last && t.toLowerCase().startsWith(s.last.toLowerCase()) ? t.slice(s.last.length).trim() : t   // Android repeats
+        s.last = t
+        if (fresh) s.text += (s.text ? " " : "") + fresh
+      }
+      say((s.text + live).trim() || "Listening… tap the mic to finish")
+    }
+    s.r.onerror = (e) => { if (errors[e.error]) { s.error = errors[e.error]; s.wanted = false } }
+    s.r.onend = () => {
+      if (s.wanted) { try { s.last = ""; return s.r.start() } catch {} }
+      on = null; mic.setAttribute("aria-pressed", "false")
+      if (s.text) pasteText(s.text + " ")
+      say(s.error, s.error ? 4000 : 0)
+    }
+    try { s.r.start() } catch { on = null; return say("Speech could not start", 4000) }
+    mic.setAttribute("aria-pressed", "true"); say("Listening… tap the mic to finish")
+  }
+  mic.addEventListener("click", () => on ? stop() : start())
+
+  // The keyboard belongs to OpenCode's page. The Tower listens for its Ctrl+Alt shortcuts on this window (web-tabs.js).
+  addEventListener("focus", () => f.contentWindow.focus())
+  f.addEventListener("load", () => {
+    f.contentWindow.focus()
+    f.contentWindow.addEventListener("keydown", (e) => {
+      if (!e.ctrlKey || !e.altKey) return
+      const copy = new KeyboardEvent("keydown", { key: e.key, code: e.code, ctrlKey: true, altKey: true, bubbles: true, cancelable: true })
+      if (!window.dispatchEvent(copy)) e.preventDefault()
+    }, true)
+  })
+})()

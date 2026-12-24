@@ -12,7 +12,7 @@
 //   tool.execute.before/after  -> PreToolUse / PostToolUse
 //   tool part with error       -> PostToolUseFailure (a rejected or failed call never reaches tool.execute.after)
 //   permission.asked           -> PermissionRequest; a subagent's also blocks the TUI, so the main session gets a
-//                                 Notification (subagent_permission), and permission_answered once it is answered
+//                                 Notification (subagent_permission). permission_answered once none is open
 //   question.asked             -> Notification (elicitation_dialog)
 //   session.idle               -> Stop, or SubagentStop for a child session
 //   session.error (aborted)    -> Interrupt
@@ -27,6 +27,8 @@
 // {id, session, text}. The plugin sends it to that session (none named: the current one) once it is idle, as the user's
 // next message, and puts {id, state} in its place: "taken" before sending, then "sent" or "failed". What the user has
 // half typed stays as it is. @opencode_takes_messages on the pane says that this plugin can do it.
+// The page: started by `agent-tower opencode`, opencode also serves its web UI; opencode_web.js puts it under the
+// Tower's /apps/<port>/ and the tab gets a "Show page" (docs/opencode.md).
 
 import { spawn, spawnSync } from "node:child_process"
 import { homedir } from "node:os"
@@ -44,6 +46,9 @@ const TITLE_OPTION = "@opencode_title"
 const TITLE_POLL_MS = 2000
 const MESSAGE_OPTION = "@opencode_message"
 const TAKES_OPTION = "@opencode_takes_messages"
+const WEB_OPTION = "@web"                 // the tab's page (browser/web-tabs.js)
+// 1: the terminal shows first, the page is the tab menu's "Show page". "page": the page first. Set at all: the page is ours.
+const WEB_BESIDE_OPTION = "@web_beside"
 
 const TOOL_NAMES = {
   bash: "Bash", edit: "Edit", write: "Write", read: "Read", grep: "Grep", glob: "Glob", list: "LS",
@@ -129,7 +134,7 @@ function applyConfig(config, home = homedir()) {
 }
 
 function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, GUARD_ARGS), runSync, client,
-  directory, env = process.env, tmux = runTmux } = {}) {
+  directory, env = process.env, tmux = runTmux, shown = {}, bin = BIN } = {}) {
   const parents = new Map()     // session id -> parent session id (subagents)
   const titles = new Map()      // session id -> title
   const dirs = new Map()        // session id -> directory
@@ -145,6 +150,8 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
   let renaming = false
   let handing = false
   const busy = new Set()        // root sessions in a turn
+  const asking = new Map()      // root session id -> its open permission requests, subagents' too
+  const background = new Map()  // session id -> what still runs as it goes idle (opencode2_plugin.js)
   const modes = new Map()       // session id -> {agent, model} of the user's latest message, kept for handed ones
 
   const rootOf = (sid) => {
@@ -236,6 +243,15 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     }
   }
 
+  // A session this opencode was started on, known before its first prompt (opencode2_plugin.js).
+  function resume(info) {
+    remember(info)
+    current = info.id
+    Object.assign(shown, { sid: current, directory: info.directory ?? directory })
+    const model = info.model ? [info.model.providerID, info.model.id].filter(Boolean).join("/") : undefined
+    ensureStarted(info.id, model ? { model } : {})
+  }
+
   async function nameSession(info) {
     if (!wantedTitle || info.parentID) return
     const title = wantedTitle
@@ -257,6 +273,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
           send("SubagentStart", info.id, { agent_type: info.agent ?? "subagent" }, "start")
         } else if (!started.has(info.id)) {
           current = info.id
+          Object.assign(shown, { sid: current, directory: info.directory ?? directory })
           started.add(info.id)
           ended.delete(info.id)
           const model = info.model ? [info.model.providerID, info.model.id].filter(Boolean).join("/") : undefined
@@ -290,6 +307,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         const input = toolInput(meta)
         if (!input.command && !input.file_path && props.patterns?.length) input.description = props.patterns.join(" ")
         send("PermissionRequest", sid, { tool_name: toolName(props.permission), tool_input: input })
+        if (sid) asking.set(rootOf(sid), (asking.get(rootOf(sid)) ?? new Set()).add(props.id))
         if (sid && parents.get(sid)) {
           // The subagent's events belong to the subagent, but its prompt blocks the whole TUI: tell the session.
           const what = input.command ?? input.file_path ?? input.description ?? props.permission ?? "a tool"
@@ -299,8 +317,11 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         return
       }
       case "permission.replied":
-        if (sid && parents.get(sid)) {
-          send("Notification", rootOf(sid), { notification_type: "permission_answered", message: props.reply ?? "" })
+        // Answered: the tab stops waiting now, not when the command it allowed is done. Another one may still be open.
+        if (sid) {
+          const left = asking.get(rootOf(sid))
+          left?.delete(props.requestID)
+          if (!left?.size) send("Notification", rootOf(sid), { notification_type: "permission_answered", message: props.reply ?? "" })
         }
         return
       case "question.asked": {
@@ -312,13 +333,18 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       case "session.idle": {
         if (!sid) return
         busy.delete(sid)
+        if (!parents.get(sid)) asking.delete(sid)
         const last = clip(lastText.get(sid), 1500)
         if (parents.get(sid)) send("SubagentStop", sid, { last_assistant_message: last })
-        else if (started.has(sid)) send("Stop", sid, { last_assistant_message: last })
+        else if (started.has(sid)) {
+          const running = background.get(sid)
+          send("Stop", sid, { last_assistant_message: last, ...(running?.length ? { background_tasks: running } : {}) })
+        }
         return
       }
       case "session.error":
         busy.delete(sid)
+        if (sid && !parents.get(sid)) asking.delete(sid)
         if (sid && !parents.get(sid) && props.error?.name === "MessageAbortedError") send("Interrupt", sid, {})
         return
       case "session.deleted": {
@@ -338,6 +364,8 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     context,
     takeTitle,
     takeMessage,
+    resume,
+    background,
     flush: () => queue,
     event: async ({ event }) => { try { await onEvent(event) } catch {} },
     "chat.message": async (input, output) => {
@@ -345,6 +373,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         const sid = input?.sessionID
         if (!sid || parents.get(sid) || output?.message?.role === "assistant") return
         current = sid
+        Object.assign(shown, { sid, directory: dirs.get(sid) ?? directory })
         busy.add(sid)
         const { agent, model, variant } = output?.message ?? {}
         modes.set(sid, { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(variant ? { variant } : {}) })
@@ -395,20 +424,70 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       for (const id of started) {
         if (ended.has(id)) continue
         ended.add(id)
-        try { (runSync ?? defaultRunSync)(payload("SessionEnd", id, { reason: "exit" })) } catch {}
+        try { (runSync ?? ((p) => defaultRunSync(bin, env, p)))(payload("SessionEnd", id, { reason: "exit" })) } catch {}
       }
     },
   }
 }
 
-function defaultRunSync(p) {
-  spawnSync(BIN, HOOK_ARGS, { input: JSON.stringify(p), stdio: ["pipe", "ignore", "ignore"], timeout: 3000 })
+function defaultRunSync(bin, env, p) {
+  spawnSync(bin, HOOK_ARGS, { env, input: JSON.stringify(p), stdio: ["pipe", "ignore", "ignore"], timeout: 3000 })
 }
+
+// The web UI's address for a session, or for a new one in the folder: /<folder in base64url>/session/<id>.
+function pagePath(directory, sid) {
+  return `/${Buffer.from(directory || "/").toString("base64url")}/session${sid ? `/${sid}` : ""}`
+}
+
+// opencode's web page beside its TUI. `agent-tower opencode` names the module in AGENT_TOWER_OPENCODE_WEB; it is taken
+// out of the environment, so an opencode that this one's shell tool starts does not claim the tab.
+async function startPage({ serverUrl, shown, env = process.env, tmux = runTmux }) {
+  const module = env.AGENT_TOWER_OPENCODE_WEB
+  shown.sid ||= env.AGENT_TOWER_OPENCODE_SESSION ?? ""   // resumed: known here before its first prompt
+  delete env.AGENT_TOWER_OPENCODE_WEB
+  delete env.AGENT_TOWER_OPENCODE_SESSION
+  const first = env.AGENT_TOWER_OPENCODE_VIEW === "web" ? "page" : "1"   // the new-tab form's Web | Terminal
+  delete env.AGENT_TOWER_OPENCODE_VIEW
+  const pane = env.TMUX_PANE
+  if (!module || !pane || !env.OPENCODE_SERVER_PASSWORD || !serverUrl) return null
+  try {
+    const [web, beside] = (await tmux(["display", "-p", "-t", pane, `#{${WEB_OPTION}}\t#{${WEB_BESIDE_OPTION}}`]))
+      .replace(/\n$/, "").split("\t")
+    if (web && !beside) return null   // the tab shows another program's page
+    const { startWeb } = await import(module)
+    const page = await startWeb({ target: String(serverUrl), username: env.OPENCODE_SERVER_USERNAME || undefined,
+      password: env.OPENCODE_SERVER_PASSWORD, start: () => pagePath(shown.directory, shown.sid) })
+    const mark = () => tmux(["set-option", "-w", "-t", pane, WEB_BESIDE_OPTION, first, ";",
+      "set-option", "-w", "-t", pane, WEB_OPTION, page.path])
+    await mark()
+    return { ...page, mark }
+  } catch {
+    return null   // the terminal works without it
+  }
+}
+
+// opencode makes an instance of its plugins per folder it serves, sometimes two for one, all in one process: they share
+// the page, and which session the tab is on (the last one a prompt went to).
+const shown = { sid: "", directory: "" }
+let instances = 0
+let page = null
 
 // opencode calls every exported function as a plugin, so this is the only export; tests reach the rest through it.
 export const AgentTower = async (input) => {
-  const { context, rootOf, flush, takeTitle, takeMessage, ...hooks } = createTower({ client: input?.client,
-    directory: input?.directory })
+  const { context, rootOf, flush, takeTitle, takeMessage, resume, background, ...hooks } = createTower({ client: input?.client,
+    directory: input?.directory, shown })
+  shown.directory ||= input?.directory ?? ""
+  if (!page) page = startPage({ serverUrl: input?.serverUrl, shown })
+  else if (!instances) page.then((p) => p?.mark())   // all were disposed (a config reload), and one is back
+  instances++
+  const { dispose } = hooks
+  hooks.dispose = async () => {
+    await dispose()
+    if (--instances || !(await page)) return
+    const pane = process.env.TMUX_PANE
+    spawnSync("tmux", ["set-option", "-wqu", "-t", pane, WEB_OPTION, ";", "set-option", "-wqu", "-t", pane,
+      WEB_BESIDE_OPTION], { stdio: "ignore", timeout: 2000 })
+  }
   if (process.env.TMUX_PANE) {
     // A message left for an opencode that ran here before is not for this one.
     runTmux(["set-option", "-pqu", "-t", process.env.TMUX_PANE, MESSAGE_OPTION, ";",
@@ -417,4 +496,4 @@ export const AgentTower = async (input) => {
   }
   return hooks
 }
-AgentTower.internals = { createTower, makeRunner, toolName, toolInput, applyConfig }
+AgentTower.internals = { createTower, makeRunner, runTmux, toolName, toolInput, applyConfig, pagePath, startPage }

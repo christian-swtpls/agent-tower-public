@@ -157,7 +157,7 @@ def test_opencode_tabs_are_reopened_with_opencode(conn, cfg, tmp_path, monkeypat
     reopen.snapshot(conn, cfg, FakeTmux(start=OLD), now=OLD + 100)
     tmux = FakeTmux()
     assert reopen.reopen_once(cfg, tmux, now=NOW, running={SID}) == ["opencode tab"]   # the claude one runs again
-    assert tmux.typed() == [f"opencode -s {oc}"]
+    assert tmux.typed() == [f"agent-tower opencode -s {oc}"]
     assert reopen.tool_of({"session_id": oc}) == "opencode" and not reopen.SESSION_ID.match("ses_x; rm -rf ~")
 
 

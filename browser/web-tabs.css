@@ -1,6 +1,9 @@
 /* Web tabs (web-tabs.js): the page replaces the terminal while its tab is selected. */
 .web-mode #terminal-container { display: none !important; }
 .web-mode .phone-terminal-keyboard { display: none; }
+/* To-bottom, photo and mic act on the terminal; on a phone they float over the page's own send button. Messages still show. */
+.web-mode.phone-compact .phone-status-actions { display: none; }
+.web-mode.phone-compact .phone-status-row:has(.phone-tabs-status:empty) { display: none; }
 .web-view {
   position: relative;
   overflow: hidden;

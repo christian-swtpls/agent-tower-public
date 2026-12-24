@@ -52,6 +52,15 @@ ARG OPENCODE_VERSION=1.19.6
 RUN npm install -g @anthropic-ai/claude-code @openai/codex "opencode-ai@${OPENCODE_VERSION}" chrome-devtools-mcp \
     && npm cache clean --force \
     && opencode --version
+# OpenCode 2 beside it, which `agent-tower opencode` then prefers (src/agent_tower/opencode2.py, VERSION; docs/opencode.md).
+# 1.x stays for sessions only it has, and as the way back (AGENT_TOWER_OPENCODE=1). Only this platform's package: the npm
+# package @opencode/cli brings four builds of 270 MB.
+ARG OPENCODE2_VERSION=2.6.7
+RUN case "$(dpkg --print-architecture)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac \
+    && npm install --prefix /opt/opencode2 --no-fund --no-audit "@opencode/cli-linux-${arch}@${OPENCODE2_VERSION}" \
+    && npm cache clean --force \
+    && ln -s "/opt/opencode2/node_modules/@opencode/cli-linux-${arch}/bin/opencode" /usr/local/bin/opencode2 \
+    && opencode2 --version
 
 # Dagu (GPL-3.0, https://github.com/dagucloud/dagu), unchanged: the workflows beside a session. Pinned with its checksums:
 # the panel relies on details of its page (docs/dagu.md), so try a new version there first.

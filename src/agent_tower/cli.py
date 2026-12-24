@@ -18,6 +18,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["hook"]:
         from .hook import main as hook_main
         return hook_main(codex=argv[1:] == ["--codex"], opencode=argv[1:] == ["--opencode"])
+    if argv[:1] == ["opencode"]:   # everything after it is opencode's own
+        from .opencode_launch import main as opencode_main
+        return opencode_main(argv[1:])
 
     ap = argparse.ArgumentParser(prog="agent-tower",
                                  description="Local supervisor for Claude Code, Codex and opencode sessions")
@@ -174,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tab-rename", help="type /rename NAME into an agent pane once it is idle (agent_set_tab's worker)")
     p.add_argument("pane")
     p.add_argument("name")
+    sub.add_parser("opencode", help="start opencode with its web page beside it; arguments are opencode's own")
     p = sub.add_parser("plan", help="the plan pane: an agent's steps, live (off until you open it)")
     p.add_argument("session", nargs="?", help="session key (default: the agent in --pane or this tmux pane)")
     p.add_argument("--pane", help="tmux pane of the agent (default: $TMUX_PANE)")

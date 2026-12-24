@@ -715,7 +715,7 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{pane_current_command}\t#{@web}#{?#{==:#{@web_beside},1}, beside,}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
                     "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
@@ -745,7 +745,7 @@ def windows(session, viewing=False):
                            cron=name.lstrip().startswith(CRON_CLOCKS),
                            # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
                            cron_by_hand=by_hand == "1",
-                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
+                           **web_page(web),
                            ungrouped=ungrouped == "1",
                            # Close with learnings: offered when the skill is installed; `closing` while it waits.
                            learnings=learnings, closing=closing == "1",
@@ -764,6 +764,15 @@ def windows(session, viewing=False):
 # keeps running the server, so closing the tab stops it. Any program can mark its own tab:
 #   tmux set-option -w -t "$TMUX_PANE" @web /apps/8899/
 WEB_PATH = re.compile(r"/apps/[1-9][0-9]{3,4}/[^\s\"'<>\\]*")
+
+def web_page(value):
+    """A window's page from its `@web` column. " beside" after it (the window's @web_beside option): the terminal shows
+    first and the page is the other view, as for opencode's own web UI (opencode_plugin.js)."""
+    path, _, beside = value.strip().partition(" ")
+    if not WEB_PATH.fullmatch(path):
+        return {"web": None, "web_beside": False}
+    return {"web": path, "web_beside": beside == "beside"}
+
 
 GROUP_COLORS = 5   # window-bar.css: .phone-tab-group-0 … -4
 TAB_COLORS = tuple(str(color) for color in range(GROUP_COLORS))   # values of a window's @tab_color, picked in its menu
@@ -853,6 +862,7 @@ def cron_tab_name(job):
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
+OPENCODE_SPARES = "_opencode"   # as agent_tower.opencode2.SPARE_SESSION: an OpenCode kept ready for the next tab
 PATROL_SESSION = "_patrols"   # as agent_tower.cron.PATROL_SESSION: where patrol runs work, out of your tabs
 
 
@@ -1365,6 +1375,11 @@ def read_table(path):
 
 def opencode_models():
     """(the model opencode starts on, favourites then recent ones): its full list is too long for a row of buttons."""
+    two = resume.OPENCODE2
+    if (two / "models.json").exists():   # OpenCode 2 has run here: Claude's short names (opus, sonnet, …)
+        known = read_table(two / "models.json").get("claude-agent") or {}
+        return (read_table(two / "config/opencode.jsonc").get("model"),
+                [f"claude-agent/{name}" for name in CLAUDE_MODELS if name in (known.get("models") or {})])
     state = read_table(OPENCODE_STATE)
     used = {key: [f"{item['providerID']}/{item['modelID']}" for item in state.get(key) or []
                   if isinstance(item, dict) and item.get("providerID") and item.get("modelID")]
@@ -1413,7 +1428,7 @@ def model_flag(model):
     return f" --model {shlex.quote(model)}" if model else ""
 
 
-def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None):
+def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None, view=None):
     """Pick the name, put it on the tab (unless renamed meanwhile), then start the agent on the prompt."""
     name = suggest_name(prompt) or provisional
     try:
@@ -1428,7 +1443,7 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         if agent == "claude":
             start_in(pane, f"claude{model_flag(model)} -n {shlex.quote(name)} {text}")
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, text, model))
+            start_in(pane, opencode_command(name, text, model, view))
         else:
             start_in(pane, f"codex{model_flag(model)} {text}")
             # Codex has no launch flag for a name: /rename once its first turn is done.
@@ -1437,21 +1452,65 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         pass
 
 
-def opencode_command(name=None, prompt_expr=None, model=None):
-    """The shell line that starts opencode: the name goes to the Tower's plugin, which titles the new session.
+def opencode_command(name=None, prompt_expr=None, model=None, view=None):
+    """The shell line that starts opencode with its web page (`agent-tower opencode`): the name goes to the Tower's plugin, which titles the new session.
+    `view` "web": the tab shows the web page first, not the terminal (AGENT_TOWER_OPENCODE_VIEW, read by the plugin).
 
     The prompt is attached (`--prompt=<text>`): opencode's argument parser reads a separate value that starts with
     "-" as flags, so a prompt like "- continue the work" would become an empty prompt plus --continue."""
-    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "opencode" + model_flag(model)
+    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "")
+            + ("AGENT_TOWER_OPENCODE_VIEW=web " if view == "web" else "") + "agent-tower opencode" + model_flag(model)
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
-def open_prompt_tab(session, address, agent, prompt, model=None):
+def take_opencode(session, address, label, name=None, prompt=None, model=None, view=None):
+    """The OpenCode kept ready (agent_tower.opencode2), as a new tab after `address`: its window id. None without one,
+    or without OpenCode 2; the caller then starts an OpenCode, which takes a few seconds."""
+    asked = dict(tmux=session, after=address, folder=pane_path(address), label=label, title=name, prompt=prompt,
+                 model=model, view=view)
+    try:
+        done = subprocess.run(["agent-tower", "opencode", "--tower-take"], input=json.dumps(asked), capture_output=True,
+                              text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    window = done.stdout.strip()
+    return window if done.returncode == 0 and re.fullmatch(r"@\d+", window) else None
+
+
+def keep_opencode(delay=8):
+    """Have one ready for the next tab, once this one has started (both at once would slow it down)."""
+    def later():
+        time.sleep(delay)
+        try:
+            subprocess.run(["agent-tower", "opencode", "--tower-keep"], capture_output=True, timeout=15)
+        except (subprocess.SubprocessError, OSError):
+            pass
+    Thread(target=later, daemon=True).start()
+
+
+def name_opencode(session, window, prompt, provisional):
+    """A name from the prompt for a tab whose OpenCode is running already, unless it was renamed meanwhile."""
+    name = suggest_name(prompt)
+    try:
+        if name and run_tmux("display", "-p", "-t", f"={session}:{window}", "#{window_name}").strip() == provisional:
+            run_tmux("rename-window", "-t", f"={session}:{window}", "--", name)
+            rename_opencode(f"={session}:{window}", name)
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
+def open_prompt_tab(session, address, agent, prompt, model=None, view=None):
     """Open a tab after `address` that starts `agent` on `prompt`; the tab is named by a model from the prompt."""
     provisional = provisional_name(prompt)
+    if agent == "opencode":
+        keep_opencode()
+        ready = take_opencode(session, address, provisional, prompt=prompt, model=model, view=view)
+        if ready:
+            Thread(target=name_opencode, args=(session, ready, prompt, provisional), daemon=True).start()
+            return HTTPStatus.OK, windows(session)
     created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", provisional,
                        "-c", pane_path(address), "-t", address).strip()
-    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model),
+    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model, view),
            daemon=True).start()
     return HTTPStatus.OK, windows(session)
 
@@ -1786,16 +1845,23 @@ def apply_window_action(session, current, payload):
         model = payload.get("model") or None
         if model is not None and not (agent in AGENTS and isinstance(model, str) and MODEL_ID.fullmatch(model)):
             return HTTPStatus.BAD_REQUEST, {"error": "That model can't be used here."}
+        view = payload.get("show") or None   # `view` is the browser page's own id
+        if view is not None and not (agent == "opencode" and view in ("web", "terminal")):
+            return HTTPStatus.BAD_REQUEST, {"error": "Only OpenCode opens as Web or Terminal."}
         if prompt is not None:
             if agent not in AGENTS:
                 return HTTPStatus.BAD_REQUEST, {"error": "Only Claude, Codex and OpenCode take a prompt."}
             if not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= PROMPT_MAX):
                 return HTTPStatus.BAD_REQUEST, {"error": f"Use a prompt of 1–{PROMPT_MAX} characters."}
-            return open_prompt_tab(session, address, agent, prompt.strip(), model)
+            return open_prompt_tab(session, address, agent, prompt.strip(), model, view)
         if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
             return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
         name = name.strip() if name else None
         label = name or (agent if agent != "shell" else None)
+        if agent == "opencode":
+            keep_opencode()
+            if take_opencode(session, address, label, name, model=model, view=view):
+                return HTTPStatus.OK, windows(session)
         created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", *(("-n", label) if label else ()),
                            "-c", pane_path(address), "-t", address).strip()
         pane = f"={session}:{created}"
@@ -1803,7 +1869,7 @@ def apply_window_action(session, current, payload):
         if agent == "claude":
             start_in(pane, "claude" + model_flag(model) + (f" -n {shlex.quote(name)}" if name else ""))
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, model=model))
+            start_in(pane, opencode_command(name, model=model, view=view))
         elif agent == "codex":
             start_in(pane, "codex" + model_flag(model))
             if name:
@@ -2056,7 +2122,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -2099,7 +2165,7 @@ def page():
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "drafts-panel.js", "speech-panel.js", "score-panel.js", "dagu-panel.js",
-                                                                         "signin-panel.js", "phone-bar.js"))
+                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2469,7 +2535,7 @@ def handler(default_session, origin):
                     spaces = session_workspaces()
                     mine = {name for name, space in spaces.items() if space == spaces.get(current, "")}
                     names = [name for name in names if base_session(name) in mine]
-                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION)]   # patrol runs', sign-ins' own
+                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION, OPENCODE_SPARES)]   # patrol runs', sign-ins' own
                     self.send(HTTPStatus.OK, {"sessions": [name for name in names if VIEW_SEP not in name],
                                               "views": [name for name in names if VIEW_SEP in name],
                                               "default": default_session, **session_attention(mine)})
