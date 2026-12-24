@@ -138,6 +138,8 @@ OpenCode 2 is a server and its clients. Each tab has a server of its own, becaus
   session. The proxy adds the token and cookie check and the server's password.
 - **Its bars** can't be hidden by CSS, and there is no setting. The page sits in a frame taller than its window and pushed up:
   44 px when wide (tab row), 133 px below 768 px (tab row, Session | Changes, project).
+- **Always dark.** OpenCode's page gets a script before its own (`DARK`): it tells the page that the system is dark, so its
+  "system" appearance is dark whatever the device says, and its boot screen gets `theme=dark`.
 - **Photo and mic** (`opencode2_tools.js`) sit in that frame and paste into OpenCode's message box.
 - **The big files** (29 MB, 9 MB compressed) would be downloaded again by every tab, since each has its own port. They are
   served from one fixed port, 38711, by whichever tab has it; the others redirect there. The answer to a nonce shows that the

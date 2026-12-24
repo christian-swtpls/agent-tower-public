@@ -191,7 +191,7 @@ import { startPage } from %s
 const seen = []
 const up = createServer((req, res) => {
   seen.push([req.method, req.url, req.headers.authorization, req.headers.cookie ?? null])
-  if (req.url === "/") return res.writeHead(200, { "content-type": "text/html" }).end('<script src="app.js?v=abc"></script>')
+  if (/^\/(\?|$)/.test(req.url)) return res.writeHead(200, { "content-type": "text/html" }).end('<meta charset="utf-8"><script src="app.js?v=abc"></script>')
   if (req.url.startsWith("/api/session/")) return res.end(JSON.stringify({ data: [{ type: "user", text: "hi" }] }))
   res.writeHead(200, { "content-type": "application/wasm" }).end("bytes")
 })
@@ -219,6 +219,8 @@ out.distrusts = (await at(other, "/app_bg.wasm?v=abc", { cookie: theirs.headers.
 out.preview = await (await at(page, "/__tower/preview?session=ses_1", cookie)).json()
 out.badPreview = (await at(page, "/__tower/preview?session=../x", cookie)).status
 out.tools = (await (await at(page, "/__tower/tools.js", cookie)).text()).includes("SpeechRecognition")
+out.inner = await (await at(page, "/?session=ses_1&inner=1", cookie)).text()
+out.dark = (await (await at(page, "/__tower/dark.js", cookie)).text()).includes("prefers-color-scheme")
 console.log(JSON.stringify(out)); process.exit()
 """
 
@@ -238,3 +240,6 @@ def test_the_page_lets_its_tab_in_and_shares_the_big_files():
     assert out["got"] == [200, "private, max-age=31536000, immutable", "bytes"] and out["notShared"] == 404
     assert out["distrusts"] == 200   # a program it can't trust holds the port: it serves the file itself
     assert out["preview"] == {"messages": [{"from": "user", "text": "hi"}]} and out["badPreview"] == 400 and out["tools"]
+    # Always dark: its own page loads dark.js before anything of OpenCode's.
+    assert out["inner"] == '<meta charset="utf-8"><script src="__tower/dark.js"></script><script src="app.js?v=abc"></script>'
+    assert out["dark"]
