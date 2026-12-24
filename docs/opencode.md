@@ -116,6 +116,11 @@ new-tab form, Resume and reopen all go through it. Checked on `@opencode/cli` 2.
   (`POST /api/integration/claude-agent/connect/external`, `{"methodID": "claude-login"}`). ChatGPT needs one sign-in of its own,
   in the page. Don't copy Codex's tokens: two programs renewing the same login can sign each other out.
 
+- **claude.ai connectors** (Slack, Linear, Notion…) do not come along: OpenCode starts Claude Code with OpenCode's tools only.
+  Add a service to `mcp.servers` in `config/opencode.jsonc` (`{"type": "remote", "url": "https://mcp.linear.app/mcp"}`) and
+  sign in once with `/mcps` in the tab. That works where the service lets a program register itself: Linear, Notion,
+  Amplitude, Metabase. Slack, GitHub and Google do not; they need an OAuth app of your own.
+
 ### One tab
 
 OpenCode 2 is a server and its clients. Each tab has a server of its own, because the plugin in it reports for one pane:

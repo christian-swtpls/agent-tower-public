@@ -131,3 +131,15 @@ def test_plugin_marks_its_tab_and_leaves_another_programs_page():
     assert r["jupyter"]["page"] is None and not r["jupyter"]["set"]
     assert r["open"]["page"] is None      # never without a password
     assert r["paths"] == ["/L3c/session/ses_1", "/L3c/session"]
+
+
+def test_a_web_tabs_page_steps_aside_for_every_full_screen_view():
+    """Else it shares the column: Tower control got the lower half of a phone's screen, under the page."""
+    import re
+    browser = Path(__file__).resolve().parent.parent / "browser"
+    modes = set()
+    for name in ("chrome-window", "device-tabs", "tower-control"):
+        modes |= set(re.findall(r"\.([a-z]+-mode) #terminal-container \{ display: none", (browser / f"{name}.css").read_text()))
+    assert modes == {"chrome-mode", "device-mode", "control-mode"}
+    rule = re.search(r"([^\n]*) \{ display: none; \}", (browser / "web-tabs.css").read_text().split(".web-view[hidden]", 1)[1]).group(1)
+    assert all(f".{mode}" in rule for mode in modes)
