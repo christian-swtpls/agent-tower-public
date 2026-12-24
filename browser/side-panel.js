@@ -236,7 +236,8 @@
 
   // The tab waits for you but no panel says why (a permission prompt, a question in the terminal): its dot is yellow, so
   // a yellow pill says it here too, with the tab's line. It has no panel; a click brings the terminal's prompt to you.
-  // Silent while another pill already says the tab needs you (questions, a sign-in, a Dagu step).
+  // Silent while another pill already says the tab needs you (questions, a sign-in, a Dagu step), and on a tab whose
+  // OpenCode page shows the Tower's panels in its dock.
   if (!terminal) return
   const chip = Object.assign(document.createElement('button'), { type: 'button', hidden: true })
   document.body.append(waits, chip)
@@ -244,7 +245,7 @@
     name: 'needs-you', panel: waits, chip,
     tone: () => 'you',
     chipText: t => {
-      if (!t?.needs_input) return ''
+      if (!t?.needs_input || t.dock) return ''   // dock: OpenCode's page says it in its own pills (agent_tower/dock.py)
       if (clients.some(client => client !== self && (client.tone?.(t) ?? 'you') === 'you' && client.chipText(t))) return ''
       return String(t.line ?? '').replace(/^[⏳■]\s*/u, '').trim() || 'Needs you'
     },

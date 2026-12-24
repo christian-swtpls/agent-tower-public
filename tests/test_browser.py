@@ -754,6 +754,7 @@ def test_a_tab_whose_opencode_page_shows_the_dock_leaves_out_the_html_panels(mon
     shown, plain = window_bar.tab_state("s", "@1"), window_bar.tab_state("s", "@2")
     assert shown["questions"] is shown["drafts"] is shown["signin"] is None
     assert shown["state"] == "needs_you" and shown["line"] == "⏳ gcloud"
+    assert shown["dock"] is True and "dock" not in plain
     assert plain["questions"] == {"id": 3, "count": 2} and plain["drafts"]["count"] == 1
 
 
