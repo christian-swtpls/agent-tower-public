@@ -3,6 +3,8 @@
 // /apps/<port>/ to 127.0.0.1:<port> for the owner only, so the frame is same-origin with this page.
 // Each tab's frame is kept while the tab exists, so switching tabs keeps the page's state (a notebook's scroll,
 // unsaved cells). The tab menu's "Show terminal" swaps to the terminal that runs the server, and back.
+// A page beside its terminal (web_beside: opencode's own web UI, on the session its TUI shows) starts the other way
+// round: the terminal is shown until "Show page".
 (() => {
   const toolbar = document.querySelector('.phone-terminal-toolbar')
   if (!toolbar) return
@@ -21,10 +23,12 @@
 
   const frames = new Map()   // window id -> { url, frame, ready, timer, since, phase }
   const KEY = 'webTabsTerminal'
-  let terminalShown
-  try { terminalShown = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')) } catch { terminalShown = new Set() }
+  let flipped   // window ids that show the other view than the one they start with
+  try { flipped = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')) } catch { flipped = new Set() }
   let windows = []
   let shown = null   // window id whose page is on screen
+
+  const showsTerminal = id => flipped.has(id) !== Boolean(windows.find(window => window.id === id)?.web_beside)
 
   const prefix = url => url.match(/^\/apps\/[0-9]+\//)?.[0]
   const port = url => prefix(url)?.split('/')[2]
@@ -177,7 +181,7 @@
 
   function apply() {
     const active = windows.find(window => window.active)
-    const want = active?.web && !terminalShown.has(active.id) ? active.id : null
+    const want = active?.web && !showsTerminal(active.id) ? active.id : null
     for (const [id, entry] of frames) {
       if (entry.frame) entry.frame.hidden = id !== want
     }
@@ -213,24 +217,24 @@
     for (const [id, entry] of frames) {
       if (live.get(id) !== entry.url) drop(id)
     }
-    for (const id of terminalShown) {
-      if (!live.has(id)) terminalShown.delete(id)
+    for (const id of flipped) {
+      if (!live.has(id)) flipped.delete(id)
     }
     apply()
   })
 
   function remember() {
-    try { sessionStorage.setItem(KEY, JSON.stringify([...terminalShown])) } catch {}
+    try { sessionStorage.setItem(KEY, JSON.stringify([...flipped])) } catch {}
   }
 
   window.webTabs = {
-    showsTerminal: id => terminalShown.has(id),
+    showsTerminal,
     toggle(id) {
-      if (terminalShown.has(id)) terminalShown.delete(id)
-      else terminalShown.add(id)
+      if (flipped.has(id)) flipped.delete(id)
+      else flipped.add(id)
       remember()
       apply()
-      if (terminalShown.has(id)) document.querySelector('#terminal-container textarea')?.focus({ preventScroll: true })
+      if (showsTerminal(id)) document.querySelector('#terminal-container textarea')?.focus({ preventScroll: true })
     },
   }
 })()

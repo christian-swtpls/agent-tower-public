@@ -70,6 +70,26 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 | What a session knows | The hook answers `SessionStart` with `opencode_context.py`'s text, which the plugin puts in the system prompt: where it runs (tmux pane, `user-run` is the "interactive shell", `side-plan` the "side pane"), the guides above the repo (opencode stops at the repo's root) and Claude's memory indexes (the repo's and the workspace's). Skills come from `~/.claude/skills`; claude.ai skills whose tools opencode lacks are hidden (`CLAUDE_ONLY_SKILLS`; a `permission.skill` entry of the user's wins). |
 | Chrome guard | `tool.execute.before` asks `agent-tower hook --chrome-guard` and refuses navigating or closing a tab someone else opened. |
 
+## The page: opencode's own web UI beside the terminal
+
+An opencode tab has a second view. The terminal shows first; the tab menu's **Show page** (`V`) opens opencode's web UI
+on the same session, live both ways, and **Show terminal** goes back. The choice is kept per tab, per browser tab.
+
+- **Start.** The new-tab form, Resume and reopen run `agent-tower opencode …` (`opencode_launch.py`), which becomes
+  `opencode --port <free port> …` with a random `OPENCODE_SERVER_PASSWORD`. The TUI's own process then serves the web
+  UI and its API; there is no second server. A plain `opencode`, or one with a `--port` of your own, has no page.
+- **Under the Tower's address.** The web UI only works at the root of a site. `opencode_web.js`, started by the plugin
+  in opencode's process, serves it under `/apps/<port>/`: it puts the prefix into asset paths and Vite's preload path,
+  and a script that runs first prefixes the page's requests and sockets and hides the prefix from its router.
+- **Who gets in.** The plugin puts `/apps/<port>/?token=…` on the window as `@web`, with `@web_beside`. The token becomes
+  a cookie for that path only; without either the proxy answers 401. opencode's password never reaches the browser.
+- **Its tab bar.** opencode keeps its open tabs in localStorage, by address, which all pages in the Tower share. The
+  script keeps them per opencode instead, so no page works on a session that another process runs.
+- **A new opencode version** can change its built files: open a page and look before raising `OPENCODE_VERSION`. The
+  tests use a stand-in server and can't see such a change. If the page breaks, the terminal still works.
+- The page stays where you left it: switching sessions in the TUI doesn't move an open page, or the other way round.
+- A tab started before this needs one restart to get its page.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.

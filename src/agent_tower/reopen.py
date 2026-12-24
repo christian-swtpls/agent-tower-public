@@ -70,7 +70,7 @@ def tab_name(tab) -> str:
 
 def resume_command(tab) -> str:
     sid = tab["session_id"]
-    return {"codex": "codex resume", "opencode": "opencode -s"}.get(tool_of(tab), "claude --resume") + f" {sid}"
+    return {"codex": "codex resume", "opencode": "agent-tower opencode -s"}.get(tool_of(tab), "claude --resume") + f" {sid}"
 
 
 def open_now(conn) -> list[dict]:

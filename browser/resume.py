@@ -203,7 +203,7 @@ def tab_name(item: dict) -> str:
 
 
 def resume_command(item: dict) -> str:
-    return {"claude": "claude --resume", "codex": "codex resume", "opencode": "opencode -s"}[item["tool"]] + f" {item['id']}"
+    return {"claude": "claude --resume", "codex": "codex resume", "opencode": "agent-tower opencode -s"}[item["tool"]] + f" {item['id']}"
 
 
 MODEL = re.compile(r'"model"\s*:\s*"([^"<]+)"')   # skips Claude's "<synthetic>"

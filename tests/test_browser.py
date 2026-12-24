@@ -72,10 +72,10 @@ def test_new_opencode_tab_passes_its_name_to_the_tower_plugin(tmux):
     new_window = next(call for call in tmux if call[0] == "new-window")
     assert new_window[new_window.index("-n") + 1] == "it's mine"
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call]
-    assert typed[0][-1] == "AGENT_TOWER_TITLE='it'\"'\"'s mine' opencode"
+    assert typed[0][-1] == "AGENT_TOWER_TITLE='it'\"'\"'s mine' agent-tower opencode"
     tmux.clear()
     assert act({"action": "new", "window": "@1", "agent": "opencode"})[0] == HTTPStatus.OK
-    assert [call for call in tmux if "-l" in call][0][-1] == "opencode"
+    assert [call for call in tmux if "-l" in call][0][-1] == "agent-tower opencode"
 
 
 def test_opencode_takes_a_prompt_through_a_file(tmux, monkeypatch, tmp_path):
@@ -86,14 +86,14 @@ def test_opencode_takes_a_prompt_through_a_file(tmux, monkeypatch, tmp_path):
     assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": "Fix the feed cache\nand test it"})[0] \
         == HTTPStatus.OK
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call][0][-1]
-    assert typed.startswith("AGENT_TOWER_TITLE=fix-the-feed opencode --prompt=\"$(cat ")
+    assert typed.startswith("AGENT_TOWER_TITLE=fix-the-feed agent-tower opencode --prompt=\"$(cat ")
     prompt_file = next(tmp_path.iterdir())
     assert prompt_file.read_text() == "Fix the feed cache\nand test it" and str(prompt_file) in typed
 
 
 def test_command_builder_for_opencode():
-    assert window_bar.opencode_command() == "opencode"
-    assert window_bar.opencode_command("a b", '"$(cat f)"') == "AGENT_TOWER_TITLE='a b' opencode --prompt=\"$(cat f)\""
+    assert window_bar.opencode_command() == "agent-tower opencode"
+    assert window_bar.opencode_command("a b", '"$(cat f)"') == "AGENT_TOWER_TITLE='a b' agent-tower opencode --prompt=\"$(cat f)\""
 
 
 @pytest.fixture
@@ -133,7 +133,7 @@ def test_models_from_the_config_replace_the_list_and_broken_files_are_ignored(mo
 
 
 @pytest.mark.parametrize("agent,typed", [("claude", "claude --model sonnet -n x"), ("codex", "codex --model sonnet"),
-                                         ("opencode", "AGENT_TOWER_TITLE=x opencode --model sonnet")])
+                                         ("opencode", "AGENT_TOWER_TITLE=x agent-tower opencode --model sonnet")])
 def test_a_new_tab_starts_on_the_picked_model(tmux, monkeypatch, tmp_path, agent, typed):
     monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type(
         "T", (), {"start": lambda self: target(*args)})())
@@ -164,7 +164,7 @@ def test_an_opencode_prompt_starting_with_a_dash_stays_one_attached_value(tmux, 
     prompt = "- continue the work\n- then run the tests"
     assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": prompt})[0] == HTTPStatus.OK
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call][0][-1]
-    args = typed.split(" ", 2)[2]   # after "AGENT_TOWER_TITLE=... opencode"
+    args = typed.split(" ", 3)[3]   # after "AGENT_TOWER_TITLE=... agent-tower opencode"
     assert args.startswith("--prompt=") and " --prompt " not in typed
     # what the shell hands opencode: one argument, the whole prompt, attached to --prompt=
     argv = subprocess.run(["bash", "-c", f'printf "%s\\0" {args}'], capture_output=True, text=True).stdout.split("\0")[:-1]
@@ -1385,7 +1385,7 @@ def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):
     monkeypatch.setattr(resume, "OPENCODE_DB", path)
     assert [item["id"] for item in resume.opencode_sessions()] == ["ses_a1"]
     item = resume.find("opencode", "ses_a1")
-    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "opencode -s ses_a1")
+    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "agent-tower opencode -s ses_a1")
     assert resume.SESSION_ID.fullmatch("ses_a1") and not resume.SESSION_ID.fullmatch("ses_a1; rm")
 
 
@@ -1689,3 +1689,9 @@ def test_an_idle_tab_says_what_it_did_last_and_how_long_ago(monkeypatch):
     assert window_bar.tab_state("s", "@2")["last"] == ""          # working: the doing line says what runs
     assert window_bar.tab_state("s", "@3")["last"] == ""          # nothing done yet
     assert [window_bar.short_age(s) for s in (None, 30, 60, 7200, 200000)] == ["now", "now", "1m", "2h", "2d"]
+
+
+def test_a_page_beside_its_terminal_is_marked_in_the_web_column():
+    assert window_bar.web_page("/apps/41234/?token=ab beside") == {"web": "/apps/41234/?token=ab", "web_beside": True}
+    assert window_bar.web_page("/apps/41234/lab") == {"web": "/apps/41234/lab", "web_beside": False}
+    assert window_bar.web_page(" beside") == window_bar.web_page("//evil") == {"web": None, "web_beside": False}

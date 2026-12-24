@@ -715,7 +715,7 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{pane_current_command}\t#{@web}#{?@web_beside, beside,}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
                     "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
@@ -745,7 +745,7 @@ def windows(session, viewing=False):
                            cron=name.lstrip().startswith(CRON_CLOCKS),
                            # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
                            cron_by_hand=by_hand == "1",
-                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
+                           **web_page(web),
                            ungrouped=ungrouped == "1",
                            # Close with learnings: offered when the skill is installed; `closing` while it waits.
                            learnings=learnings, closing=closing == "1",
@@ -764,6 +764,15 @@ def windows(session, viewing=False):
 # keeps running the server, so closing the tab stops it. Any program can mark its own tab:
 #   tmux set-option -w -t "$TMUX_PANE" @web /apps/8899/
 WEB_PATH = re.compile(r"/apps/[1-9][0-9]{3,4}/[^\s\"'<>\\]*")
+
+def web_page(value):
+    """A window's page from its `@web` column. " beside" after it (the window's @web_beside option): the terminal shows
+    first and the page is the other view, as for opencode's own web UI (opencode_plugin.js)."""
+    path, _, beside = value.strip().partition(" ")
+    if not WEB_PATH.fullmatch(path):
+        return {"web": None, "web_beside": False}
+    return {"web": path, "web_beside": beside == "beside"}
+
 
 GROUP_COLORS = 5   # window-bar.css: .phone-tab-group-0 … -4
 TAB_COLORS = tuple(str(color) for color in range(GROUP_COLORS))   # values of a window's @tab_color, picked in its menu
@@ -1438,11 +1447,11 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
 
 
 def opencode_command(name=None, prompt_expr=None, model=None):
-    """The shell line that starts opencode: the name goes to the Tower's plugin, which titles the new session.
+    """The shell line that starts opencode with its web page (`agent-tower opencode`): the name goes to the Tower's plugin, which titles the new session.
 
     The prompt is attached (`--prompt=<text>`): opencode's argument parser reads a separate value that starts with
     "-" as flags, so a prompt like "- continue the work" would become an empty prompt plus --continue."""
-    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "opencode" + model_flag(model)
+    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "agent-tower opencode" + model_flag(model)
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
