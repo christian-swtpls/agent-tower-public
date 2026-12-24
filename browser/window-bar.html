@@ -64,6 +64,7 @@
   </form>
   <div class="phone-tab-confirm" hidden>
     <p>Closing this tab ends its processes if the window is linked only here, and closes the Chrome tabs its agents opened<span class="phone-tab-confirm-chrome"></span>.</p>
+    <p class="phone-tab-confirm-learn">Its agent saves what it learned first, then the tab closes.</p>
     <button type="button" class="phone-tab-danger" data-action="close-learnings" hidden>Close with learnings (it saves what it learned first)</button>
     <button type="button" class="phone-tab-danger" data-action="confirm">Close now</button>
   </div>
@@ -827,16 +828,33 @@
     confirmGroup.hidden = mode !== 'close-group'
     newForm.hidden = mode !== 'new'
     feedback.textContent = ''
+    menu.dataset.mode = mode
+    menu.dispatchEvent(new CustomEvent('tab-menu:mode', { detail: mode }))   // phone-bar.js draws the phone's sheet
   }
 
   // The tabs of `tab`'s group (a /delegate group), in the order shown; [] when it is in none.
   const groupOf = tab => tab?.group ? windows.filter(other => other.group === tab.group) : []
+
+  function showColors(tab) {
+    // The picked colour; in a group it is the whole group's, kept on its supervisor's tab ("no colour" there is automatic).
+    const colors = menu.querySelector('.phone-tab-colors')
+    const inGroup = Boolean(tab.group)
+    const picked = (inGroup ? windows.find(other => other.id === tab.group) : tab)?.color ?? null
+    colors.hidden = Boolean(tab.home)
+    colors.querySelector('span').textContent = inGroup ? 'Group colour' : 'Tab colour'
+    for (const swatch of colors.querySelectorAll('button'))
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.color === String(picked ?? '')))
+    const noColor = colors.querySelector('[data-color=""]')
+    noColor.setAttribute('aria-label', inGroup ? 'Automatic colour' : 'No colour')
+    noColor.title = noColor.getAttribute('aria-label') + ' (0)'
+  }
 
   function openMenu(id) {
     if (menu.open || switching || drag) return
     const index = windows.findIndex(window => window.id === id)
     if (index < 0) return
     menuId = id
+    delete menu.dataset.direct
     menu.querySelector('h2').textContent = TowerIcons.name(windows[index].name)
     // Phones have no hover, so the tab's model (its hover text on desktop) shows here too.
     const model = menu.querySelector('.phone-tab-model')
@@ -871,17 +889,7 @@
     webButton.hidden = !windows[index].web
     webButton.querySelector('span').textContent = window.webTabs?.showsTerminal(id) ? 'Show page' : 'Show terminal'
     const grouped = groupOf(windows[index])
-    // The picked colour; in a group it is the whole group's, kept on its supervisor's tab ("no colour" there is automatic).
-    const colors = menu.querySelector('.phone-tab-colors')
-    const inGroup = Boolean(windows[index].group)
-    const picked = (inGroup ? windows.find(tab => tab.id === windows[index].group) : windows[index])?.color ?? null
-    colors.hidden = Boolean(windows[index].home)
-    colors.querySelector('span').textContent = inGroup ? 'Group colour' : 'Tab colour'
-    for (const swatch of colors.querySelectorAll('button'))
-      swatch.setAttribute('aria-pressed', String(swatch.dataset.color === String(picked ?? '')))
-    const noColor = colors.querySelector('[data-color=""]')
-    noColor.setAttribute('aria-label', inGroup ? 'Automatic colour' : 'No colour')
-    noColor.title = noColor.getAttribute('aria-label') + ' (0)'
+    showColors(windows[index])
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
     foldButton.querySelector('span').textContent = collapsedGroups.has(windows[index].group) ? 'Show group' : 'Fold group'
@@ -890,6 +898,7 @@
     const closeGroup = menu.querySelector('[data-action="close-group"]')
     closeGroup.hidden = grouped.length < 1
     closeGroup.disabled = grouped.length >= windows.length
+    pushWhy = ''   // a failed try from last time
     refreshPushState()
     nameInput.value = windows[index].name
     // The Chrome tabs this tab's agents opened (chrome-window.js fills the section and the close warning).
@@ -901,6 +910,7 @@
     window.chromeTabs?.forTab(id, chromeSection, count => {
       if (menuId === id) chromeCount.textContent = count ? ` (${count} now)` : ''
     }, () => menu.close())
+    menu.dispatchEvent(new CustomEvent('tab-menu:tab', { detail: { id, group: grouped.length } }))
     setMenuMode('options')
     menu.showModal()
   }
@@ -915,6 +925,7 @@
     const where = menu.querySelector('.phone-tab-model')
     where.textContent = `After “${TowerIcons.name(active.name)}”, in its folder`
     where.hidden = false
+    menu.dataset.direct = '1'   // nothing to go back to
     options.querySelector('[data-action="new-form"]').click()
   }
   plus.addEventListener('click', openNewTab)
@@ -1132,6 +1143,8 @@
     if (!action) return
     if (action === 'cancel') {
       menu.close()
+    } else if (action === 'options') {
+      setMenuMode('options')   // back, on a phone
     } else if (action === 'rename') {
       setMenuMode('rename')
       nameInput.focus()
@@ -1767,7 +1780,12 @@
       clearStatusOf('error')
       const switched = action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')
       if (switched && menu.open) focusTerminalOnClose = true
-      if (menu.open) menu.close()
+      // On a phone the menu stays after a colour, to see it and pick another.
+      if (menu.open && action === 'color' && document.body.classList.contains('phone-compact')) {
+        const tab = windows.find(window => window.id === id)
+        if (tab) showColors(tab)
+        feedback.textContent = ''
+      } else if (menu.open) menu.close()
       else if (switched) focusTerminal()
       if (action === 'reorder') revealTab(id)
     } catch (error) {
@@ -2822,14 +2840,20 @@
   }
   let pushKey = null        // the Tower's key, fetched when the menu opens so a tap can subscribe straight away
   let pushOn = false
+  let pushWhy = ''          // why notifications can't be turned on here, or why the last try failed
   let pushChecked = false   // this page has re-registered its subscription with the Tower once
   let pushState = Promise.resolve()   // the queue of showPushState() runs
   function refreshPushState() {
     // One check at a time.
     pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
-      .then(() => window.syncBell?.())
+      .then(() => {
+        window.syncBell?.()
+        document.dispatchEvent(new Event('tower-push'))
+      })
     return pushState
   }
+  // For the phone's tab menu (phone-bar.js), which has a switch instead of the bell.
+  window.towerPush = { on: () => pushOn, why: () => pushWhy, usable: () => pushSupported, toggle: togglePush }
   async function fetchPushKey() {
     const response = await fetch('/push/key', { cache: 'no-store' })
     const data = await response.json().catch(() => ({}))
@@ -2862,6 +2886,8 @@
       if (isIOS && window.isSecureContext) {
         label.textContent = 'Notifications: add this page to the Home Screen first'
       }
+      pushWhy = isIOS && window.isSecureContext ? 'Add this page to the Home Screen first'
+        : window.isSecureContext ? 'Not supported in this browser' : 'Needs an https address'
       return
     }
     const registration = await swReady
@@ -2877,10 +2903,20 @@
       } catch (error) { console.warn('push refresh', error) }
     }
     pushOn = Boolean(subscription) && Notification.permission === 'granted'
+    if (pushOn) pushWhy = ''
+    else if (Notification.permission === 'denied') pushWhy = PUSH_BLOCKED
+    else if (pushWhy === PUSH_BLOCKED) pushWhy = ''   // allowed again since
     button.disabled = false
     label.textContent = pushOn ? 'Turn off notifications on this device' : 'Turn on notifications on this device'
   }
+  const PUSH_BLOCKED = 'Blocked in this browser\'s site settings'
+  function pushFailed(words) {
+    pushWhy = words
+    flash(words)
+    return refreshPushState()
+  }
   function togglePush() {
+    pushWhy = ''
     if (pushOn) return turnOffPush()
     // Ask before any await: Safari only shows the permission prompt straight from the tap.
     const asked = Notification.permission === 'granted' ? Promise.resolve('granted') : Notification.requestPermission()
@@ -2894,22 +2930,24 @@
       await existing.unsubscribe()
     }
     flash('Notifications off on this device')
-    refreshPushState()
+    return refreshPushState()
   }
   async function turnOnPush(asked) {
     const permission = await asked
-    if (permission !== 'granted') return flash('Notifications are blocked in this browser\'s site settings')
+    if (permission === 'default') return pushFailed('Allow notifications when the browser asks')
+    if (permission !== 'granted') return pushFailed(PUSH_BLOCKED)
     const registration = await swReady
-    if (!registration) return flash('Notifications are not available on this page')
+    if (!registration) return pushFailed('Notifications are not available on this page')
     try {
       const key = pushKey || await fetchPushKey()
       const data = await subscribeDevice(registration, await registration.pushManager.getSubscription(), key)
       pushChecked = true
-      flash(data.ok ? 'Notifications on: agents ping this device (try /pingme)' : (data.error || 'Could not subscribe'))
+      if (!data.ok) return pushFailed(data.error || 'Could not subscribe')
+      flash('Notifications on: agents ping this device (try /pingme)')
     } catch (error) {
-      flash('Could not turn on notifications: ' + error.message)
+      return pushFailed('Could not turn on notifications: ' + error.message)
     }
-    refreshPushState()
+    return refreshPushState()
   }
   // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
   refreshPushState()

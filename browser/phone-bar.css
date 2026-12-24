@@ -57,7 +57,7 @@ body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-le
 }
 .pb-count-badge.pb-long { background: #ff5c57; color: #2a0c0b; }
 .pb-count-badge[hidden] { display: none; }
-/* The voice mic and messages float at the bottom right instead of taking a strip; notifications stay on, so no bell. */
+/* The voice mic and messages float at the bottom right instead of taking a strip; the bell is a switch in the tab menu. */
 body.phone-compact .phone-status-row {
   position: fixed; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 5; max-width: calc(100vw - 24px);
   min-height: 48px; border: 1px solid #3c424c; border-radius: 24px; background: #272c34; box-shadow: 0 4px 14px #0008;
@@ -185,3 +185,126 @@ body.phone-compact .pb-banner:not([hidden]) {
 .pb-card.pb-color:not([aria-current]):not(.pb-state-needs):not(.pb-state-long-wait) .pb-card-head {
   background: color-mix(in srgb, var(--group) 22%, #272c34); box-shadow: inset 4px 0 0 var(--group);
 }
+
+/* The tab menu as a sheet from the bottom (phone-bar.js). Elsewhere it stays the box it was: the parts only the sheet has are hidden. */
+.pb-menu-head, .pb-menu-words { display: contents; }
+.phone-tab-menu .pb-menu-only, .phone-tab-confirm-learn { display: none; }
+body.phone-compact .phone-tab-menu[data-mode] {
+  width: 100vw; max-width: 100vw; max-height: calc(100dvh - 48px - var(--pb-keyboard, 0px)); margin: auto 0 0; bottom: var(--pb-keyboard, 0px);
+  padding: 0 0 max(16px, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 18px 18px 0 0; background: #1c2026;
+  font-size: 16px; overflow: hidden;
+}
+body.phone-compact .phone-tab-menu[data-mode][open] { display: flex; flex-direction: column; }
+@media (hover: none) { body.phone-compact .phone-tab-menu[data-mode] button:focus-visible { outline: none; } }
+/* Head: colour dot, name (tap to rename), state and model, ✕. */
+body.phone-compact .pb-menu-head {
+  flex: none; position: relative; display: flex; align-items: center; min-height: 64px; box-sizing: border-box; padding: 16px 8px 6px 20px; touch-action: none;
+}
+body.phone-compact .pb-menu-words { display: block; min-width: 0; }
+body.phone-compact .pb-menu-words h2 { margin: 0; font-size: 18px; line-height: 1.3; }
+body.phone-compact .phone-tab-menu .pb-menu-words .phone-tab-model { margin: 2px 0 0; color: #aeb6c2; opacity: 1; }
+body.phone-compact .pb-menu-grab { display: block; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 4px; border-radius: 2px; background: #5a616c; }
+body.phone-compact .pb-menu-dot.pb-color { display: block; flex: none; width: 10px; height: 10px; margin-right: 10px; border-radius: 50%; background: var(--group); }
+body.phone-compact .phone-tab-menu .pb-menu-head button {
+  flex: none; display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: #aeb6c2;
+}
+body.phone-compact .phone-tab-menu .pb-menu-head .pb-menu-x { margin-left: auto; }
+body.phone-compact .phone-tab-menu .pb-menu-head .pb-menu-back { margin-left: -14px; }
+body.phone-compact .phone-tab-menu:is([data-mode="options"], [data-direct]) .pb-menu-head .pb-menu-back,
+body.phone-compact .phone-tab-menu:not([data-mode="options"]) .pb-menu-head .pb-menu-pencil { display: none; }
+/* The list: plain rows with an icon. `order` groups them as on the sheet; the menu keeps its own order elsewhere. */
+body.phone-compact .phone-tab-menu .phone-tab-options:not([hidden]) {
+  display: flex; flex-direction: column; gap: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+body.phone-compact .phone-tab-options > * { flex: none; }
+body.phone-compact .phone-tab-options > button { order: 4; }
+body.phone-compact .phone-tab-options > button:not([hidden]) {
+  display: flex; align-items: center; justify-content: flex-start; gap: 14px; min-height: 52px; padding: 6px 20px;
+  border: 0; border-radius: 0; background: none; line-height: 1.3;
+}
+body.phone-compact .phone-tab-options > button:active { background: #272c34; }
+body.phone-compact .phone-tab-options > button > svg.ti { display: block; width: 22px; height: 22px; color: #aeb6c2; }
+body.phone-compact .phone-tab-options > button > span:first-of-type { flex: 1; min-width: 0; }
+body.phone-compact .phone-tab-options kbd, body.phone-compact .phone-tab-options > .phone-tab-section,
+body.phone-compact .phone-tab-options > :is([data-action="rename"], [data-action="drafts"], [data-action="score"], [data-action="dagu"], [data-action="notify"], [data-action="questions"]:not(.pb-ask)),
+body.phone-compact .phone-tab-menu > .phone-tab-cancel { display: none; }
+body.phone-compact .phone-tab-options > .pb-menu-pills { order: 0; }
+body.phone-compact .phone-tab-options > .phone-tab-colors { order: 1; }
+body.phone-compact .phone-tab-options > .pb-menu-line-top { order: 2; }
+body.phone-compact .phone-tab-options > :is([data-action="questions"], [data-action="keep-open"]) { order: 3; }
+body.phone-compact .phone-tab-options > .pb-menu-line-group { order: 5; }
+body.phone-compact .phone-tab-options > :is([data-action="fold-group"], [data-action="ungroup"], [data-action="regroup"]) { order: 6; }
+body.phone-compact .phone-tab-options > [data-action="close-group"] { order: 7; }
+body.phone-compact .phone-tab-options > .pb-menu-chrome { order: 8; }
+body.phone-compact .phone-tab-options > .phone-tab-chrome { order: 9; }
+body.phone-compact .phone-tab-options > .pb-menu-line-phone { order: 10; }
+body.phone-compact .phone-tab-options > .pb-menu-bell { order: 11; }
+body.phone-compact .phone-tab-options > .phone-tab-closing { order: 12; }
+body.phone-compact .pb-menu-line:not([hidden]) { display: block; height: 1px; margin: 6px 20px; background: #30353e; }
+body.phone-compact .phone-tab-options > button[data-note]::after { content: attr(data-note); color: #aeb6c2; font-size: 14px; }
+.pb-menu-note { color: #aeb6c2; font-size: 14px; }
+/* Pills: as those above the terminal. */
+body.phone-compact .pb-menu-pills:not([hidden]) { display: flex; gap: 8px; padding: 4px 20px 8px; overflow-x: auto; scrollbar-width: none; }
+.phone-tab-menu .pb-menu-pills button {
+  flex: none; width: auto; min-height: 40px; padding: 0 15px; border: 1px solid #5a616c; border-radius: 20px; background: none; color: #cdd3dc;
+  font: 500 14px system-ui, sans-serif; white-space: nowrap;
+}
+.phone-tab-menu .pb-menu-pills .pb-menu-pill-questions { border-color: #f5d547; background: #f5d547; color: #20291a; font-weight: 600; }
+/* Colours: a row of dots; only a group's row says what it colours. */
+body.phone-compact .phone-tab-menu .phone-tab-colors:not([hidden]) { flex-wrap: wrap; justify-content: space-between; padding: 0 10px; gap: 0; border: 0; background: none; }
+body.phone-compact .phone-tab-menu .phone-tab-colors span { position: absolute; clip-path: inset(50%); }
+body.phone-compact .phone-tab-menu .phone-tab-colors.pb-group span { position: static; clip-path: none; flex: 1 0 100%; padding: 0 10px; font-size: 13px; color: #aeb6c2; }
+body.phone-compact .phone-tab-menu .phone-tab-colors button { width: 46px; min-height: 48px; }
+body.phone-compact .phone-tab-menu .phone-tab-colors button::before { width: 24px; height: 24px; }
+/* Chrome tabs: folded until its row is tapped. */
+.pb-menu-chrome svg.ti-chev-down { transition: transform .15s; }
+.pb-menu-chrome[aria-expanded="true"] svg.ti-chev-down { transform: rotate(180deg); }
+body.phone-compact .phone-tab-options > .phone-tab-chrome:not(.pb-open) { display: none; }
+body.phone-compact .phone-tab-options > .phone-tab-chrome { gap: 0; margin: 0; padding: 0 8px 4px 56px; }
+body.phone-compact .phone-tab-chrome-head { order: 1; padding: 0; }
+body.phone-compact .phone-tab-chrome-head > span, body.phone-compact .phone-tab-chrome:not(.pb-many) .phone-tab-chrome-head { display: none; }
+body.phone-compact .phone-tab-menu .phone-tab-chrome button { min-height: 44px; padding: 0; font: 15px system-ui, sans-serif; }
+body.phone-compact .phone-tab-menu button.phone-tab-chrome-page { color: #cdd3dc; }
+body.phone-compact .phone-tab-menu button.phone-tab-chrome-close { flex: none; width: 48px; text-align: center; }
+body.phone-compact .phone-tab-menu button.phone-tab-chrome-all { color: #f4afab; }
+/* Notifications on this phone. */
+.pb-menu-bell small { display: block; font-size: 13px; color: #aeb6c2; }
+.pb-menu-bell small:empty { display: none; }
+.pb-menu-switch { flex: none; box-sizing: border-box; width: 46px; height: 28px; padding: 3px; border-radius: 14px; background: #4a515c; transition: background .15s; }
+.pb-menu-switch::before { content: ""; display: block; width: 22px; height: 22px; border-radius: 50%; background: #eaedf2; transition: transform .15s; }
+.pb-menu-bell[aria-checked="true"] .pb-menu-switch { background: #cfed94; }
+.pb-menu-bell[aria-checked="true"] .pb-menu-switch::before { background: #20291a; transform: translateX(18px); }
+.pb-menu-bell[aria-disabled="true"] .pb-menu-switch { opacity: .4; }
+/* Closing: two buttons side by side that stay in sight while the list scrolls, and the question in their place. */
+body.phone-compact .phone-tab-closing { position: sticky; bottom: 0; flex-direction: row; gap: 10px; margin: 0; padding: 10px 20px 0; background: #1c2026; }
+body.phone-compact .phone-tab-menu :is(.phone-tab-closing, .phone-tab-confirm) button:not([hidden]) {
+  display: block; flex: 1 1 auto; width: auto; min-height: 48px; padding: 0 12px; border-radius: 10px; text-align: center; font: 600 15px system-ui, sans-serif;
+}
+body.phone-compact .phone-tab-closing [data-action="close-learnings"] { color: #eaedf2; }
+body.phone-compact .phone-tab-closing [data-action="close"] { border-color: #6a3a36; background: #33211f; }
+body.phone-compact .phone-tab-confirm:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; min-height: 0; overflow-y: auto; padding: 4px 20px 0; }
+body.phone-compact .phone-tab-confirm > :is(p, ul) { flex: 1 0 100%; box-sizing: border-box; margin: 0; font-size: 15px; line-height: 1.4; color: #cdd3dc; }
+body.phone-compact .phone-tab-menu .phone-tab-confirm :is([data-action="confirm"], [data-action="confirm-group"]),
+body.phone-compact .phone-tab-menu[data-ask="learn"] .phone-tab-confirm [data-action="close-learnings"] { border-color: #e5534b; background: #e5534b; color: #1a0d0c; }
+body.phone-compact .phone-tab-menu[data-ask="learn"] .phone-tab-confirm:not(.phone-tab-confirm-group) > :is(p:first-child, [data-action="confirm"]),
+body.phone-compact .phone-tab-menu[data-ask="close"] .phone-tab-confirm [data-action="close-learnings"] { display: none; }
+body.phone-compact .phone-tab-menu[data-ask="learn"] .phone-tab-confirm-learn { display: block; }
+body.phone-compact .phone-tab-menu[data-ask="either"] .phone-tab-confirm [data-action="close-learnings"]:not([hidden]) { order: -1; flex-basis: 100%; }
+body.phone-compact .phone-tab-menu[data-ask="either"] .phone-tab-confirm > p { order: -2; }
+/* Rename and new tab. */
+body.phone-compact .phone-tab-rename:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 20px 0; }
+body.phone-compact .phone-tab-rename label { position: absolute; clip-path: inset(50%); }
+body.phone-compact .phone-tab-rename input { flex: 1; min-width: 0; min-height: 48px; font-size: 16px; }
+body.phone-compact .phone-tab-menu .phone-tab-rename button { width: auto; padding: 0 18px; }
+body.phone-compact .phone-tab-new:not([hidden]) { min-height: 0; overflow-y: auto; padding: 4px 20px 0; }
+body.phone-compact .phone-tab-new textarea { min-height: 58px; font-size: 16px; }
+body.phone-compact .phone-tab-menu[data-mode="new"] .pb-menu-dot { display: none; }
+body.phone-compact .phone-tab-menu .phone-tab-models button { min-height: 44px; padding: 4px 10px; }
+body.phone-compact .phone-tab-menu .phone-tab-new > [type="submit"] { position: sticky; bottom: 0; min-height: 48px; text-align: center; }
+body.phone-compact .phone-tab-menu :is(.phone-tab-rename, .phone-tab-new) > [type="submit"] { border-color: #cfed94; border-radius: 10px; background: #cfed94; color: #20291a; font-weight: 600; }
+body.phone-compact .phone-tab-menu[data-mode] > .phone-tab-menu-status { margin: 10px 20px 0; }
+@media (prefers-reduced-motion: no-preference) {
+  body.phone-compact .phone-tab-menu[data-mode][open] { animation: pb-sheet-up .18s ease-out; }
+  @keyframes pb-sheet-up { from { transform: translateY(40px); opacity: 0; } }
+}
+@media (prefers-reduced-motion: reduce) { .pb-menu-switch, .pb-menu-switch::before, .pb-menu-chrome svg.ti-chev-down { transition: none; } }
