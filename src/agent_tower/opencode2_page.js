@@ -71,6 +71,23 @@ const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset
 @media (max-width:767px){iframe{--crop:133px}#tools{right:auto;left:192px;bottom:5px}}</style>
 <iframe title="OpenCode" allow="clipboard-read; clipboard-write; microphone" src="${prefix}/?${query.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe><script src="${prefix}/__tower/tools.js"></script></html>`
 
+// Always dark: OpenCode's "system" appearance follows prefers-color-scheme, so the page is told the system is dark, and
+// its boot screen gets theme=dark. Runs in OpenCode's page before its own scripts (page() below).
+const DARK = `(() => {
+  const real = window.matchMedia.bind(window)
+  window.matchMedia = (q) => {
+    const m = /prefers-color-scheme:\\s*(dark|light)/.exec(String(q))
+    if (!m) return real(q)
+    const mql = real(m[1] === "dark" ? "all" : "not all")
+    return new Proxy(mql, { get: (t, k) => k === "media" ? String(q) : typeof t[k] === "function" ? t[k].bind(t) : t[k] })
+  }
+  const u = new URL(location.href)
+  if (!u.searchParams.has("theme")) { u.searchParams.set("theme", "dark"); history.replaceState(history.state, "", u) }
+  document.documentElement.dataset.scheme = "dark"
+  document.documentElement.style.colorScheme = "dark"
+})()
+`
+
 // startPage({ target, password, secret }) -> { port, path, close }
 export async function startPage({ target, password, secret, assetsPort = ASSETS_PORT }) {
   const token = randomBytes(16).toString("hex")
@@ -125,6 +142,25 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
     } catch { return send(502, {}) }
   }
 
+  // OpenCode's own page, with DARK loaded before anything of its own.
+  function page(path, headers, res) {
+    delete headers["accept-encoding"]
+    const up = request({ hostname: upstream.hostname, port: upstream.port, path, headers }, (answer) => {
+      const chunks = []
+      answer.on("data", (c) => chunks.push(c))
+      answer.on("error", () => res.destroy())
+      answer.on("end", () => {
+        const out = { ...answer.headers, "cache-control": "no-store" }
+        for (const name of ["connection", "keep-alive", "transfer-encoding", "content-length", "etag"]) delete out[name]
+        const body = Buffer.concat(chunks).toString()
+        res.writeHead(answer.statusCode, out).end(String(out["content-type"] ?? "").startsWith("text/html")
+          ? body.replace(/<meta charset="utf-8">/i, (m) => `${m}<script src="__tower/dark.js"></script>`) : body)
+      })
+    })
+    up.on("error", () => { if (res.headersSent) res.destroy(); else res.writeHead(502).end() })
+    up.end()
+  }
+
   const server = createServer(async (req, res) => {
     const url = parse(req)
     if (!url) return res.writeHead(404).end()
@@ -147,6 +183,10 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
         : asset(req, res, path)
     }
     if (req.method === "GET" && /\.(js|css)\?v=[\w-]+$/.test(path)) return asset(req, res, path)
+    if (at === "/__tower/dark.js") {
+      return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" }).end(DARK)
+    }
+    if (req.method === "GET" && at === "/") return page(path, headers, res)
     const up = request({ hostname: upstream.hostname, port: upstream.port, method: req.method, path, headers }, (answer) => {
       const out = { ...answer.headers }
       for (const name of ["connection", "keep-alive", "transfer-encoding"]) delete out[name]
