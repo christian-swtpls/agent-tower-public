@@ -14,9 +14,9 @@ const WATCH_S = 120         // a session no panel or pill drew for this long is 
 const MAX_QUESTIONS = 20    // questions.py MAX_QUESTIONS: one text field each
 const MAX_DRAFTS = 10
 
-const H = Object.freeze({ size: 14, weight: "semibold" })
-const WEAK = Object.freeze({ size: 12, color: "text-weak" })
-const BODY = Object.freeze({ size: 13 })
+const H = Object.freeze({ size: 14, weight: "semibold", wrap: true, shrink: true })
+const WEAK = Object.freeze({ size: 12, color: "text-weak", wrap: true, shrink: true })
+const BODY = Object.freeze({ size: 13, wrap: true, shrink: true })
 const COL = Object.freeze({ w: "full", pad: 16, gap: 12 })
 const CARD = Object.freeze({ w: "full", gap: 8, pad: 12, fill: "surface-1" })
 const ROW = Object.freeze({ gap: 6 })
@@ -386,7 +386,9 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view, props) => {
       const e = stateOf(props.sessionId)
       const fieldsVersion = editorsOf(id).map((f) => f.Version()).join(".")
-      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () => draw(props.sessionId, e, props))
+      // As wide as the dock and no wider: a column sized to its longest line never wraps it.
+      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () =>
+        ui.box({ w: props.width || "full", maxW: props.width || undefined }, [draw(props.sessionId, e, props)]))
     },
   })
   panel("questions", "Questions", "question", 1, questionsView)
