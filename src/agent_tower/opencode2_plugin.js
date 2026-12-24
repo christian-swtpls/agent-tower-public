@@ -10,6 +10,7 @@
 //   session.created / renamed        -> session.created / session.updated
 //   permission.asked / replied       -> the same (action, resources -> permission, patterns)
 //   form.created                     -> question.asked
+//   form.replied / form.cancelled    -> question.replied / question.rejected
 //   session.text.ended               -> the assistant's latest text
 //   session.execution.succeeded      -> session.idle; .failed too, with the error as its last words
 //   session.execution.interrupted    -> session.error (aborted), when the user did it
@@ -70,6 +71,10 @@ async function connect(ctx, tower) {
         return event("question.asked", { sessionID: form.sessionID,
           questions: [{ question: field.description || field.title || field.label || form.title }] })
       }
+      case "form.replied":
+      case "form.cancelled":
+        if (!String(sessionID).startsWith("ses")) return
+        return event(type === "form.replied" ? "question.replied" : "question.rejected", { sessionID, requestID: data.id })
       case "session.execution.failed":
         await say(sessionID, `Failed: ${data.error?.message ?? "unknown error"}`)
         return event("session.idle", { sessionID })

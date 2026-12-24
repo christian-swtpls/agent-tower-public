@@ -127,6 +127,8 @@ def on_hook(conn: sqlite3.Connection, key: str, ev: str, p: dict, ts: float, *, 
             _open_prompt(conn, key, "permission", SUBAGENT_PERMISSION + (msg or "a tool"), ts, None)
         elif nt == "permission_answered":
             resolve(conn, key, ts, ("permission",))
+        elif nt == "question_answered":   # opencode: a question (a form in OpenCode 2) was answered or dismissed
+            resolve(conn, key, ts, ("question",))
     elif ev == "PreToolUse" and tool in INPUT_TOOLS:
         _open_prompt(conn, key, "question", _question_text(tool, p.get("tool_input")), ts, tool)
     elif ev in ("PostToolUse", "PostToolUseFailure"):

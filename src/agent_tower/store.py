@@ -335,7 +335,7 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
                 f = {"status": "idle", "observed_wait": "user (idle)"}
             elif nt == "subagent_permission":   # opencode: a subagent's prompt blocks the whole session
                 f = {"status": "waiting", "observed_wait": f"permission (subagent): {msg}"}
-            elif nt == "permission_answered":   # ... and it was answered in the TUI
+            elif nt in ("permission_answered", "question_answered"):   # ... and it was answered in the TUI
                 f = {"status": "working", "observed_wait": None}
         elif ev == "SubagentStart":
             pass  # ensure_agent above created it as working
