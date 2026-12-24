@@ -92,6 +92,20 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - The page stays where you left it: switching sessions in the TUI doesn't move an open page, or the other way round.
 - A tab started before this needs one restart to get its page.
 
+## OpenCode 2 (trial of 24 Dec 2026, CLI 2.6.7; not in the Tower yet)
+
+- **Claude plan.** Its Claude Agent provider runs the installed Claude Code with its own login: `opencode auth login
+  claude-agent`, then models `claude-agent/opus`, `/sonnet`, `/haiku`, `/fable`. Right after connecting, the model list
+  took about 8 s to load, and a prompt before that failed with "Model unavailable".
+- **Start.** `OPENCODE_PASSWORD=… opencode serve --hostname 127.0.0.1 --port N`, and the TUI as `opencode --server
+  http://127.0.0.1:N -s <id>` with the same variable. Without a password of its own it prints a generated one.
+- **Page.** The web UI is WebAssembly on a canvas. It loads by relative paths and runs under `/apps/<port>/` as it is;
+  `?session=<id>` opens a session. The proxy only has to strip the prefix, add the password and check the token.
+- **Its bars** can't be hidden by CSS, and there is no setting. In the trial the page sat in a frame taller than its
+  window and pushed up: 44 px when wide (tab row), 133 px below 768 px (tab row, Session | Changes, project).
+- **To port.** V1 plugins don't run in V2, so `opencode_plugin.js` needs rewriting. V2 no longer asks before leaving the
+  project folder; `{"action": "external_directory", "resource": "*", "effect": "ask"}` in `permissions` restores it.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
