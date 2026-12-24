@@ -983,8 +983,8 @@ def tab_state(session, window):
             "agent": any(f.get("state") != "dead" for f in found),
             "keys": [f["key"] for f in found if f["unread"]]} | (
         # OpenCode's page shows them in its dock: the state and line stay, the panels and pills go.
-        dict.fromkeys(("questions", "drafts", "score", "dagu", "signin")) if dock_shown() & {f["key"] for f in found}
-        else {})
+        {**dict.fromkeys(("questions", "drafts", "score", "dagu", "signin")), "dock": True}
+        if dock_shown() & {f["key"] for f in found} else {})
 
 
 _signin_qr_cache: dict[str, bytes] = {}
