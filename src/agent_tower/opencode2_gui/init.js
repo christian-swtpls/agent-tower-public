@@ -1,6 +1,7 @@
-// The Tower's side panels in OpenCode 2's own dock: Questions (ask_user), Message drafts (draft_message) and Plan
-// (side-plan), drawn by OpenCode itself, beside the session on a wide page and in its Session / More switcher on a
-// phone. A pill above the message box says when questions or drafts wait, and opens their panel.
+// The Tower's side panels in OpenCode 2's own dock: Questions (ask_user), Message drafts (draft_message), Plan
+// (side-plan), and while there is one, a Sign-in (agent-tower qr), the session's Dagu runs and its Score, drawn by
+// OpenCode itself, beside the session on a wide page and in its More menu on a phone. Pills above the message box say
+// what waits for the user, and open its panel.
 //
 // The data comes from the Tower through the Tower's server plugin (opencode2_plugin.js, DOCK_RPC), which runs
 // `agent-tower dock state|act SESSION` (dock.py): this file only draws and passes on what the user did. It runs in
@@ -256,24 +257,123 @@ module.exports = plugin.defineWindow((ctx) => {
     ].filter(Boolean))
   }
 
+  // ---------------------------------------------------------------- Sign-in
+
+  const codeFields = new Map()   // pane -> editor for a pasted code
+  const sNote = new Map()
+  const codeField = (pane) => {
+    if (!codeFields.has(pane)) {
+      const f = ctx.CreateEditor("")
+      f.Changed.Connect(() => changed.Fire())
+      codeFields.set(pane, f)
+    }
+    return codeFields.get(pane)
+  }
+  async function signinAct(sid, pane, action, text) {
+    sNote.set(pane, "…")
+    changed.Fire()
+    const answer = await act(sid, { panel: "signin", action, pane, text })
+    sNote.set(pane, answer.text || "")
+    if (answer.ok && action === "paste") codeField(pane).SetText("")
+    changed.Fire()
+  }
+
+  function signinView(sid, e) {
+    const list = e?.data?.signins ?? []
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!list.length) return ui.col(COL, [ui.text("No sign-in waiting in this session.", WEAK)])
+    return ui.col(COL, list.map((s) => ui.col(CARD, { key: `si${s.pane}` }, [
+      ui.text(s.caption || "Sign in", H),
+      ui.markdown({ source: `[Open the sign-in page](${s.url})`, size: "small" }),
+      s.code ? ui.text(`Code: ${s.code}`, { size: 16, weight: "semibold", selectable: true }) : null,
+      s.hint ? ui.text(s.hint, WEAK) : null,
+      s.paste ? ui.field({ key: `code${s.pane}`, w: "full", editor: codeField(s.pane), placeholder: "Paste the code from the page…" })
+        : null,
+      ui.row(ROW, [
+        s.paste ? ui.button({ key: `send${s.pane}`, text: "Send code", variant: "primary", size: "small",
+          onPress: () => signinAct(sid, s.pane, "paste", codeField(s.pane).Text()) }) : null,
+        ui.button({ key: `cancel${s.pane}`, text: "Cancel sign-in", variant: "ghost", size: "small",
+          onPress: () => signinAct(sid, s.pane, "cancel") }),
+      ].filter(Boolean)),
+      sNote.get(s.pane) ? ui.text(sNote.get(s.pane), WEAK) : null,
+    ].filter(Boolean))))
+  }
+
+  // ---------------------------------------------------------------- Dagu
+
+  const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
+    error: "status-danger", succeeded: "status-success" }
+  function daguView(sid, e) {
+    const runs = e?.data?.dagu ?? []
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!runs.length) return ui.col(COL, [ui.text("No Dagu runs beside this session.", WEAK)])
+    return ui.col(COL, runs.map((r) => ui.col(CARD, { key: `dg${r.id}` }, [
+      ui.row({ gap: 8, w: "full" }, [
+        ui.text(r.name, H, { grow: 1, shrink: true }),
+        ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
+        r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
+          onPress: () => simple(sid, "dagu", "dismiss", r.id) }) : null,
+      ].filter(Boolean)),
+      r.total ? ui.text(`${r.done ?? 0} of ${r.total} steps done${r.step ? ` · ${r.step}` : ""}`, WEAK) : null,
+      r.state === "waiting" ? ui.text("Waits for you: approve or answer it in Dagu's page.", BODY) : null,
+      ui.markdown({ source: `[Open in Dagu](${r.path})`, size: "small" }),   // /apps/<port>/…: the page's own origin
+    ].filter(Boolean))))
+  }
+
+  // ---------------------------------------------------------------- Score
+
+  const signed = (n) => (n > 0 ? `+${n}` : `${n}`)
+  function scoreView(sid, e) {
+    const sc = e?.data?.score
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!sc) return ui.col(COL, [ui.text("This session is not scored.", WEAK)])
+    return ui.col(COL, [
+      ui.row({ gap: 10 }, [
+        ui.text(`${sc.total}`, { size: 28, weight: "semibold" }),
+        ui.text(`${signed(sc.delta24h)} in 24 h`, { size: 13, color: sc.delta24h < 0 ? "status-danger" : "text-weak" }),
+      ]),
+      !sc.beat ? ui.text("No current beat: −10 until there is one.", WEAK, { color: "status-danger" }) : null,
+      sc.idle ? ui.text(`${sc.idle} idle steps`, WEAK) : null,
+      ...sc.groups.map((g, gi) => ui.col({ gap: 6, w: "full" }, { key: `g${gi}` }, [
+        ui.text(g.title, { size: 12, weight: "semibold", color: "text-weak" }),
+        ...g.cards.map((c, ci) => ui.col(CARD, { key: `c${gi}-${ci}` }, [
+          ui.row({ gap: 8, w: "full" }, [
+            c.url ? ui.markdown({ source: `[${c.name}](${c.url})`, size: "small", grow: 1 }) : ui.text(c.name, BODY, { grow: 1 }),
+            ui.text(c.score == null ? "–" : `${c.score}`, { size: 13, weight: "semibold", color: c.low ? "status-danger" : "text-base" }),
+          ]),
+          c.next ? ui.text(`Next: ${c.next}`, WEAK) : null,
+          c.waiting ? ui.text(`Waiting: ${c.waiting}`, WEAK) : null,
+          c.hint ? ui.text(c.hint, WEAK) : null,
+        ].filter(Boolean))),
+      ])),
+    ].filter(Boolean))
+  }
+
   // ---------------------------------------------------------------- Panels and pills
 
-  const panel = (id, title, icon, order, draw) => ctx.AddPanel({
+  const editorsOf = (id) => id === "questions" ? fields : id === "drafts" ? draftFields : id === "signin" ? [...codeFields.values()] : []
+  // has(data): offered only while it has something (sign-in, Dagu, score); without it, always.
+  const panel = (id, title, icon, order, draw, has) => ctx.AddPanel({
     id, title, icon, order,
     mobile: { title, order: 50 + order, kind: "menu", icon },
+    enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
       const e = stateOf(props.sessionId)
-      const fieldsVersion = (id === "questions" ? fields : id === "drafts" ? draftFields : []).map((f) => f.Version()).join(".")
+      const fieldsVersion = editorsOf(id).map((f) => f.Version()).join(".")
       return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () => draw(props.sessionId, e))
     },
   })
   panel("questions", "Questions", "question", 1, questionsView)
   panel("drafts", "Message drafts", "draft", 2, draftsView)
   panel("plan", "Plan", "plan", 3, planView)
+  panel("signin", "Sign-in", "key", 4, signinView, (d) => d.signins?.length)
+  panel("dagu", "Dagu", "flow", 5, daguView, (d) => d.dagu?.length)
+  panel("score", "Score", "score", 6, scoreView, (d) => d.score)
 
   const open = (id) => Layout.OpenPanel(id)
+  const narrow = () => { try { return Boolean(Layout.Narrow?.()) } catch { return false } }   // a phone: short pill labels
   ctx.AddComposerPill({
-    id: "questions", order: 1,
+    id: "questions", order: 3,
     show: (props) => {
       const set = stateOf(props.sessionId)?.data?.questions
       if (!set) return null
@@ -284,11 +384,52 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => open("questions"),
   })
   ctx.AddComposerPill({
-    id: "drafts", order: 2,
+    id: "drafts", order: 4,
     show: (props) => {
       const n = stateOf(props.sessionId)?.data?.drafts?.length ?? 0
       return n ? { label: `${n} message draft${n === 1 ? "" : "s"}`, tone: "accent", icon: "draft" } : null
     },
     run: () => open("drafts"),
+  })
+  ctx.AddComposerPill({
+    id: "signin", order: 2,
+    show: (props) => {
+      const n = stateOf(props.sessionId)?.data?.signins?.length ?? 0
+      return n ? { label: n === 1 ? "Sign-in waiting" : `${n} sign-ins waiting`, tone: "warning", icon: "key" } : null
+    },
+    run: () => open("signin"),
+  })
+  ctx.AddComposerPill({
+    id: "dagu", order: 5,
+    show: (props) => {
+      const runs = stateOf(props.sessionId)?.data?.dagu ?? []
+      const waits = runs.find((r) => r.state === "waiting")
+      const failed = runs.find((r) => DAGU_TONE[r.state] === "status-danger")
+      if (waits) return { label: narrow() ? "Dagu" : "Dagu waits for you", title: `${waits.name} waits for you`, tone: "warning", icon: "flow" }
+      if (failed) return { label: `Dagu run ${failed.state}`, title: `${failed.name} ${failed.state}`, tone: "danger", icon: "flow" }
+      const going = runs.filter((r) => !r.ended).length
+      return going ? { label: `Dagu: ${going} running`, tone: "accent", icon: "flow" } : null
+    },
+    run: () => open("dagu"),
+  })
+  ctx.AddComposerPill({
+    id: "score", order: 6,
+    show: (props) => {
+      const sc = stateOf(props.sessionId)?.data?.score
+      return sc ? { label: narrow() ? `${sc.total}` : `Score ${sc.total}`, title: `Score ${sc.total}, ${signed(sc.delta24h)} in 24 h`, tone: sc.delta24h < 0 ? "danger" : "success", icon: "score" }
+        : null
+    },
+    run: () => open("score"),
+  })
+  // What the agent waits for, when no question set or sign-in already says it.
+  ctx.AddComposerPill({
+    id: "needs", order: 1,
+    show: (props) => {
+      const d = stateOf(props.sessionId)?.data
+      if (!d?.needs || d.questions?.state === "open" || d.signins?.length) return null
+      const text = d.needs.length > 40 ? `${d.needs.slice(0, 39)}…` : d.needs
+      return { label: narrow() ? "Needs you" : `Needs you: ${text}`, title: `Needs you: ${d.needs}`, tone: "warning", icon: "bell" }
+    },
+    run: () => open("plan"),
   })
 })

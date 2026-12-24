@@ -3,12 +3,13 @@
 import json
 import shutil
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from conftest import hook
 
-from agent_tower import dock, drafts, opencode2, plan, questions, store
+from agent_tower import dagu, dock, drafts, opencode2, plan, questions, store, tabs
 
 NODE = shutil.which("node")
 SRC = Path(__file__).parent.parent / "src" / "agent_tower"
@@ -54,6 +55,92 @@ def test_actions_reach_the_tower_for_this_sessions_items_only(conn, spawned):
     assert questions.load(conn, set_id)["state"] == "answered" and calls
     assert dock.act(conn, "s1", {"panel": "drafts", "action": "done", "id": draft})["ok"]
     assert dock.state(conn, "s1")["drafts"] == []
+
+
+@pytest.fixture
+def tab(conn, monkeypatch):
+    """Session s1 runs in pane %5 of window @2; pane %8 there asks for the user and shows a sign-in, as does %9 out of
+    sight for @2; %6 in another window has a sign-in of its own."""
+    store.ingest_hook(conn, hook("SessionStart"), ctx={"tmux_pane": "%5"}, ts=1)
+    signin = json.dumps({"url": "https://accounts.example/device", "caption": "gcloud", "code": "AB-12", "paste": True})
+    away = json.dumps({"url": "https://sso.example/", "window": "@2"})
+    rows = {"%5": ("@2", "", ""), "%8": ("@2", "paste the code", signin), "%9": ("@7", "", away),
+            "%6": ("@3", "", signin)}
+    calls = []
+
+    def tmux(*args):
+        if args[0] == "display":
+            return "@2\n" if args[-2] == "%5" else ""
+        if args[0] == "list-panes":
+            return "".join(f"{p}\t{w}\t{t}\t{r}\n" for p, (w, t, r) in rows.items())
+        calls.append(args)
+        return ""
+    monkeypatch.setattr(tabs, "tmux", tmux)
+    return calls
+
+
+def test_state_has_what_the_tab_waits_for_and_its_signins(conn, tab):
+    s = dock.state(conn, "s1")
+    assert s["needs"] == "paste the code"
+    assert [(x["pane"], x.get("caption"), x["paste"]) for x in s["signins"]] == [("%8", "gcloud", True),
+                                                                                 ("%9", None, False)]
+    assert dock.state(conn, "s2")["signins"] == [] and dock.state(conn, "s2")["needs"] is None
+
+
+def test_needs_falls_back_to_the_blocker_then_what_the_agent_waits_for(conn):
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    conn.execute("UPDATE agents SET waiting_for='your go' WHERE key='s1'")
+    assert dock.state(conn, "s1")["needs"] == "your go"
+    conn.execute("INSERT INTO blockers(agent_key, description, created_at) VALUES ('s1', 'prod creds', 2)")
+    assert dock.state(conn, "s1")["needs"] == "prod creds"
+
+
+def test_signin_actions_type_only_into_this_sessions_signin(conn, tab):
+    paste = {"panel": "signin", "action": "paste", "pane": "%8"}
+    assert dock.act(conn, "s1", {**paste, "text": " 4/0Ab\ncd "})["ok"]
+    assert tab == [("send-keys", "-t", "%8", "-l", "4/0Abcd"), ("send-keys", "-t", "%8", "Enter")]
+    tab.clear()
+    assert not dock.act(conn, "s1", {**paste, "text": "a\x03b"})["ok"]
+    assert not dock.act(conn, "s1", {**paste, "pane": "%9", "text": "x"})["ok"]    # that one reads no code
+    assert dock.act(conn, "s1", {**paste, "pane": "%6", "text": "x"})["gone"]     # another tab's
+    assert dock.act(conn, "s2", {**paste, "text": "x"})["gone"]
+    assert not dock.act(conn, "s1", {**paste, "pane": "%8; ls", "text": "x"})["ok"]
+    assert tab == []
+    assert dock.act(conn, "s1", {"panel": "signin", "action": "cancel", "pane": "%9"})["ok"]
+    assert tab == [("send-keys", "-t", "%9", "C-c")]
+
+
+def test_dagu_runs_beside_the_session_and_putting_one_away(conn, cfg, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_DAGU_URL", "http://127.0.0.1:18095/apps/18095")
+    with closing(dagu.store_in(cfg.home)) as own:
+        for dag, state in (("deploy", "waiting"), ("health", "failed")):
+            own.execute("INSERT INTO dagu_panels(session_key,dag,opened_at,run_id,state,total,done,step,params) "
+                        "VALUES ('s1',?,1,'r',?,4,2,'approve','ENV=prod')", (dag, state))
+    runs = dock.state(conn, "s1", cfg.home)["dagu"]
+    assert [(r["name"], r["state"], r["ended"]) for r in runs] == [("deploy ENV=prod", "waiting", False),
+                                                                    ("health ENV=prod", "failed", True)]
+    assert runs[0]["path"] == "/apps/18095/dags/deploy"
+    assert not dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["ok"]
+    assert dock.act(conn, "s2", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["gone"]
+    assert dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["ok"]
+    assert [r["name"] for r in dock.state(conn, "s1", cfg.home)["dagu"]] == ["deploy ENV=prod"]
+
+
+def test_score_comes_from_the_projects_state_file(conn, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert dock.state(conn, "s1")["score"] is None
+    (tmp_path / "state/lola-objective").mkdir(parents=True)
+    (tmp_path / "state/lola-objective/s1.json").write_text(json.dumps(
+        {"cards": {"CHR-1": {"score": 40, "col": "Building", "next": "wire it"}}, "beat": True, "idle_steps": 2}))
+    sc = dock.state(conn, "s1")["score"]
+    assert sc["total"] == 38 and sc["groups"][0]["cards"][0]["next"] == "wire it"
+
+
+def test_a_state_call_marks_the_session_shown_in_the_dock(tmp_path):
+    dock.seen(tmp_path, "ses_a", now=100)
+    dock.seen(tmp_path, "ses_b", now=50)
+    assert dock.shown(tmp_path, now=110) == {"ses_a"}
+    assert dock.shown(tmp_path / "none", now=110) == set()
 
 
 def test_the_config_names_the_dock_plugin_once_at_this_installs_path(tmp_path):
@@ -108,7 +195,7 @@ const editor = (t) => { const s = signal(); return { Text: () => t, SetText: (x)
 const ctx = {
   GetService: (n) => n === "Server"
     ? { RpcAsync: async (id, method, input) => { rpc.push([id, method, input]); return { ok: true, json: { output: answers[method] } } } }
-    : { OpenPanel: (id) => opened.push(id) },
+    : { OpenPanel: (id) => opened.push(id), Narrow: () => false },
   CreateSignal: signal, CreateEditor: editor,
   AddPanel: (spec) => { panels[spec.id] = spec }, AddComposerPill: (spec) => { pills[spec.id] = spec },
 }
@@ -127,6 +214,7 @@ const text = (n) => JSON.stringify(n)
   await Promise.all(tasks)
   const out = {
     panels: Object.fromEntries(Object.entries(panels).map(([id, p]) => [id, { mobile: p.mobile, body: text(p.render(view, props)) }])),
+    enabled: Object.fromEntries(Object.entries(panels).filter(([, p]) => p.enabled).map(([id, p]) => [id, p.enabled("ses_abc")])),
     pills: Object.fromEntries(Object.entries(pills).map(([id, p]) => [id, p.show(props)])),
     rpc,
   }
@@ -146,11 +234,13 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert set(out["panels"]) == {"questions", "drafts", "plan"}
+    assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score"}
     assert all(p["mobile"]["kind"] == "menu" for p in out["panels"].values())   # offered on a phone too
     assert "Deploy window" in out["panels"]["questions"]["body"] and "Tonight" in out["panels"]["questions"]["body"]
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
-    for icon in ("question", "draft", "plan"):
+    assert out["enabled"] == {"signin": False, "dagu": False, "score": False}   # offered only with something to show
+    assert out["pills"]["needs"] is None and out["pills"]["score"] is None
+    for icon in ("question", "draft", "plan", "key", "flow", "score", "bell"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()

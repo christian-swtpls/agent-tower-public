@@ -176,27 +176,45 @@ tools hide behind `execute`, and the Chrome guard with them.
 
 ### The Tower's panels in OpenCode's dock (`opencode2_gui/`, `dock.py`)
 
-On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself: **Questions** (`ask_user`),
-**Message drafts** (`draft_message`) and **Plan** (side-plan), as dock tabs beside the chat and, on a phone, as rows of the
-More… menu (`mobile.kind: "menu"`). A pill above the message box ("3 questions for you", "1 message draft") opens its
-panel. The Tower keeps the logic: the panels only draw `agent-tower dock state SESSION` and pass on what the user did
+On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself (in its theme, so dark on our
+tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu (`mobile.kind: "menu"`):
+
+| Panel | What | Offered | Pill above the message box |
+|---|---|---|---|
+| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss | always | "3 questions for you" (red: not delivered) |
+| Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
+| Plan | the side-plan steps | always | (the "Needs you" pill opens it) |
+| Sign-in | `agent-tower qr`'s @signin: the page, its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
+| Dagu | the session's runs, step and state, a link to Dagu's page, Put away an ended run; approving stays in Dagu | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
+| Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
+
+"Needs you: …" says what the session waits for (a pane of its tab with @needs_you, else its blocker, else
+`waiting_for`) when no question set or sign-in already says it. On a narrow window the pills keep only a word or two.
+
+The Tower keeps the logic: the panels only draw `agent-tower dock state SESSION` and pass on what the user did
 (`agent-tower dock act SESSION`, the action as JSON on stdin), the same functions the browser's HTML panels call, and
-only for the session that asks.
+only for the session that asks (a sign-in only in its tab's panes).
 
 ```
 init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-->  opencode2_plugin.js (DOCK_RPC)
-    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py)
+    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py, dagu.py, tmux)
 ```
 
+- **No doubles.** Each `state` call touches `<tower home>/dock-seen/<session>`; the browser (`window_bar.dock_shown`)
+  leaves out its HTML questions, drafts, score, Dagu and sign-in for a tab whose session's dock asked within 15 s. The
+  tab's state dot and line stay. A browser that hasn't enabled the plugin never asks, so it keeps the HTML ones.
+  (`browser/` changes are live after `browser/install.sh`.)
 - **A GUI plugin** (`plugin.toml`, contract 1.22, `capabilities = ["server-rpc"]`). `prepare()` adds its folder to the
   config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say
   desktop only. It runs in OpenCode's plugin VM: CommonJS, no `fetch`, no DOM; it polls every 3 s for the sessions on
   screen and redraws only when the state's `version` changes.
 - **OpenCode asks to enable it**, once, and again whenever its files change (keyed by their hash): after a Tower update
   that touches `opencode2_gui/`, each browser asks again. "Not now" leaves the HTML panels as before.
-- **RPC schemas** can't use `pattern` (OpenCode refuses them); the handler checks the session id itself. Handlers must
-  be async. Through HTTP the route is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`.
-- **Icons** are the plugin's own (`icons/*.svg`), not OpenCode's names.
+- **What OpenCode refuses, silently or loudly:** `pattern` in RPC schemas (the handler checks the session id; handlers
+  must be async; over HTTP it is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`); `size` on `ui.field`
+  (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show).
+- **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
+- **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
 - Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
 
 ## Gaps (not done here)

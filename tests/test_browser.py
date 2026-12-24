@@ -1,5 +1,6 @@
 """Browser terminal (browser/): input validation and tab actions, with tmux and X stubbed out."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -738,6 +739,33 @@ def test_tab_shows_five_states_background_as_working(monkeypatch):
                                                                                          "background": True}
     assert window_bar.tab_state("s", "@2")["state"] == "idle"
     assert window_bar.tab_state("s", "@3")["background"] is False     # a live turn outranks background work
+
+
+def test_a_tab_whose_opencode_page_shows_the_dock_leaves_out_the_html_panels(monkeypatch):
+    """agent_tower/dock.py touches dock-seen/<key> on every poll of OpenCode's page: that tab's questions, drafts, score,
+    Dagu and sign-in show there, not twice; its state and line stay."""
+    base = {"open": [], "unread": 0, "unread_body": None, "tool": "", "tools": 0, "subagents": 0, "running": [],
+            "state": "idle", "questions": {"id": 3, "count": 2}, "drafts": {"count": 1, "ids": [7], "key": "k"}}
+    monkeypatch.setattr(window_bar, "_pane_info", {"%1": {**base, "key": "ses_a"}, "%2": {**base, "key": "ses_b"}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    monkeypatch.setattr(window_bar, "_signins", {"@1": [{"pane": "%1", "caption": "gcloud", "since": 1}]})
+    monkeypatch.setattr(window_bar, "_dock_cache", (time.monotonic() + 60, frozenset({"ses_a"})))
+    shown, plain = window_bar.tab_state("s", "@1"), window_bar.tab_state("s", "@2")
+    assert shown["questions"] is shown["drafts"] is shown["signin"] is None
+    assert shown["state"] == "needs_you" and shown["line"] == "⏳ gcloud"
+    assert plain["questions"] == {"id": 3, "count": 2} and plain["drafts"]["count"] == 1
+
+
+def test_dock_shown_reads_the_recent_dock_seen_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(window_bar, "_dock_cache", (0.0, frozenset()))
+    folder = tmp_path / "agent-tower/dock-seen"
+    folder.mkdir(parents=True)
+    (folder / "ses_new").touch()
+    (folder / "ses_old").touch()
+    os.utime(folder / "ses_old", (time.time() - 60, time.time() - 60))
+    assert window_bar.dock_shown() == {"ses_new"}
 
 
 def test_tab_with_running_dagu_run_shows_as_background_work(monkeypatch):

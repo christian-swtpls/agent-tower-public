@@ -4,10 +4,17 @@ user does there.
 OpenCode's page draws the panels itself, from a GUI plugin (opencode2_gui/init.js). That plugin can't reach the Tower:
 it calls the Tower's server plugin (opencode2_plugin.js) through OpenCode's RPC, which runs `agent-tower dock`:
 
-  agent-tower dock state SESSION     -> {"ok", "questions", "drafts", "plan", "version"}, as JSON
+  agent-tower dock state SESSION     -> {"ok", "questions", "drafts", "plan", "needs", "signins", "dagu", "score",
+                                         "version"}, as JSON
   agent-tower dock act SESSION       -> {"ok", "text"}; the action as JSON on stdin:
       {"panel": "questions", "action": "send", "id": 12, "answers": [...]}   also resend, dismiss
       {"panel": "drafts", "action": "stage", "id": 7, "text": "..."}          also shorten, done
+      {"panel": "signin", "action": "paste", "pane": "%3", "text": "CODE"}    also cancel
+      {"panel": "dagu", "action": "dismiss", "id": 4}
+
+A state call also marks the session as shown in the dock (seen()): the browser then leaves out its own HTML panels and
+pills for that tab, which would show the same things twice. A page without the plugin enabled never asks, so it keeps
+them.
 
 The same Tower functions as the browser's HTML panels (questions.py, drafts.py, plan.py), so both stay one product.
 An action is only taken for the session that asks: a set or draft of another session is refused.
@@ -16,10 +23,48 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import sqlite3
 import sys
+import time
+from contextlib import closing
+from pathlib import Path
 
-from . import drafts, plan, questions
+from . import drafts, plan, questions, tabs
+
+SEEN_S = 15                   # a page that asked this recently shows the panels itself (window_bar.dock_shown)
+PANE = re.compile(r"%[0-9]{1,6}")
+SIGNIN_TEXT = {"caption": 300, "code": 64, "hint": 300}   # as window_bar.SIGNIN_TEXT
+
+
+def seen_dir(home: Path) -> Path:
+    return Path(home) / "dock-seen"
+
+
+def seen(home: Path, key: str, now: float | None = None) -> None:
+    """This session's dock asked just now: its file's time, written at most every few seconds."""
+    path = seen_dir(home) / key
+    now = time.time() if now is None else now
+    try:
+        if now - path.stat().st_mtime < SEEN_S / 3:
+            return
+    except OSError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.touch()
+        os.utime(path, (now, now))
+    except OSError:
+        pass
+
+
+def shown(home: Path, now: float | None = None) -> set[str]:
+    """The sessions whose dock asked within SEEN_S: their tabs leave out the HTML panels."""
+    now = time.time() if now is None else now
+    try:
+        return {p.name for p in seen_dir(home).iterdir() if now - p.stat().st_mtime < SEEN_S}
+    except OSError:
+        return set()
 
 
 def _questions(conn: sqlite3.Connection, key: str) -> dict | None:
@@ -41,19 +86,119 @@ def _plan(conn: sqlite3.Connection, key: str) -> dict | None:
         "steps": [{k: s[k] for k in ("title", "status", "time", "note", "activity")} for s in v["steps"]]}
 
 
-def state(conn: sqlite3.Connection, key: str) -> dict:
+def _pane(conn: sqlite3.Connection, key: str) -> str | None:
+    a = conn.execute("SELECT tmux_pane, ended_at FROM agents WHERE key=?", (key,)).fetchone()
+    return a["tmux_pane"] if a and not a["ended_at"] and a["tmux_pane"] and PANE.fullmatch(a["tmux_pane"]) else None
+
+
+def _needs(conn: sqlite3.Connection, key: str, asking: dict) -> str | None:
+    """What the session waits for from the user: a pane of its tab that asks (@needs_you: a staged command, a sign-in),
+    else its blocker, else what it said it waits for."""
+    for text in asking.values():
+        if text:
+            return text
+    a = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key=?", (key,)).fetchone()
+    b = conn.execute("SELECT description FROM blockers WHERE agent_key=? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1",
+                     (key,)).fetchone()
+    return (b["description"] if b else None) or (a["waiting_for"] if a else None) or None
+
+
+def _signin(pane: str, raw: str) -> dict | None:
+    """A pane's @signin (qr_panel.record) as the dock shows it, or None; as window_bar.signin_panel."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("url"), str) or not re.match(r"https?://", data["url"]):
+        return None
+    pid = data.get("pid")
+    if isinstance(pid, int) and pid > 0 and not Path(f"/proc/{pid}").exists():
+        return None
+    out = {"pane": pane, "url": data["url"][:4096], "paste": data.get("paste") is True}
+    for k, limit in SIGNIN_TEXT.items():
+        if isinstance(data.get(k), str) and data[k].strip():
+            out[k] = " ".join(data[k].split())[:limit]
+    return out
+
+
+def _tab(pane: str | None) -> tuple[dict, list]:
+    """The tab's panes that ask for the user ({pane: @needs_you}) and its sign-ins, from tmux: the session's window,
+    and sign-ins elsewhere that name it (one run out of sight)."""
+    if not pane:
+        return {}, []
+    window = tabs.tmux("display", "-p", "-t", pane, "#{window_id}").strip()
+    if not window:
+        return {}, []
+    asking, signins = {}, []
+    for row in tabs.tmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@needs_you}\t#{@signin}").splitlines():
+        p, w, text, raw = (row.split("\t", 3) + ["", "", ""])[:4]
+        target = None
+        if raw.strip():
+            try:
+                target = json.loads(raw).get("window")
+            except (ValueError, AttributeError):
+                target = None
+        here = w == window
+        if here and text.strip():
+            asking[p] = " ".join(text.split())[:200]
+        if raw.strip() and (target == window or (here and not target)):
+            found = _signin(p, raw)
+            if found:
+                signins.append(found)
+    return asking, signins
+
+
+def _score(key: str) -> dict | None:
+    """The session score (browser/score_state.py), when its project writes one; none without the browser's files."""
+    browser = Path(__file__).resolve().parents[2] / "browser"
+    if not (browser / "score_state.py").exists():
+        return None
+    sys.path.insert(0, str(browser))
+    try:
+        import score_state
+        data = score_state.answer(key)
+    except Exception:   # another project's file: never the dock's failure
+        return None
+    finally:
+        sys.path.remove(str(browser))
+    if not data:
+        return None
+    return {"total": data["total"], "delta24h": data["delta24h"], "beat": data["beat"], "idle": data["idle"],
+            "groups": [{"title": g["title"], "cards": [{k: c.get(k) for k in ("name", "url", "score", "next", "hint",
+                                                                                 "waiting", "low")} for c in g["cards"]]}
+                       for g in data["groups"]]}
+
+
+def _dagu(home: Path, key: str) -> list[dict]:
+    from . import dagu
+    try:
+        runs = dagu.by_session(home).get(key) or []
+    except (sqlite3.Error, OSError):
+        return []
+    return [{"id": r["id"], "name": dagu.name_of(r["dag"], r["params"]), "state": r["state"], "done": r["done"],
+             "total": r["total"], "step": r["step"], "path": r["path"], "ended": r["state"] in dagu.ENDED} for r in runs]
+
+
+def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
+    pane = _pane(conn, key)
+    asking, signins = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
-           "plan": _plan(conn, key)}
+           "plan": _plan(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
+           "dagu": _dagu(home, key) if home else [], "score": _score(key)}
     # The page redraws only when this changes.
     out["version"] = hashlib.sha1(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return out
 
 
-def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None) -> dict:
+def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: Path | None = None) -> dict:
     if not isinstance(action, dict):
         return {"ok": False, "text": "Unknown action."}
     panel, what, item = action.get("panel"), action.get("action"), action.get("id")
+    if panel == "signin":
+        return signin_act(conn, key, action)
+    if panel == "dagu":
+        return dagu_act(conn, home, key, item) if home else {"ok": False, "text": "Unknown action."}
     if type(item) is not int or item < 1:
         return {"ok": False, "text": "Unknown item."}
     if panel == "questions":
@@ -77,16 +222,51 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None) -> dict
     return {"ok": False, "text": "Unknown action."}
 
 
+def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
+    """Paste a code into this session's sign-in, or cancel it (Ctrl-C), as the browser's sign-in panel does."""
+    pane = action.get("pane")
+    if not isinstance(pane, str) or not PANE.fullmatch(pane):
+        return {"ok": False, "text": "Unknown sign-in."}
+    found = next((s for s in _tab(_pane(conn, key))[1] if s["pane"] == pane), None)
+    if not found:
+        return {"ok": False, "gone": True, "text": "This sign-in has ended."}
+    if action.get("action") == "cancel":
+        tabs.tmux("send-keys", "-t", pane, "C-c")
+        return {"ok": True, "text": "Sign-in cancelled."}
+    if action.get("action") != "paste":
+        return {"ok": False, "text": "Unknown action."}
+    if not found["paste"]:
+        return {"ok": False, "text": "This sign-in doesn't read a pasted code."}
+    text = action.get("text")
+    code = "".join(text.split()) if isinstance(text, str) else ""   # a long code wraps over lines on its page
+    if not 0 < len(code) <= 8192 or any(ord(ch) < 32 or ord(ch) == 127 for ch in code):
+        return {"ok": False, "text": "That doesn't look like a code: paste it again."}
+    tabs.tmux("send-keys", "-t", pane, "-l", code)
+    tabs.tmux("send-keys", "-t", pane, "Enter")
+    return {"ok": True, "text": "Code sent, checking…"}
+
+
+def dagu_act(conn: sqlite3.Connection, home: Path, key: str, item) -> dict:
+    """The ✕ on a run of this session that has ended."""
+    from . import dagu
+    if type(item) is not int or item < 1 or not any(r["id"] == item for r in _dagu(home, key)):
+        return {"ok": False, "gone": True, "text": "This run is not this session's."}
+    with closing(dagu.store_in(home)) as own:
+        r = dagu.dismiss(conn, own, item)
+    return {"ok": r.get("ok", False), "text": r.get("error") or "Run put away."}
+
+
 def cli(cfg, args) -> int:
     from . import db
     conn = db.connect(cfg.db)
     if args.action == "state":
-        result = state(conn, args.session)
+        result = state(conn, args.session, cfg.home)
+        seen(cfg.home, args.session)
     else:
         try:
             action = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             action = None
-        result = act(conn, args.session, action)
+        result = act(conn, args.session, action, home=cfg.home)
     print(json.dumps(result))
     return 0 if result.get("ok") else 1

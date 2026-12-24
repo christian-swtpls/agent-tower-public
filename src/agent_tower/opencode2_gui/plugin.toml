@@ -7,5 +7,5 @@ name = "Agent Tower"
 version = "1.0.0"
 contract = "1.22"
 entry = "init.js"
-description = "The Tower's questions, message drafts and plan beside the session"
+description = "The Tower's questions, message drafts, plan, sign-ins, Dagu runs and score beside the session"
 capabilities = ["server-rpc"]
