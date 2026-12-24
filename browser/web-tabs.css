@@ -11,7 +11,8 @@
   min-height: 0;
   background: #fff;
 }
-.web-view[hidden], .chrome-mode .web-view { display: none; }
+/* Chrome, a phone's screen and Tower control take the whole window: the page of the tab behind them steps aside. */
+.web-view[hidden], :is(.chrome-mode, .device-mode, .control-mode) .web-view { display: none; }
 .web-view iframe {
   position: absolute;
   inset: 0;
