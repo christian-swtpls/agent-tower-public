@@ -60,6 +60,10 @@
     <ul class="phone-tab-resume phone-tab-boxes" role="listbox" aria-label="Sandboxes" hidden></ul>
     <ul class="phone-tab-resume" role="listbox" aria-label="Past sessions" hidden></ul>
     <div class="phone-tab-models" role="group" aria-label="Model" hidden></div>
+    <div class="phone-tab-models phone-tab-views" role="group" aria-label="Show OpenCode as" hidden>
+      <button type="button" data-view="web" data-key="w" aria-keyshortcuts="Control+Alt+W" aria-pressed="true" title="OpenCode's own web page"><span>Web</span><kbd>W</kbd></button>
+      <button type="button" data-view="terminal" data-key="m" aria-keyshortcuts="Control+Alt+M" aria-pressed="false" title="OpenCode in the terminal"><span>Terminal</span><kbd>M</kbd></button>
+    </div>
     <button type="submit">Open tab</button>
   </form>
   <div class="phone-tab-confirm" hidden>
@@ -417,6 +421,18 @@
   // The models each agent can start on (window_bar.py agent_models): the first is the agent's own default, with an
   // empty id. A pick counts for this one tab: opening the form again starts on the default.
   const modelRow = newForm.querySelector('.phone-tab-models')
+  // How an OpenCode tab shows first: its web page or its terminal. The tab menu switches later; the last pick stays.
+  const viewRow = newForm.querySelector('.phone-tab-views')
+  const VIEW_KEY = 'agent-tower-opencode-view'
+  let openView = 'web'
+  try { if (localStorage.getItem(VIEW_KEY) === 'terminal') openView = 'terminal' } catch {}
+  function renderViews() {
+    viewRow.hidden = newAgent !== 'opencode'
+    for (const button of viewRow.children) {
+      button.hidden = viewRow.hidden   // its shortcut too
+      button.setAttribute('aria-pressed', String(button.dataset.view === openView))
+    }
+  }
   let models = {}
   let pickedModels = {}
   function renderModels() {
@@ -1002,6 +1018,7 @@
     newForm.querySelector('[type="submit"]').hidden = resuming
     if (resuming) loadResumeSessions()
     renderModels()
+    renderViews()
     updateNewHint()
   }
 
@@ -1134,6 +1151,14 @@
       newName.focus()
       return
     }
+    const view = event.target.closest('button')?.dataset.view
+    if (view) {
+      openView = view
+      try { localStorage.setItem(VIEW_KEY, view) } catch {}
+      renderViews()
+      newName.focus()
+      return
+    }
     const color = event.target.closest('button')?.dataset.color
     if (color !== undefined) {
       perform(menuId, 'color', { color: color === '' ? null : Number(color) })
@@ -1223,7 +1248,8 @@
     }
     const box = boxOf(newAgent)
     const agent = box ? { agent: 'box', box: box.id }
-      : { agent: newAgent, ...(pickedModels[newAgent] ? { model: pickedModels[newAgent] } : {}) }
+      : { agent: newAgent, ...(pickedModels[newAgent] ? { model: pickedModels[newAgent] } : {}),
+        ...(newAgent === 'opencode' ? { show: openView } : {}) }
     if (isPrompt(name)) {
       perform(menuId, 'new', { ...agent, prompt: name })
       return

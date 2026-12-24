@@ -715,7 +715,7 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}#{?@web_beside, beside,}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{pane_current_command}\t#{@web}#{?#{==:#{@web_beside},1}, beside,}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
                     "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
@@ -1422,7 +1422,7 @@ def model_flag(model):
     return f" --model {shlex.quote(model)}" if model else ""
 
 
-def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None):
+def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None, view=None):
     """Pick the name, put it on the tab (unless renamed meanwhile), then start the agent on the prompt."""
     name = suggest_name(prompt) or provisional
     try:
@@ -1437,7 +1437,7 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         if agent == "claude":
             start_in(pane, f"claude{model_flag(model)} -n {shlex.quote(name)} {text}")
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, text, model))
+            start_in(pane, opencode_command(name, text, model, view))
         else:
             start_in(pane, f"codex{model_flag(model)} {text}")
             # Codex has no launch flag for a name: /rename once its first turn is done.
@@ -1446,21 +1446,23 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         pass
 
 
-def opencode_command(name=None, prompt_expr=None, model=None):
+def opencode_command(name=None, prompt_expr=None, model=None, view=None):
     """The shell line that starts opencode with its web page (`agent-tower opencode`): the name goes to the Tower's plugin, which titles the new session.
+    `view` "web": the tab shows the web page first, not the terminal (AGENT_TOWER_OPENCODE_VIEW, read by the plugin).
 
     The prompt is attached (`--prompt=<text>`): opencode's argument parser reads a separate value that starts with
     "-" as flags, so a prompt like "- continue the work" would become an empty prompt plus --continue."""
-    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "agent-tower opencode" + model_flag(model)
+    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "")
+            + ("AGENT_TOWER_OPENCODE_VIEW=web " if view == "web" else "") + "agent-tower opencode" + model_flag(model)
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
-def open_prompt_tab(session, address, agent, prompt, model=None):
+def open_prompt_tab(session, address, agent, prompt, model=None, view=None):
     """Open a tab after `address` that starts `agent` on `prompt`; the tab is named by a model from the prompt."""
     provisional = provisional_name(prompt)
     created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", provisional,
                        "-c", pane_path(address), "-t", address).strip()
-    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model),
+    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model, view),
            daemon=True).start()
     return HTTPStatus.OK, windows(session)
 
@@ -1795,12 +1797,15 @@ def apply_window_action(session, current, payload):
         model = payload.get("model") or None
         if model is not None and not (agent in AGENTS and isinstance(model, str) and MODEL_ID.fullmatch(model)):
             return HTTPStatus.BAD_REQUEST, {"error": "That model can't be used here."}
+        view = payload.get("show") or None   # `view` is the browser page's own id
+        if view is not None and not (agent == "opencode" and view in ("web", "terminal")):
+            return HTTPStatus.BAD_REQUEST, {"error": "Only OpenCode opens as Web or Terminal."}
         if prompt is not None:
             if agent not in AGENTS:
                 return HTTPStatus.BAD_REQUEST, {"error": "Only Claude, Codex and OpenCode take a prompt."}
             if not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= PROMPT_MAX):
                 return HTTPStatus.BAD_REQUEST, {"error": f"Use a prompt of 1–{PROMPT_MAX} characters."}
-            return open_prompt_tab(session, address, agent, prompt.strip(), model)
+            return open_prompt_tab(session, address, agent, prompt.strip(), model, view)
         if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
             return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
         name = name.strip() if name else None
@@ -1812,7 +1817,7 @@ def apply_window_action(session, current, payload):
         if agent == "claude":
             start_in(pane, "claude" + model_flag(model) + (f" -n {shlex.quote(name)}" if name else ""))
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, model=model))
+            start_in(pane, opencode_command(name, model=model, view=view))
         elif agent == "codex":
             start_in(pane, "codex" + model_flag(model))
             if name:

@@ -113,7 +113,7 @@ const run = async (options, extra = {}) => {
   return { page: page?.path ?? null, set: calls.filter((c) => c[0] === "set-option"), left: "AGENT_TOWER_OPENCODE_WEB" in env }
 }
 console.log(JSON.stringify({ fresh: await run("\\t\\n"), again: await run("/apps/1234/\\t1\\n"),
-  jupyter: await run("/apps/1234/lab\\t\\n"), open: await run("\\t\\n", { OPENCODE_SERVER_PASSWORD: "" }),
+  jupyter: await run("/apps/1234/lab\\t\\n"), open: await run("\\t\\n", { OPENCODE_SERVER_PASSWORD: "" }), web: await run("\\t\\n", { AGENT_TOWER_OPENCODE_VIEW: "web" }),
   paths: [pagePath("/w", "ses_1"), pagePath("/w", "")] }))
 process.exit(0)
 """
@@ -126,6 +126,8 @@ def test_plugin_marks_its_tab_and_leaves_another_programs_page():
     for case in ("fresh", "again"):
         assert r[case]["page"] and r[case]["set"][0][-1] == r[case]["page"] and "@web_beside" in r[case]["set"][0]
         assert r[case]["left"] is False   # an opencode started by this one's shell tool gets no page
+        assert "1" in r[case]["set"][0]   # the terminal shows first
+    assert "page" in r["web"]["set"][0]   # opened as Web: the page does
     assert r["jupyter"]["page"] is None and not r["jupyter"]["set"]
     assert r["open"]["page"] is None      # never without a password
     assert r["paths"] == ["/L3c/session/ses_1", "/L3c/session"]

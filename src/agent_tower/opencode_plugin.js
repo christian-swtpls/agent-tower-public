@@ -47,7 +47,8 @@ const TITLE_POLL_MS = 2000
 const MESSAGE_OPTION = "@opencode_message"
 const TAKES_OPTION = "@opencode_takes_messages"
 const WEB_OPTION = "@web"                 // the tab's page (browser/web-tabs.js)
-const WEB_BESIDE_OPTION = "@web_beside"   // set: the terminal shows first, the page is the tab menu's "Show page"
+// 1: the terminal shows first, the page is the tab menu's "Show page". "page": the page first. Set at all: the page is ours.
+const WEB_BESIDE_OPTION = "@web_beside"
 
 const TOOL_NAMES = {
   bash: "Bash", edit: "Edit", write: "Write", read: "Read", grep: "Grep", glob: "Glob", list: "LS",
@@ -438,6 +439,8 @@ async function startPage({ serverUrl, shown, env = process.env, tmux = runTmux }
   shown.sid ||= env.AGENT_TOWER_OPENCODE_SESSION ?? ""   // resumed: known here before its first prompt
   delete env.AGENT_TOWER_OPENCODE_WEB
   delete env.AGENT_TOWER_OPENCODE_SESSION
+  const first = env.AGENT_TOWER_OPENCODE_VIEW === "web" ? "page" : "1"   // the new-tab form's Web | Terminal
+  delete env.AGENT_TOWER_OPENCODE_VIEW
   const pane = env.TMUX_PANE
   if (!module || !pane || !env.OPENCODE_SERVER_PASSWORD || !serverUrl) return null
   try {
@@ -447,7 +450,7 @@ async function startPage({ serverUrl, shown, env = process.env, tmux = runTmux }
     const { startWeb } = await import(module)
     const page = await startWeb({ target: String(serverUrl), username: env.OPENCODE_SERVER_USERNAME || undefined,
       password: env.OPENCODE_SERVER_PASSWORD, start: () => pagePath(shown.directory, shown.sid) })
-    const mark = () => tmux(["set-option", "-w", "-t", pane, WEB_BESIDE_OPTION, "1", ";",
+    const mark = () => tmux(["set-option", "-w", "-t", pane, WEB_BESIDE_OPTION, first, ";",
       "set-option", "-w", "-t", pane, WEB_OPTION, page.path])
     await mark()
     return { ...page, mark }

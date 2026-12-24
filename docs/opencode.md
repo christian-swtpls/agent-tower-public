@@ -72,7 +72,8 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 
 ## The page: opencode's own web UI beside the terminal
 
-An opencode tab has a second view. The terminal shows first; the tab menu's **Show page** (`V`) opens opencode's web UI
+An opencode tab has a second view. The new-tab form's **Web | Terminal** picks which shows first (Web unless you pick
+Terminal; it remembers). A resumed or reopened tab starts on the terminal. The tab menu's **Show page** (`V`) opens opencode's web UI
 on the same session, live both ways, and **Show terminal** goes back. The choice is kept per tab, per browser tab.
 
 - **Start.** The new-tab form, Resume and reopen run `agent-tower opencode …` (`opencode_launch.py`), which becomes
@@ -81,7 +82,7 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - **Under the Tower's address.** The web UI only works at the root of a site. `opencode_web.js`, started by the plugin
   in opencode's process, serves it under `/apps/<port>/`: it puts the prefix into asset paths and Vite's preload path,
   and a script that runs first prefixes the page's requests and sockets and hides the prefix from its router.
-- **Who gets in.** The plugin puts `/apps/<port>/?token=…` on the window as `@web`, with `@web_beside`. The token becomes
+- **Who gets in.** The plugin puts `/apps/<port>/?token=…` on the window as `@web`, with `@web_beside` (`1`: terminal first, `page`: page first). The token becomes
   a cookie for that path only; without either the proxy answers 401. opencode's password never reaches the browser.
 - **No tab bar.** The Tower's tabs are the tabs, so the page's own bar (home, session tabs, +) is hidden by a style; its
   review button moves into the title row. A narrow page's Session | Changes row is hidden too, so changes are shown

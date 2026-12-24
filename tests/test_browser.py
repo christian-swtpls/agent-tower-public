@@ -78,6 +78,18 @@ def test_new_opencode_tab_passes_its_name_to_the_tower_plugin(tmux):
     assert [call for call in tmux if "-l" in call][0][-1] == "agent-tower opencode"
 
 
+def test_new_opencode_tab_opens_as_web_or_terminal(tmux):
+    for view, typed in (("web", "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode"), ("terminal", "agent-tower opencode")):
+        tmux.clear()
+        assert act({"action": "new", "window": "@1", "agent": "opencode", "show": view, "view": "z4ody7pc"})[0] == HTTPStatus.OK
+        assert [call for call in tmux if "-l" in call][0][-1] == typed
+    assert window_bar.opencode_command("x", '"p"', view="web") == \
+        'AGENT_TOWER_TITLE=x AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode --prompt="p"'
+    for bad in ({"agent": "claude", "show": "web"}, {"agent": "opencode", "show": "web; rm"}):
+        assert act({"action": "new", "window": "@1", **bad})[0] == HTTPStatus.BAD_REQUEST
+    assert act({"action": "new", "window": "@1", "agent": "claude", "view": "z4ody7pc"})[0] == HTTPStatus.OK   # the page's id
+
+
 def test_opencode_takes_a_prompt_through_a_file(tmux, monkeypatch, tmp_path):
     monkeypatch.setattr(window_bar, "PROMPTS_DIR", tmp_path)
     monkeypatch.setattr(window_bar, "suggest_name", lambda prompt: "fix-the-feed")
@@ -782,7 +794,7 @@ def test_prompt_tab_opens_with_a_provisional_name_and_names_it_in_the_background
     new_window = next(call for call in tmux if call[0] == "new-window")
     assert new_window[new_window.index("-n") + 1] == "fix-the-flaky-resume"
     assert started == [(window_bar.start_with_prompt,
-                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume", None))]
+                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume", None, None))]
 
 
 @pytest.fixture
