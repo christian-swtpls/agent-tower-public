@@ -84,7 +84,8 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - **Who gets in.** The plugin puts `/apps/<port>/?token=…` on the window as `@web`, with `@web_beside`. The token becomes
   a cookie for that path only; without either the proxy answers 401. opencode's password never reaches the browser.
 - **No tab bar.** The Tower's tabs are the tabs, so the page's own bar (home, session tabs, +) is hidden by a style; its
-  review button moves into the title row. opencode still keeps its open tabs in localStorage, by address, which all
+  review button moves into the title row. A narrow page's Session | Changes row is hidden too, so changes are shown
+  only on a page at least 768 px wide. opencode still keeps its open tabs in localStorage, by address, which all
   pages in the Tower share, so the script keeps them per opencode: no page picks up a session another process runs.
 - **A new opencode version** can change its built files: open a page and look before raising `OPENCODE_VERSION`. The
   tests use a stand-in server and can't see such a change. If the page breaks, the terminal still works.

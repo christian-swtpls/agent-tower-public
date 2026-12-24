@@ -17,11 +17,13 @@ const SHIM = "__tower/shim.js"
 const TEXT = /^(text\/(html|css|javascript)|application\/javascript)/
 
 // The Tower's tabs are the tabs: opencode's own bar (home, session tabs, +) goes. What a page puts at its right end (the
-// review panel's button) moves into the session's title row.
+// review panel's button) moves into the session's title row. A narrow page's Session | Changes row goes too, unless
+// Changes is open: it is the way back.
 const STYLE = `[data-slot="titlebar-v2"]{position:absolute!important;top:0;right:0;z-index:30;height:0!important;background:none!important}
 [data-slot="titlebar-v2"]>div{overflow:visible!important;padding:0!important}
 [data-slot="titlebar-v2"]>div>:not(:has(#opencode-titlebar-right)){display:none!important}
 #opencode-titlebar-right{position:absolute;top:18px;right:14px}
+[data-component="tabs"]:has(>[data-slot="tabs-list"]>[data-value="changes"]):has(>[data-slot="tabs-list"]>[data-value="session"]>[data-selected]){display:none!important}
 @media (min-width:768px){[data-session-title]{padding-right:52px!important}}`
 
 const same = (a, b) => {
