@@ -508,7 +508,7 @@ short and specific.
   sub-tabs: **Overview** (what needs you, filled up to ten rows with recent sessions and their estimated cost, tokens and estimated cost per live session, day and closed session, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
   runs, sessions without a tab), **Cron**, **Changes** (skills and other changes of the last 14 days, by source), **Repos** (the workspace
   checkouts) and **System** (`agent-tower system`). It reads `agent-tower home --json`, `tokens --json` and `system --json --offline`;
-  the release and sign-in checks themselves stay with the terminal home pane, which refreshes them. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the
+  the release and sign-in checks themselves stay with the home pane in the tower tab, which refreshes them. The browser never shows that pane: Tower control opens whenever the tower tab is the active one. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the
   tower then runs master and follows it), shows its last line, and the page reloads itself when the update restarts
   the window bar.
 
@@ -519,9 +519,9 @@ short and specific.
   report's actions and **Follow up…**. Click the line to open the job: **Now** (the digest, with its age) beside the
   actions and Follow up (stacked on a phone), then its runs grouped by status, and folded: the task (prompt), how it
   runs, the model, the schedule and the handover notes. **+ New job** opens the form. The form shows the next three runs as you type the schedule. Below the table are the
-  problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
+  problems in `jobs.toml` and the run log. The logo gets a red dot
   when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
-  scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
+  scheduler runs. The home pane's SCHEDULED section shows the next runs and recent failures.
 
   **Run reports:** at the end of a scheduled run the agent posts
   `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", summary="…", digest="…", notes="…")`:
