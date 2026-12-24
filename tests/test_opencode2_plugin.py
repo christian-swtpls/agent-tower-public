@@ -131,3 +131,19 @@ tower.resume({ id: "ses_r", title: "Old talk", directory: "/w" })
 """)
     assert out["asked"] == [{"sessionID": "ses_r", "title": "New name"}, {"sessionID": "ses_r", "text": "Tea"}]
     assert [(p["hook_event_name"], p["source"], p["session_title"]) for p in out["sent"]] == [("SessionStart", "resume", "Old talk")]
+
+
+def test_a_tab_knows_its_session_before_the_first_prompt():
+    out = run("""
+sessions.ses_r = { id: "ses_r", title: "Pay flow", model: { providerID: "claude-agent", id: "opus" }, location: { directory: "/w" } }
+let option = ""
+const env = { TMUX_PANE: "%1" }, tmux = async () => option + "\\n"
+const mine = () => internals.adopt({ ctx, tower, env, tmux })
+await mine()                       // no session yet
+option = "ses_elsewhere"; sessions.ses_elsewhere = { id: "ses_elsewhere", location: { directory: "/other" } }
+await mine()                       // another folder's plugin instance takes that one
+option = "ses_r"
+await mine(); await mine()         // once
+""")
+    assert [(p["hook_event_name"], p["session_id"], p["session_title"], p["model"]) for p in out["sent"]] == [
+        ("SessionStart", "ses_r", "Pay flow", "claude-agent/opus")]

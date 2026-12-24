@@ -2,7 +2,8 @@
 
 [opencode](https://opencode.ai) is a third agent next to Claude Code and Codex: an OpenCode button in the new-tab
 form, its sessions on the dashboard with status, waits, tools, plan and notifications, and the agent-tower and shared
-Chrome MCP servers inside it. Everything below was checked on **opencode 1.19.6** (the version the image pins,
+Chrome MCP servers inside it. With OpenCode 2 installed a tab runs that instead: see [OpenCode 2](#opencode-2). Everything
+up to there was checked on **opencode 1.19.6** (the version the image pins,
 `OPENCODE_VERSION` in `docker/Dockerfile`) by running its TUI in tmux with a probe plugin and a free model.
 
 ## How it hooks in
@@ -93,47 +94,78 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - The page stays where you left it: switching sessions in the TUI doesn't move an open page, or the other way round.
 - A tab started before this needs one restart to get its page.
 
-## OpenCode 2 (trial of 24 Dec 2026, CLI 2.6.7; not in the Tower yet)
+## OpenCode 2
 
-- **Claude plan.** Its Claude Agent provider runs the installed Claude Code with its own login: `opencode auth login
-  claude-agent`, then models `claude-agent/opus`, `/sonnet`, `/haiku`, `/fable`. Right after connecting, the model list
-  took about 8 s to load, and a prompt before that failed with "Model unavailable".
-  It needs no login step: `POST /api/integration/claude-agent/connect/external` with `{"methodID":"claude-login"}` connects
-  it on an empty profile when Claude Code is signed in (checked). ChatGPT needs one sign-in of its own; don't copy
-  Codex's tokens: two programs renewing the same login can sign each other out.
-- **Chrome.** The `chrome-devtools` MCP server with `codemode: false`; the Tower's guard refuses other people's tabs
-  (checked). The guard lets untitled pages and addresses with spaces (`data:` URLs) through, for Claude Code too.
-- **Page size.** The web app is 29 MB, 9 MB compressed: a proxy must pass `accept-encoding` on and keep its port, or a phone
-  downloads it again.
-- **Start.** `OPENCODE_PASSWORD=… opencode serve --hostname 127.0.0.1 --port N`, and the TUI as `opencode --server
-  http://127.0.0.1:N -s <id>` with the same variable. Without a password of its own it prints a generated one.
-- **Page.** The web UI is WebAssembly on a canvas. It loads by relative paths and runs under `/apps/<port>/` as it is;
-  `?session=<id>` opens a session. The proxy only has to strip the prefix, add the password and check the token.
-- **Its bars** can't be hidden by CSS, and there is no setting. In the trial the page sat in a frame taller than its
-  window and pushed up: 44 px when wide (tab row), 133 px below 768 px (tab row, Session | Changes, project).
-- **To port.** V1 plugins don't run in V2, so `opencode_plugin.js` needs rewriting. V2 no longer asks before leaving the
-  project folder; `{"action": "external_directory", "resource": "*", "effect": "ask"}` in `permissions` restores it.
+Everything above is 1.x. **When OpenCode 2 is installed, `agent-tower opencode` runs that instead** (`opencode2.py`): the
+new-tab form, Resume and reopen all go through it. Checked on `@opencode/cli` 2.6.7 (`VERSION`, the image's
+`OPENCODE2_VERSION`; a test keeps them equal).
 
-### The Tower's plugin for OpenCode 2 (`opencode2_plugin.js`)
+- **Where it comes from.** The image has it as `opencode2`. On an older image, `agent-tower opencode --tower-install` puts it
+  into the Tower's folder in the home volume (270 MB). With neither, opencode stays 1.x and works as above.
+- **Back to 1.x:** `AGENT_TOWER_OPENCODE=1` in the environment.
+- **Its folder** is `~/.local/share/agent-tower/opencode2/`: `config/` (`OPENCODE_CONFIG_DIR`), `opencode.db` (`OPENCODE_DB`),
+  `models.json` (names and context windows, for the tab's header), `run/`. Only these two move. Moving `XDG_CONFIG_HOME`
+  would also hide the logins of `gh` and `gcloud` from the commands an agent runs.
+- **1.x's sessions** are copied over at the first start and open with their messages (checked with 12). 1.x's own database is
+  never touched, so going back loses only what OpenCode 2 wrote. A session that only 1.x has opens in 1.x.
+- **Config.** Written once, then yours; the Tower only adds its MCP servers when they are missing. A file with comments is left
+  alone. It asks before a command leaves the tab's folder, except in `~/work`, `/tmp`, `~/.claude` and the Tower's folder: the
+  prompt blocks the command until someone answers, also in a tab nobody looks at. The last matching rule wins.
+- **Rules and skills:** `~/.claude/CLAUDE.md` and `~/.claude/skills`, as in 1.x, and the text of `opencode_context.py`.
+- **Logins.** Its Claude Agent provider runs the installed Claude Code. When that is signed in, the first start connects it
+  (`POST /api/integration/claude-agent/connect/external`, `{"methodID": "claude-login"}`). ChatGPT needs one sign-in of its own,
+  in the page. Don't copy Codex's tokens: two programs renewing the same login can sign each other out.
 
-Turns OpenCode 2's hooks and events into the calls `opencode_plugin.js` takes from 1.x, so both report the same. Not
-installed by `agent-tower install --opencode` yet; to try it:
+### One tab
 
-- A file in OpenCode 2's `plugins/` folder with `export { default } from "<this repo>/src/agent_tower/opencode2_plugin.js"`,
-  and the `agent-tower` MCP server under `mcp.servers` with `"codemode": false` (else its tools hide behind `execute`).
-- Start `opencode serve` with the `TMUX_PANE` of the pane its terminal client runs in, from a terminal, and with
-  `AGENT_TOWER_OPENCODE_SESSION=<id>` when it resumes one. Commands the agent runs then find their session too.
-- If `XDG_DATA_HOME` is moved for OpenCode, the hook writes a Tower database of its own there and the tab stays "Idle".
-  Give the server an `agent-tower` that unsets it.
+OpenCode 2 is a server and its clients. Each tab has a server of its own, because the plugin in it reports for one pane:
 
-Checked live on 2.6.7 with Claude as the model: status, name, tools and failures, a subagent, a permission, a question,
-interrupt, renaming, a message handed over, and the data of the question, draft, Dagu and score pills. Learned there:
+| Process (all in the pane's terminal) | |
+|---|---|
+| `opencode --server … -s <id>` | The terminal client, in front. When it ends, so does the rest. |
+| `python3 … agent-tower opencode` | Started the others, sends the first prompt, watches the client (a pidfd), stops the others with SIGTERM so that the plugin still reports the session's end. |
+| `opencode serve` | About 350 MB. In the terminal but not in front: the hook ignores an opencode without one. |
+| `node opencode2_page.js` | The page under `/apps/<port>/`. Without node the tab is its terminal only. |
 
+### The page (`opencode2_page.js`)
+
+- The app is WebAssembly on a canvas. It loads by relative paths, so it runs under a prefix as it is; `?session=<id>` opens a
+  session. The proxy adds the token and cookie check and the server's password.
+- **Its bars** can't be hidden by CSS, and there is no setting. The page sits in a frame taller than its window and pushed up:
+  44 px when wide (tab row), 133 px below 768 px (tab row, Session | Changes, project).
+- **Photo and mic** (`opencode2_tools.js`) sit in that frame and paste into OpenCode's message box.
+- **The big files** (29 MB, 9 MB compressed) would be downloaded again by every tab, since each has its own port. They are
+  served from one fixed port, 38711, by whichever tab has it; the others redirect there. The answer to a nonce shows that the
+  port is held by a page of this Tower with the same version of the app; else the tab serves the file itself.
+- **Session cards** show the end of the chat (`opencode2_preview.js`).
+
+### The spare
+
+Starting all that and loading the page takes a phone several seconds. So one OpenCode is kept ready in a hidden tmux session,
+`_opencode`, with no session or folder. A new tab takes it (`--tower-take`): the session is made in the tab's folder, the pane
+moves, and `@web` is set at once. That took 0.1 s in a tower, against 1 to 2 s for a start.
+
+- `--tower-keep` starts the next one 8 s after a new OpenCode tab. It ends by itself within a minute of the last tab with an
+  OpenCode page closing. It costs about 360 MB; `AGENT_TOWER_OPENCODE_SPARE=0` turns it off.
+- One from before a Tower update or another OpenCode version is closed, not used.
+
+### The plugin (`opencode2_plugin.js`)
+
+1.x plugins don't run in OpenCode 2. This one turns its hooks and events into the calls `opencode_plugin.js` takes from 1.x,
+so both report the same. `config/plugins/agent-tower.js` only re-exports it. MCP servers need `"codemode": false`, or their
+tools hide behind `execute`, and the Chrome guard with them.
+
+- OpenCode names a session to its plugins at the first prompt. The launcher puts it on the pane (`@opencode_session`), so the
+  tab has its name, status and model before that.
 - A subagent's first prompt can come before the event that says whose it is: the plugin asks for its parent.
 - A session goes idle while its subagent still runs and is woken by the result: the Stop names what still runs.
 - OpenCode reloads a plugin when its file changes: the new one picks the session up again.
-- The score file is written by a Claude Code hook of the scored project. OpenCode does not run that hook, so a session
-  there gets a score pill only once the project writes the file for it.
+- An answered permission ends the wait at once, not when the command it allowed is done.
+- **Token stats.** Claude Code writes its own transcript for OpenCode's Claude sessions (`"entrypoint": "opencode"`). They are
+  counted there, as Claude's, and left out of OpenCode's count and of Claude's resume list.
+- The score file is written by a Claude Code hook of the scored project. OpenCode does not run that hook, so a session there
+  gets a score pill only once the project writes the file for it.
+- A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
 ## Gaps (not done here)
 

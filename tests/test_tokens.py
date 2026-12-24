@@ -66,7 +66,7 @@ def test_codex_counts_the_growth_of_its_running_total(conn, tmp_path):
 
 
 def opencode(root):
-    path = tokens.opencode_db(root)
+    path = root / ".local/share/opencode/opencode.db"
     path.parent.mkdir(parents=True)
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE session (id, parent_id, directory, title, time_updated, time_archived)")
@@ -216,3 +216,22 @@ def test_models_only_opencode_knows_get_its_catalog_price(tmp_path, monkeypatch)
     assert sum(prices.cost("glm-9", counts).values()) == 3.5                     # opencode's own provider first
     assert sum(prices.cost("claude-opus-5-5", counts).values()) == 24.2          # our list price wins
     assert prices.cost("never-heard-of", counts) is None
+
+
+def test_opencode2_replies_count_unless_claude_code_wrote_them_down_itself(conn, tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENT_TOWER_OPENCODE2_HOME", raising=False)
+    opencode(tmp_path).close()   # 1.x: ses_root and its child
+    two = tmp_path / ".local/share/agent-tower/opencode2"
+    two.mkdir(parents=True)
+    db = sqlite3.connect(two / "opencode.db")
+    db.execute("CREATE TABLE session_v2 (id, parent_id, directory, title, time_updated, time_archived)")
+    db.execute("CREATE TABLE session_message (session_id, type, time_created, data)")
+    db.execute("INSERT INTO session_v2 VALUES ('ses_root', NULL, '/work', 'Newer', 3000, NULL)")
+    for provider, model in (("openai", "gpt-x"), ("claude-agent", "opus")):
+        db.execute("INSERT INTO session_message VALUES ('ses_root', 'assistant', 7200000, ?)", (json.dumps(
+            {"model": {"providerID": provider, "id": model}, "tokens": {"input": 1, "output": 7}}),))
+    db.commit()
+    assert [(s["id"], s["title"]) for s in tokens.opencode_sessions(tmp_path)] == [("ses_root", "Newer"), ("ses_child", "Fix it")]
+    tokens.scan(conn, tmp_path)
+    rows = conn.execute("SELECT agent_id, model, output FROM token_usage ORDER BY agent_id").fetchall()
+    assert [tuple(r) for r in rows] == [("", "gpt-x", 7), ("ses_child", "m", 25)]

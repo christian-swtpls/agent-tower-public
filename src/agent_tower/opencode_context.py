@@ -32,6 +32,10 @@ NOTE = """\
 - The skills and guides here were written for Claude Code and apply to you: where they say Claude, read yourself. \
 Tools they call `mcp__<server>__<tool>` are named `<server>_<tool>` here (`chrome-devtools_new_page`, \
 `agent-tower_agent_set_tab`). Ignore steps that need a tool you don't have, and say so when it matters.
+- Dagu (workflows): the Tower runs its own server; never start another. "Open a dagu" means show a workflow's panel: \
+`agent-tower dagu open <name>` (`--start` also runs it, only when asked). `ls ~/.config/agent-tower/workflows` lists them.
+- Your shell call blocks the chat until it ends: start what may take longer than 20 s in the background. Search with \
+`rg` in the repo you mean, never `grep -r` over a folder full of checkouts.
 - When the user says there is a skill for something, look through your skill list for it before asking."""
 
 

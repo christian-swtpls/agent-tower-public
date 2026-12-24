@@ -23,6 +23,7 @@ const { createTower, makeRunner, runTmux } = AgentTower.internals
 const TOOLS = { shell: "bash", subagent: "task" }
 const FILE_TOOLS = new Set(["read", "write", "edit"])
 const POLL_MS = 2000
+const SESSION_OPTION = "@opencode_session"   // set by opencode2.py: the session this tab was opened with
 const PANE_OPTIONS = { message: "@opencode_message", takes: "@opencode_takes_messages" }
 
 const textOf = (result) => (result?.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join("\n")
@@ -143,12 +144,27 @@ function clientFor(ctx) {
 
 const shown = { sid: "", directory: "" }
 
+// The tab's session, before its first prompt: the Tower then has the tab's name, model and folder at once. Once per
+// session and process: the user may go on to another one in the same tab.
+async function adopt({ ctx, tower, env, tmux }) {
+  try {
+    const sid = (await tmux(["show-options", "-pqv", "-t", env.TMUX_PANE, SESSION_OPTION])).trim()
+    if (!/^ses_/.test(sid) || env.AGENT_TOWER_OPENCODE_ADOPTED === sid) return
+    const info = await ctx.session.get({ sessionID: sid })
+    const s = info?.data ?? info
+    if (!s?.id || s.location?.directory !== ctx.location?.directory) return   // another folder's instance takes it
+    env.AGENT_TOWER_OPENCODE_ADOPTED = sid
+    tower.resume({ id: s.id, title: s.title, directory: s.location.directory, model: s.model })
+  } catch {}   // not there yet: asked again
+}
+
 export default {
   id: "agent-tower",
   setup: async (ctx) => {
     const pane = process.env.TMUX_PANE
     const bin = "agent-tower"
     const env = { ...process.env }
+    delete process.env.OPENCODE_DB   // open already; an OpenCode 1.x started from the agent's shell must not write to it
     const tower = createTower({ client: clientFor(ctx), directory: ctx.location?.directory, env, shown, bin,
       run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]) })
     const disconnect = await connect(ctx, tower)
@@ -157,7 +173,7 @@ export default {
       if (shown.sid && shown.directory === ctx.location?.directory) process.env.AGENT_TOWER_OPENCODE_SESSION = shown.sid
       return disconnect()
     }
-    // Resumed: the tab has its session, name and folder before the first prompt.
+    // The session an earlier instance of this plugin had (above).
     const resumed = process.env.AGENT_TOWER_OPENCODE_SESSION
     if (resumed) {
       try {
@@ -171,9 +187,11 @@ export default {
     }
     if (!pane) return close
     runTmux(["set-option", "-pqu", "-t", pane, PANE_OPTIONS.message, ";", "set-option", "-p", "-t", pane, PANE_OPTIONS.takes, "1"])
-    const timer = setInterval(() => { tower.takeTitle(); tower.takeMessage() }, POLL_MS)
+    const mine = () => adopt({ ctx, tower, env: process.env, tmux: runTmux })
+    mine()
+    const timer = setInterval(() => { mine(); tower.takeTitle(); tower.takeMessage() }, POLL_MS)
     timer.unref?.()
     return () => { clearInterval(timer); return close() }
   },
 }
-export const internals = { connect, clientFor }
+export const internals = { connect, clientFor, adopt }

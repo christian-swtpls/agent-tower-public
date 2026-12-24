@@ -862,6 +862,7 @@ def cron_tab_name(job):
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
+OPENCODE_SPARES = "_opencode"   # as agent_tower.opencode2.SPARE_SESSION: an OpenCode kept ready for the next tab
 PATROL_SESSION = "_patrols"   # as agent_tower.cron.PATROL_SESSION: where patrol runs work, out of your tabs
 
 
@@ -1374,6 +1375,11 @@ def read_table(path):
 
 def opencode_models():
     """(the model opencode starts on, favourites then recent ones): its full list is too long for a row of buttons."""
+    two = resume.OPENCODE2
+    if (two / "models.json").exists():   # OpenCode 2 has run here: Claude's short names (opus, sonnet, …)
+        known = read_table(two / "models.json").get("claude-agent") or {}
+        return (read_table(two / "config/opencode.jsonc").get("model"),
+                [f"claude-agent/{name}" for name in CLAUDE_MODELS if name in (known.get("models") or {})])
     state = read_table(OPENCODE_STATE)
     used = {key: [f"{item['providerID']}/{item['modelID']}" for item in state.get(key) or []
                   if isinstance(item, dict) and item.get("providerID") and item.get("modelID")]
@@ -1457,9 +1463,51 @@ def opencode_command(name=None, prompt_expr=None, model=None, view=None):
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
+def take_opencode(session, address, label, name=None, prompt=None, model=None, view=None):
+    """The OpenCode kept ready (agent_tower.opencode2), as a new tab after `address`: its window id. None without one,
+    or without OpenCode 2; the caller then starts an OpenCode, which takes a few seconds."""
+    asked = dict(tmux=session, after=address, folder=pane_path(address), label=label, title=name, prompt=prompt,
+                 model=model, view=view)
+    try:
+        done = subprocess.run(["agent-tower", "opencode", "--tower-take"], input=json.dumps(asked), capture_output=True,
+                              text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    window = done.stdout.strip()
+    return window if done.returncode == 0 and re.fullmatch(r"@\d+", window) else None
+
+
+def keep_opencode(delay=8):
+    """Have one ready for the next tab, once this one has started (both at once would slow it down)."""
+    def later():
+        time.sleep(delay)
+        try:
+            subprocess.run(["agent-tower", "opencode", "--tower-keep"], capture_output=True, timeout=15)
+        except (subprocess.SubprocessError, OSError):
+            pass
+    Thread(target=later, daemon=True).start()
+
+
+def name_opencode(session, window, prompt, provisional):
+    """A name from the prompt for a tab whose OpenCode is running already, unless it was renamed meanwhile."""
+    name = suggest_name(prompt)
+    try:
+        if name and run_tmux("display", "-p", "-t", f"={session}:{window}", "#{window_name}").strip() == provisional:
+            run_tmux("rename-window", "-t", f"={session}:{window}", "--", name)
+            rename_opencode(f"={session}:{window}", name)
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
 def open_prompt_tab(session, address, agent, prompt, model=None, view=None):
     """Open a tab after `address` that starts `agent` on `prompt`; the tab is named by a model from the prompt."""
     provisional = provisional_name(prompt)
+    if agent == "opencode":
+        keep_opencode()
+        ready = take_opencode(session, address, provisional, prompt=prompt, model=model, view=view)
+        if ready:
+            Thread(target=name_opencode, args=(session, ready, prompt, provisional), daemon=True).start()
+            return HTTPStatus.OK, windows(session)
     created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", provisional,
                        "-c", pane_path(address), "-t", address).strip()
     Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model, view),
@@ -1810,6 +1858,10 @@ def apply_window_action(session, current, payload):
             return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
         name = name.strip() if name else None
         label = name or (agent if agent != "shell" else None)
+        if agent == "opencode":
+            keep_opencode()
+            if take_opencode(session, address, label, name, model=model, view=view):
+                return HTTPStatus.OK, windows(session)
         created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", *(("-n", label) if label else ()),
                            "-c", pane_path(address), "-t", address).strip()
         pane = f"={session}:{created}"
@@ -2483,7 +2535,7 @@ def handler(default_session, origin):
                     spaces = session_workspaces()
                     mine = {name for name, space in spaces.items() if space == spaces.get(current, "")}
                     names = [name for name in names if base_session(name) in mine]
-                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION)]   # patrol runs', sign-ins' own
+                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION, OPENCODE_SPARES)]   # patrol runs', sign-ins' own
                     self.send(HTTPStatus.OK, {"sessions": [name for name in names if VIEW_SEP not in name],
                                               "views": [name for name in names if VIEW_SEP in name],
                                               "default": default_session, **session_attention(mine)})

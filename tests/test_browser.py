@@ -16,11 +16,17 @@ WINDOWS = [dict(id="@1", index="0", active=True, panes=1, name="bash"),
            dict(id="@2", index="1", active=False, panes=2, name="claude")]
 
 
+REAL_TAKE = window_bar.take_opencode
+
+
 @pytest.fixture(autouse=True)
 def no_opencode_catalog(tmp_path, monkeypatch):
     """Model names (resume.model_label) never come from the real ~/.cache/opencode/models.json."""
     monkeypatch.setattr(resume, "OPENCODE_MODELS", tmp_path / "no-models.json")
     monkeypatch.setattr(resume, "_models_cache", [None, {}])
+    monkeypatch.setattr(resume, "OPENCODE2", tmp_path / "opencode2")
+    monkeypatch.setattr(window_bar, "take_opencode", lambda *a, **k: None)   # never this machine's own spare
+    monkeypatch.setattr(window_bar, "keep_opencode", lambda *a: None)
 
 
 @pytest.fixture
@@ -1707,3 +1713,58 @@ def test_a_page_beside_its_terminal_is_marked_in_the_web_column():
     assert window_bar.web_page("/apps/41234/?token=ab beside") == {"web": "/apps/41234/?token=ab", "web_beside": True}
     assert window_bar.web_page("/apps/41234/lab") == {"web": "/apps/41234/lab", "web_beside": False}
     assert window_bar.web_page(" beside") == window_bar.web_page("//evil") == {"web": None, "web_beside": False}
+
+
+def test_a_new_opencode_tab_takes_the_one_kept_ready(tmux, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window_bar, "take_opencode", lambda *a, **k: asked.append((a, k)) or "@9")
+    kept = []
+    monkeypatch.setattr(window_bar, "keep_opencode", lambda *a: kept.append(1))
+    assert act({"action": "new", "window": "@1", "agent": "opencode", "name": "Pay", "show": "web"})[0] == HTTPStatus.OK
+    assert asked[0][0][2:] == ("Pay", "Pay") and asked[0][1] == {"model": None, "view": "web"} and kept == [1]
+    assert not [call for call in tmux if "-l" in call or call[0] == "new-window"]   # nothing typed, nothing started
+    assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": "Fix it"})[0] == HTTPStatus.OK
+    assert asked[1][1]["prompt"] == "Fix it"
+
+
+def test_only_a_window_id_counts_as_taken(monkeypatch):
+    take = REAL_TAKE
+    monkeypatch.setattr(window_bar, "pane_path", lambda address: "/w")
+    for code, out, found in ((0, "@12\n", "@12"), (1, "", None), (0, "usage: agent-tower", None)):
+        monkeypatch.setattr(window_bar.subprocess, "run",
+                            lambda *a, **k: window_bar.subprocess.CompletedProcess(a, code, out, ""))
+        assert take("main", "=main:@1", "x") == found
+
+
+def test_opencode2_sessions_models_and_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(resume, "OPENCODE_DB", tmp_path / "opencode.db")
+    with sqlite3.connect(tmp_path / "opencode.db") as old:
+        old.execute("CREATE TABLE session (id, directory, title, time_updated, parent_id, time_archived)")
+        old.executemany("INSERT INTO session VALUES (?, '/w', ?, 1000, NULL, NULL)", [("ses_a", "Old name"), ("ses_b", "Only in 1.x")])
+    two = tmp_path / "opencode2"
+    (two / "config").mkdir(parents=True)
+    (two / "config/opencode.jsonc").write_text('{"model": "claude-agent/opus"}')
+    (two / "models.json").write_text(json.dumps({"claude-agent": {"models": {
+        "opus": {"name": "Claude Opus 5.5", "limit": {"context": 1000}}, "sonnet": {"name": "Claude Sonnet 5.5"}}}}))
+    with sqlite3.connect(two / "opencode.db") as new:
+        new.execute("CREATE TABLE session_v2 (id, directory, title, time_updated, parent_id, time_archived, model)")
+        new.executemany("INSERT INTO session_v2 VALUES (?, '/w', ?, 2000, NULL, NULL, NULL)", [("ses_a", "New name"), ("ses_c", "Fresh")])
+        new.execute("CREATE TABLE session_message (session_id, type, seq, data)")
+        used = {"model": {"providerID": "claude-agent", "id": "opus"}, "tokens": {"input": 2, "output": 8, "cache": {"read": 90, "write": 0}}}
+        new.executemany("INSERT INTO session_message VALUES ('ses_a', 'assistant', ?, ?)",
+                        [(1, json.dumps(used)), (2, json.dumps({**used, "tokens": {"input": 0}}))])   # the latest still runs
+    assert {s["id"]: s["title"] for s in resume.opencode_sessions()} == {
+        "ses_a": "New name", "ses_b": "Only in 1.x", "ses_c": "Fresh"}
+    assert resume.opencode2_states(["ses_a", "ses_c", "ses_b"]) == {
+        "ses_a": ("claude-agent/opus", None, 10, 100), "ses_c": ("claude-agent/opus", None, None, None)}
+    assert resume.model_label("claude-agent/opus") == "Claude Opus 5.5"
+    assert window_bar.opencode_models() == ("claude-agent/opus", ["claude-agent/opus", "claude-agent/sonnet"])
+
+
+def test_claude_working_for_opencode_is_not_a_session_to_resume(tmp_path):
+    path = tmp_path / "x.jsonl"
+    entry = {"type": "user", "cwd": "/w", "message": {"content": "hello"}}
+    path.write_text(json.dumps(entry) + "\n")
+    assert resume._read_claude(path)["first_prompt"] == "hello"
+    path.write_text(json.dumps({**entry, "entrypoint": "opencode"}) + "\n")
+    assert resume._read_claude(path) is None

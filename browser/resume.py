@@ -23,6 +23,9 @@ def claude_project_dirs():
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
 TOWER_DB = Path(os.environ.get("AGENT_TOWER_DB", HOME / ".local/share/agent-tower/tower.db"))
 OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
+# OpenCode 2 has a folder of its own (agent_tower.opencode2), with a copy of 1.x's sessions; `models.json` there has the
+# names and context windows of its models, in the same shape as the catalog below.
+OPENCODE2 = Path(os.environ.get("AGENT_TOWER_OPENCODE2_HOME") or HOME / ".local/share/agent-tower/opencode2")
 # opencode's copy of the models.dev catalog: per provider, each model's name, context window and price
 OPENCODE_MODELS = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "opencode/models.json"
 # Claude and Codex use UUIDs, opencode ses_<letters and digits>
@@ -69,6 +72,8 @@ def _read_claude(path: Path) -> dict | None:
             entry = json.loads(line)
         except ValueError:
             continue
+        if entry.get("entrypoint") == "opencode":
+            return None   # Claude working for an OpenCode 2 session, which is listed itself
         cwd = cwd or entry.get("cwd")
         branch = branch or entry.get("gitBranch")
         if entry.get("type") == "custom-title":
@@ -137,16 +142,19 @@ def codex_sessions() -> list[dict]:
 
 def opencode_sessions() -> list[dict]:
     """opencode's top-level sessions (child sessions are its subagents)."""
-    if not OPENCODE_DB.exists():
-        return []
-    try:
-        with closing(sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=1)) as db:
-            rows = db.execute("SELECT id, directory, title, time_updated FROM session WHERE parent_id IS NULL "
-                              f"AND time_archived IS NULL ORDER BY time_updated DESC LIMIT {LIMIT}").fetchall()
-    except sqlite3.Error:
-        return []
+    rows = {}
+    for path, table in ((OPENCODE2 / "opencode.db", "session_v2"), (OPENCODE_DB, "session")):
+        if not path.exists():
+            continue
+        try:
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+                for row in db.execute(f"SELECT id, directory, title, time_updated FROM {table} WHERE parent_id IS NULL "
+                                      f"AND time_archived IS NULL ORDER BY time_updated DESC LIMIT {LIMIT}"):
+                    rows.setdefault(row[0], row)   # OpenCode 2's copy of a session is the newer one
+        except sqlite3.Error:
+            continue
     return [dict(tool="opencode", id=sid, cwd=cwd, branch=None, updated=updated / 1000, title=title or "",
-                 first_prompt="") for sid, cwd, title, updated in rows]
+                 first_prompt="") for sid, cwd, title, updated in rows.values()]
 
 
 def tower_notes() -> dict[str, dict]:
@@ -344,19 +352,23 @@ def session_models(session_ids) -> dict[str, str]:
     return {sid: state["model"] for sid, state in session_states(session_ids).items() if state["model"]}
 
 
-_models_cache: list = [None, {}]   # [mtime, catalog] of OPENCODE_MODELS
+_models_cache: list = [None, {}]   # [mtimes, catalog] of OPENCODE_MODELS and OpenCode 2's
 
 
 def opencode_catalog() -> dict:
     """provider id -> model id -> {name, limit: {context}, cost: {input, output, cache_read, ...}}; {} without one.
 
     Read again only when opencode refreshes its copy (it does so in the background)."""
+    files = [path for path in (OPENCODE_MODELS, OPENCODE2 / "models.json") if path.exists()]
     try:
-        mtime = OPENCODE_MODELS.stat().st_mtime
-        if _models_cache[0] != mtime:
-            data = json.loads(OPENCODE_MODELS.read_text())
-            _models_cache[:] = [mtime, {provider: info.get("models") or {} for provider, info in data.items()
-                                        if isinstance(info, dict)}]
+        mtimes = [path.stat().st_mtime for path in files]
+        if _models_cache[0] != mtimes:
+            catalog = {}
+            for path in files:
+                for provider, info in json.loads(path.read_text()).items():
+                    if isinstance(info, dict):
+                        catalog[provider] = {**catalog.get(provider, {}), **(info.get("models") or {})}
+            _models_cache[:] = [mtimes, catalog]
     except (OSError, ValueError, AttributeError):
         return {}
     return _models_cache[1]
@@ -381,8 +393,10 @@ def opencode_states(session_ids) -> dict[str, tuple[str | None, None, int | None
     counted tokens, as transcript_state gives them for Claude and Codex. The title stays None: opencode titles
     sessions by itself, and only a name the user gave should rename a tab."""
     ids = list(session_ids)
+    states = opencode2_states(ids)
+    ids = [sid for sid in ids if sid not in states]
     if not ids or not OPENCODE_DB.exists():
-        return {}
+        return states
     try:
         with closing(sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=1)) as db:
             rows = db.execute(
@@ -392,8 +406,7 @@ def opencode_states(session_ids) -> dict[str, tuple[str | None, None, int | None
                 "AND COALESCE(json_extract(data, '$.tokens.total'), json_extract(data, '$.tokens.input'), 0) > 0) "
                 "WHERE n = 1", ids).fetchall()
     except sqlite3.Error:
-        return {}
-    states = {}
+        return states
     for session_id, data in rows:
         try:
             message = json.loads(data)
@@ -406,6 +419,39 @@ def opencode_states(session_ids) -> dict[str, tuple[str | None, None, int | None
             window = context_window(message.get("modelID"))
         percent = min(100, round(100 * used / window)) if used and window else None
         states[session_id] = (model, None, percent, used or None)
+    return states
+
+
+def opencode2_states(session_ids) -> dict[str, tuple[str | None, None, int | None, int | None]]:
+    """The same for OpenCode 2's sessions: the model of the newest reply that counted tokens, else the session's own, else
+    the one OpenCode 2 starts on."""
+    path = OPENCODE2 / "opencode.db"
+    if not session_ids or not path.exists():
+        return {}
+    states = {}
+    try:
+        default = json.loads((OPENCODE2 / "config/opencode.jsonc").read_text()).get("model")
+    except (OSError, ValueError, AttributeError):
+        default = None
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+            for session_id in session_ids:
+                row = db.execute("SELECT model FROM session_v2 WHERE id = ?", (session_id,)).fetchone()
+                if row is None:
+                    continue
+                last = db.execute(
+                    "SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND "
+                    "COALESCE(json_extract(data, '$.tokens.input'), 0) + COALESCE(json_extract(data, '$.tokens.cache.read'), 0) "
+                    "+ COALESCE(json_extract(data, '$.tokens.cache.write'), 0) > 0 ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
+                message = json.loads(last[0]) if last else {}
+                used = message.get("model") or json.loads(row[0] or "{}") or {}
+                model = "/".join(filter(None, (used.get("providerID"), used.get("id")))) or default
+                tokens = opencode_used(message.get("tokens") or {})
+                window = (opencode_model(model).get("limit") or {}).get("context") if model else None
+                percent = min(100, round(100 * tokens / window)) if tokens and window else None
+                states[session_id] = (model, None, percent, tokens or None)
+    except (sqlite3.Error, ValueError, AttributeError):
+        pass
     return states
 
 

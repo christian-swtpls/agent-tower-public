@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import sqlite3
 import sys
 import threading
@@ -164,24 +165,42 @@ def _scan_file(conn, tool: str, path: Path, session: str, agent: str, known: dic
 
 # ------------------------------------------------------------------ opencode ----
 
-def opencode_db(home: Path) -> Path:
-    return home / ".local/share/opencode/opencode.db"
+def opencode_dbs(home: Path) -> list[tuple[Path, str]]:
+    """(database, its session table): OpenCode 2's first (opencode2.py). It starts with a copy of 1.x's sessions, so a
+    session in both counts once, from there."""
+    two = Path(os.environ.get("AGENT_TOWER_OPENCODE2_HOME") or home / ".local/share/agent-tower/opencode2")
+    return [(path, table) for path, table in ((two / "opencode.db", "session_v2"),
+                                              (home / ".local/share/opencode/opencode.db", "session")) if path.exists()]
 
 
 def opencode_sessions(home: Path) -> list[dict]:
-    """Its sessions, newest first: id, parent_id, directory, title, updated (seconds), archived."""
-    path = opencode_db(home)
-    if not path.exists():
-        return []
-    try:
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
-            return [dict(id=i, parent_id=parent, directory=folder, title=title, updated=updated / 1000,
-                         archived=bool(archived))
-                    for i, parent, folder, title, updated, archived in db.execute(
-                        "SELECT id, parent_id, directory, title, time_updated, time_archived FROM session "
-                        "ORDER BY time_updated DESC")]
-    except sqlite3.Error:
-        return []
+    """Its sessions, newest first: id, parent_id, directory, title, updated (seconds), archived, db (where it is)."""
+    found: dict = {}
+    for path, table in opencode_dbs(home):
+        try:
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+                for i, parent, folder, title, updated, archived in db.execute(
+                        f"SELECT id, parent_id, directory, title, time_updated, time_archived FROM {table}"):
+                    found.setdefault(i, dict(id=i, parent_id=parent, directory=folder, title=title, updated=updated / 1000,
+                                             archived=bool(archived), db=path))
+        except sqlite3.Error:
+            continue
+    return sorted(found.values(), key=lambda s: s["updated"], reverse=True)
+
+
+def _opencode_messages(db, session: str):
+    """(created ms, model, tokens) of a session's replies, from either version's database. Not OpenCode 2's by Claude
+    Code (its claude-agent provider): Claude Code writes its own transcript of them, which is counted with Claude's."""
+    two = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_v2'").fetchone()
+    rows = db.execute("SELECT time_created, data FROM session_message WHERE session_id=? AND type='assistant'" if two else
+                      "SELECT time_created, data FROM message WHERE session_id=?", (session,))
+    for created, data in rows:
+        message = json.loads(data)
+        model = message.get("model") or {}
+        if two and model.get("providerID") != "claude-agent":
+            yield created, model.get("id"), message.get("tokens") or {}
+        elif not two and message.get("role") == "assistant":
+            yield created, message.get("modelID"), message.get("tokens") or {}
 
 
 def _scan_opencode(conn, home: Path) -> int:
@@ -191,20 +210,24 @@ def _scan_opencode(conn, home: Path) -> int:
     changed = [s for s in sessions if int(s["updated"] * 1000) > seen.get("opencode:" + s["id"], 0)]
     if not changed:
         return 0
-    with closing(sqlite3.connect(f"file:{opencode_db(home)}?mode=ro", uri=True, timeout=1)) as db:
-        for s in changed:
+    for path in {s["db"] for s in changed}:
+        _scan_opencode_db(conn, path, [s for s in changed if s["db"] == path], parents)
+    return len(changed)
+
+
+def _scan_opencode_db(conn, path: Path, sessions: list[dict], parents: dict) -> None:
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
+        for s in sessions:
             rows: dict = defaultdict(lambda: dict.fromkeys(COUNTS, 0))
-            for created, data in db.execute("SELECT time_created, data FROM message WHERE session_id=?", (s["id"],)):
-                message = json.loads(data)
-                used = message.get("tokens") or {}
+            for created, model, used in _opencode_messages(db, s["id"]):
                 cache = used.get("cache") or {}
                 counts = {"input": used.get("input") or 0, "cache_write": cache.get("write") or 0,
                           "cache_read": cache.get("read") or 0, "thinking": used.get("reasoning") or 0,
                           # opencode keeps thinking apart from its output; Claude and Codex count it in
                           "output": (used.get("output") or 0) + (used.get("reasoning") or 0)}
-                if message.get("role") != "assistant" or not any(counts.values()):
+                if not any(counts.values()):
                     continue
-                row = rows[_hour(created / 1000), message.get("modelID") or "unknown"]
+                row = rows[_hour(created / 1000), model or "unknown"]
                 row["replies"] += 1
                 for name, n in counts.items():
                     row[name] += n
@@ -224,7 +247,6 @@ def _scan_opencode(conn, home: Path) -> int:
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-    return len(changed)
 
 
 # ------------------------------------------------------------------ scan and read ----
