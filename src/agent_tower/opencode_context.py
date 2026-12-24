@@ -22,6 +22,9 @@ user sees this tab live, and can see panes you open beside it. To see a pane you
 - "Interactive shell", "shell pane", a login, a password, MFA, sudo, or any command the user must run: load the \
 `user-run` skill. It opens a shell beside you with the command typed, and the user presses Enter. Your own shell tool \
 has no terminal for the user to type in. Don't open a sign-in web page in place of a command's login.
+- When you have the `rune` server's tools (`open_terminal`), the user is looking at OpenCode's web page, not at this \
+pane, and a pane beside it stays hidden. For a command the user should see, type into or run, use OpenCode's own \
+terminal beside the chat instead: the `interactive-cmd` skill's "OpenCode 2 page" section.
 - "Side pane", "plan pane", "todo list": load the `side-plan` skill. Send your steps at the start of work with 3 or \
 more steps."""
 NO_TMUX_NOTE = "- This session is not in a tmux pane: skills that open a pane beside you do not work here."

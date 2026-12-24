@@ -43,6 +43,7 @@ time and in order.
 | `permission.asked` in a subagent | also `Notification` `subagent_permission` on the main session | the prompt blocks the whole TUI: the session shows waiting, and a push offers Deny only |
 | `permission.replied` in a subagent | `Notification` `permission_answered` on the main session | clears that wait |
 | `question.asked` | `Notification` (`elicitation_dialog`) | |
+| `question.replied`, `question.rejected` | `Notification` `question_answered` on the main session | closes the question at once, not at the next prompt. OpenCode 2's forms (`form.created`, `form.replied`, `form.cancelled`, such as "Allow OpenCode to search the web") come in as these. |
 | `session.idle` | `Stop` (root) / `SubagentStop` (child) | `last_assistant_message` from the latest assistant text part |
 | `session.error` `MessageAbortedError` | `Interrupt` | |
 | `session.deleted`, plugin `dispose` (opencode exits) | `SessionEnd` (`deleted` / `exit`) | `dispose` sends synchronously |
@@ -223,6 +224,26 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
 - **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
 - **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
 - Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
+
+### The interactive shell on the page (`skills/interactive-cmd/scripts/oc-term.mjs`)
+
+On the page, a tmux pane beside the agent stays hidden behind it, so the IDE pane and `user-run` use OpenCode's own
+terminal beside the chat. The agent shows it with the page's `rune` MCP server (`open_terminal`; that server exists only
+while the page is open, which is also how the agent knows the page is on screen). `oc-term.mjs` does the rest through the
+session's server, found as the `opencode serve` above the agent's process (its `--port` and `OPENCODE_PASSWORD`):
+
+| Step | Route (experimental, checked on 1.19.6) |
+|---|---|
+| Which terminal | `GET /api/experimental/session/<id>/terminal`, the running one that `…/terminal/read` names, else the newest. The page replaces its terminal now and then: looked up on every call. |
+| Type, Enter, keys | `POST …/persistent-pty/<pty>/connect-token` (needs `x-opencode-ticket: 1`, else 403), then the WebSocket `…/connect?ticket=…&takeover=true&cursor=<output tail>`: send after `attached`. The page holds control, so without `takeover` the socket closes with 4404. |
+| Read, wait for a marker | `GET …/session/<id>/terminal/read?lines=N` (`screen.text`, physical rows: a row as wide as the terminal is joined with the next) |
+| At a prompt? | `foregroundProcess` of the terminal (`bash`, `zsh`, …) |
+
+`POST …/session/<id>/terminal` also makes a terminal, but the page doesn't show one made that way (and needs `args` and
+`env`, even empty), so the agent opens it through `open_terminal`. `stage`, `run` and `key` start a watcher per session
+(`oc-term.mjs watch`, its pid in `$XDG_RUNTIME_DIR/oc-term-<uid>/`) that does what `ide-watch.sh` does: `@needs_you` on
+the tab's pane, a push after 6 s and reminders. It ends with the session's last terminal or after an hour with nothing
+to watch.
 
 ## Gaps (not done here)
 

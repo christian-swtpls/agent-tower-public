@@ -13,7 +13,7 @@
 //   tool part with error       -> PostToolUseFailure (a rejected or failed call never reaches tool.execute.after)
 //   permission.asked           -> PermissionRequest; a subagent's also blocks the TUI, so the main session gets a
 //                                 Notification (subagent_permission). permission_answered once none is open
-//   question.asked             -> Notification (elicitation_dialog)
+//   question.asked             -> Notification (elicitation_dialog); question.replied/rejected -> question_answered
 //   session.idle               -> Stop, or SubagentStop for a child session
 //   session.error (aborted)    -> Interrupt
 //   session.deleted, exit      -> SessionEnd
@@ -330,6 +330,12 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
                                     message: clip(q.question ?? q.header ?? "a question", 500) })
         return
       }
+      case "question.replied":
+      case "question.rejected":
+        // Answered (or dismissed) in the TUI or the page: the tab stops waiting now, not at the next prompt.
+        if (sid) send("Notification", rootOf(sid), { notification_type: "question_answered",
+                                                     message: event.type === "question.rejected" ? "rejected" : "replied" })
+        return
       case "session.idle": {
         if (!sid) return
         busy.delete(sid)
