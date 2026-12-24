@@ -349,18 +349,44 @@ module.exports = plugin.defineWindow((ctx) => {
     ].filter(Boolean))
   }
 
+  // ---------------------------------------------------------------- Side panes
+
+  // A tmux pane beside the agent that asks to be shown here (`tmux set -p @dock_title TITLE`, e.g. the experiment
+  // pane): on OpenCode's page it would sit hidden behind it. Its screen as the Tower read it, colours kept.
+  // Its widest line fits the panel: the code font is about 0.6 of its size wide; under 8 pt it scrolls sideways.
+  const fit = (p, width) => {
+    const cols = Math.max(40, ...p.lines.map((segs) => segs.reduce((n, x) => n + x.text.length, 0)))
+    return Math.max(8, Math.min(12, Math.floor(((width || 600) - 56) / cols / 0.6 * 2) / 2))
+  }
+  function panesView(sid, e, props) {
+    const list = e?.data?.panes ?? []
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!list.length) return ui.col(COL, [ui.text("No side panes in this session's tab.", WEAK)])
+    return ui.col(COL, list.map((p) => {
+      const size = fit(p, props?.width)
+      return ui.col({ gap: 6, w: "full" }, { key: `p${p.pane}` }, [
+        list.length > 1 ? ui.text(p.title, H) : null,
+        ui.box({ w: "full", pad: 10, fill: "surface-1", scrollX: true }, [
+          ui.col({ gap: 0 }, p.lines.map((segs, n) => segs.length
+            ? ui.rich(segs.map((x) => ({ ...x, mono: true })), { size, wrap: false, mono: true, key: `l${n}` })
+            : ui.text(" ", { size, mono: true, key: `l${n}` }))),
+        ]),
+      ].filter(Boolean))
+    }))
+  }
+
   // ---------------------------------------------------------------- Panels and pills
 
   const editorsOf = (id) => id === "questions" ? fields : id === "drafts" ? draftFields : id === "signin" ? [...codeFields.values()] : []
   // has(data): offered only while it has something (sign-in, Dagu, score); without it, always.
-  const panel = (id, title, icon, order, draw, has) => ctx.AddPanel({
-    id, title, icon, order,
+  const panel = (id, title, icon, order, draw, has, tabTitle) => ctx.AddPanel({
+    id, title, icon, order, tabTitle,
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
       const e = stateOf(props.sessionId)
       const fieldsVersion = editorsOf(id).map((f) => f.Version()).join(".")
-      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () => draw(props.sessionId, e))
+      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () => draw(props.sessionId, e, props))
     },
   })
   panel("questions", "Questions", "question", 1, questionsView)
@@ -369,6 +395,10 @@ module.exports = plugin.defineWindow((ctx) => {
   panel("signin", "Sign-in", "key", 4, signinView, (d) => d.signins?.length)
   panel("dagu", "Dagu", "flow", 5, daguView, (d) => d.dagu?.length)
   panel("score", "Score", "score", 6, scoreView, (d) => d.score)
+  panel("panes", "Side panes", "table", 7, panesView, (d) => d.panes?.length, (sid) => {
+    const list = stateOf(sid)?.data?.panes ?? []
+    return list.length === 1 ? list[0].title : "Side panes"
+  })
 
   const open = (id) => Layout.OpenPanel(id)
   const narrow = () => { try { return Boolean(Layout.Narrow?.()) } catch { return false } }   // a phone: short pill labels

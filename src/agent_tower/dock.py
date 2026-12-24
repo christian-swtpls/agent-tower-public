@@ -5,7 +5,7 @@ OpenCode's page draws the panels itself, from a GUI plugin (opencode2_gui/init.j
 it calls the Tower's server plugin (opencode2_plugin.js) through OpenCode's RPC, which runs `agent-tower dock`:
 
   agent-tower dock state SESSION     -> {"ok", "questions", "drafts", "plan", "needs", "signins", "dagu", "score",
-                                         "version"}, as JSON
+                                         "panes", "version"}, as JSON
   agent-tower dock act SESSION       -> {"ok", "text"}; the action as JSON on stdin:
       {"panel": "questions", "action": "send", "id": 12, "answers": [...]}   also resend, dismiss
       {"panel": "drafts", "action": "stage", "id": 7, "text": "..."}          also shorten, done
@@ -36,6 +36,13 @@ from . import drafts, plan, questions, tabs
 SEEN_S = 15                   # a page that asked this recently shows the panels itself (window_bar.dock_shown)
 PANE = re.compile(r"%[0-9]{1,6}")
 SIGNIN_TEXT = {"caption": 300, "code": 64, "hint": 300}   # as window_bar.SIGNIN_TEXT
+PANE_LINES, PANE_COLS = 80, 160   # a mirrored side pane: its last lines, each cut to this width
+# SGR -> the span's look in OpenCode's theme: red/green/yellow are meaning (the experiment pane's significance), dim is
+# weak text, the rest stays the theme's text colour.
+SGR_COLOR = {31: "status-danger", 91: "status-danger", 32: "status-success", 92: "status-success",
+             33: "status-warning", 93: "status-warning", 90: "text-weak"}
+SGR = re.compile(r"\x1b\[([0-9;]*)m")
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-ln-z]")   # links and other escapes: dropped
 
 
 def seen_dir(home: Path) -> Path:
@@ -121,17 +128,64 @@ def _signin(pane: str, raw: str) -> dict | None:
     return out
 
 
-def _tab(pane: str | None) -> tuple[dict, list]:
-    """The tab's panes that ask for the user ({pane: @needs_you}) and its sign-ins, from tmux: the session's window,
-    and sign-ins elsewhere that name it (one run out of sight)."""
+def spans(line: str) -> list[dict]:
+    """One terminal line with ANSI colours as the dock's rich-text segments: {"text", "color"?, "bold"?}."""
+    out, look, at = [], {}, 0
+    for m in SGR.finditer(line):
+        if m.start() > at:
+            out.append({"text": line[at:m.start()], **look})
+        at = m.end()
+        for code in (int(c) if c else 0 for c in m.group(1).split(";")):
+            if code == 0:
+                look = {}
+            elif code == 1:
+                look["bold"] = True
+            elif code == 2:
+                look["color"] = "text-weak"
+            elif code in (22, 39):
+                look.pop("bold" if code == 22 else "color", None)
+            elif code in SGR_COLOR:
+                look["color"] = SGR_COLOR[code]
+    if at < len(line):
+        out.append({"text": line[at:], **look})
+    return [x for x in out if x["text"]]
+
+
+def _mirror(pane: str, title: str) -> dict:
+    """A side pane of the tab that asks to be shown in the dock (`tmux set -p @dock_title TITLE`, e.g. the experiment
+    pane): what it shows now, its colours kept. A pane beside the agent is hidden behind OpenCode's page."""
+    text = tabs.tmux("capture-pane", "-p", "-e", "-t", pane)
+    lines = [OSC.sub("", l) for l in text.rstrip("\n").split("\n")][-PANE_LINES:]
+    out = []
+    for line in lines:
+        segs, width = [], 0
+        for seg in spans(line):
+            room = PANE_COLS - width
+            if room <= 0:
+                break
+            seg["text"] = seg["text"][:room]
+            width += len(seg["text"])
+            segs.append(seg)
+        out.append(segs)
+    while out and not out[-1]:
+        out.pop()
+    return {"pane": pane, "title": " ".join(title.split())[:60], "lines": out}
+
+
+def _tab(pane: str | None) -> tuple[dict, list, list]:
+    """The tab's panes that ask for the user ({pane: @needs_you}), its sign-ins and the side panes it shows in the dock,
+    from tmux: the session's window, and sign-ins elsewhere that name it (one run out of sight)."""
     if not pane:
-        return {}, []
+        return {}, [], []
     window = tabs.tmux("display", "-p", "-t", pane, "#{window_id}").strip()
     if not window:
-        return {}, []
-    asking, signins = {}, []
-    for row in tabs.tmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@needs_you}\t#{@signin}").splitlines():
-        p, w, text, raw = (row.split("\t", 3) + ["", "", ""])[:4]
+        return {}, [], []
+    asking, signins, mirrors = {}, [], []
+    for row in tabs.tmux("list-panes", "-a", "-F",
+                         "#{pane_id}\t#{window_id}\t#{@needs_you}\t#{@dock_title}\t#{@signin}").splitlines():
+        p, w, text, title, raw = (row.split("\t", 4) + ["", "", "", ""])[:5]
+        if w == window and title.strip() and p != pane:
+            mirrors.append(_mirror(p, title))
         target = None
         if raw.strip():
             try:
@@ -145,7 +199,7 @@ def _tab(pane: str | None) -> tuple[dict, list]:
             found = _signin(p, raw)
             if found:
                 signins.append(found)
-    return asking, signins
+    return asking, signins, mirrors
 
 
 def _score(key: str) -> dict | None:
@@ -181,11 +235,11 @@ def _dagu(home: Path, key: str) -> list[dict]:
 
 def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     pane = _pane(conn, key)
-    asking, signins = _tab(pane)
+    asking, signins, mirrors = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
            "plan": _plan(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
-           "dagu": _dagu(home, key) if home else [], "score": _score(key)}
+           "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors}
     # The page redraws only when this changes.
     out["version"] = hashlib.sha1(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return out
@@ -227,7 +281,7 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     pane = action.get("pane")
     if not isinstance(pane, str) or not PANE.fullmatch(pane):
         return {"ok": False, "text": "Unknown sign-in."}
-    found = next((s for s in _tab(_pane(conn, key))[1] if s["pane"] == pane), None)
+    found = next((s for s in _tab(_pane(conn, key))[1] if s["pane"] == pane), None)   # only this tab's
     if not found:
         return {"ok": False, "gone": True, "text": "This sign-in has ended."}
     if action.get("action") == "cancel":

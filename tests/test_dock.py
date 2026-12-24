@@ -64,15 +64,17 @@ def tab(conn, monkeypatch):
     store.ingest_hook(conn, hook("SessionStart"), ctx={"tmux_pane": "%5"}, ts=1)
     signin = json.dumps({"url": "https://accounts.example/device", "caption": "gcloud", "code": "AB-12", "paste": True})
     away = json.dumps({"url": "https://sso.example/", "window": "@2"})
-    rows = {"%5": ("@2", "", ""), "%8": ("@2", "paste the code", signin), "%9": ("@7", "", away),
-            "%6": ("@3", "", signin)}
+    rows = {"%5": ("@2", "", "", ""), "%8": ("@2", "paste the code", "", signin), "%9": ("@7", "", "", away),
+            "%6": ("@3", "", "", signin), "%4": ("@2", "", "Experiment", ""), "%3": ("@3", "", "Other tab", "")}
     calls = []
 
     def tmux(*args):
         if args[0] == "display":
             return "@2\n" if args[-2] == "%5" else ""
         if args[0] == "list-panes":
-            return "".join(f"{p}\t{w}\t{t}\t{r}\n" for p, (w, t, r) in rows.items())
+            return "".join(f"{p}\t{w}\t{t}\t{d}\t{r}\n" for p, (w, t, d, r) in rows.items())
+        if args[0] == "capture-pane":
+            return f"\x1b[1mE31\x1b[0m · 12:18\n\nC5 \x1b[32m+0.012\x1b[0m \x1b[2m+0.007\x1b[0m {'x' * 300}\n\n\n"
         calls.append(args)
         return ""
     monkeypatch.setattr(tabs, "tmux", tmux)
@@ -85,6 +87,23 @@ def test_state_has_what_the_tab_waits_for_and_its_signins(conn, tab):
     assert [(x["pane"], x.get("caption"), x["paste"]) for x in s["signins"]] == [("%8", "gcloud", True),
                                                                                  ("%9", None, False)]
     assert dock.state(conn, "s2")["signins"] == [] and dock.state(conn, "s2")["needs"] is None
+
+
+def test_side_panes_of_the_tab_that_ask_for_the_dock_are_mirrored_with_their_colours(conn, tab):
+    (mirror,) = dock.state(conn, "s1")["panes"]   # the other tab's marked pane is not this session's
+    assert mirror["pane"] == "%4" and mirror["title"] == "Experiment"
+    assert mirror["lines"][0] == [{"text": "E31", "bold": True}, {"text": " · 12:18"}]
+    assert mirror["lines"][1] == [] and len(mirror["lines"]) == 3   # blank lines inside kept, trailing ones dropped
+    row = mirror["lines"][2]
+    assert row[1] == {"text": "+0.012", "color": "status-success"} and row[3] == {"text": "+0.007", "color": "text-weak"}
+    assert sum(len(x["text"]) for x in row) == dock.PANE_COLS
+
+
+def test_spans_follow_sgr_codes_and_drop_other_escapes():
+    assert dock.spans("\x1b[31;1m-0.017\x1b[22m x\x1b[39m y") == [
+        {"text": "-0.017", "color": "status-danger", "bold": True}, {"text": " x", "color": "status-danger"},
+        {"text": " y"}]
+    assert dock.OSC.sub("", "a\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ b\x1b[2K") == "alink b"
 
 
 def test_needs_falls_back_to_the_blocker_then_what_the_agent_waits_for(conn):
@@ -234,13 +253,13 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score"}
+    assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score", "panes"}
     assert all(p["mobile"]["kind"] == "menu" for p in out["panels"].values())   # offered on a phone too
     assert "Deploy window" in out["panels"]["questions"]["body"] and "Tonight" in out["panels"]["questions"]["body"]
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
-    assert out["enabled"] == {"signin": False, "dagu": False, "score": False}   # offered only with something to show
+    assert out["enabled"] == {"signin": False, "dagu": False, "score": False, "panes": False}   # only with something
     assert out["pills"]["needs"] is None and out["pills"]["score"] is None
-    for icon in ("question", "draft", "plan", "key", "flow", "score", "bell"):
+    for icon in ("question", "draft", "plan", "key", "flow", "score", "bell", "table"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()

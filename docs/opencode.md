@@ -187,6 +187,11 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 | Sign-in | `agent-tower qr`'s @signin: the page, its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
 | Dagu | the session's runs, step and state, a link to Dagu's page, Put away an ended run; approving stays in Dagu | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
 | Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
+| (pane's title, e.g. Experiment) | a tmux pane of the tab marked `tmux set -p @dock_title TITLE` (the experiment-pane skill does), mirrored with its colours, fitted to the width | while one is marked | none |
+
+**Read aloud stays in the browser.** OpenCode's `Audio.SpeakAsync` uses the operating system's speech engine (macOS
+`say`, Windows, Linux `espeak`): in the web build it returns false and never reaches the browser's `speechSynthesis`
+(checked on 2.6.7). The browser's own player (speech-panel.js) keeps playing spoken replies on these tabs.
 
 "Needs you: …" says what the session waits for (a pane of its tab with @needs_you, else its blocker, else
 `waiting_for`) when no question set or sign-in already says it. On a narrow window the pills keep only a word or two.
@@ -197,7 +202,8 @@ only for the session that asks (a sign-in only in its tab's panes).
 
 ```
 init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-->  opencode2_plugin.js (DOCK_RPC)
-    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py, dagu.py, tmux)
+    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py, dagu.py, tmux:
+                                                          sign-ins, @needs_you, @dock_title panes)
 ```
 
 - **No doubles.** Each `state` call touches `<tower home>/dock-seen/<session>`; the browser (`window_bar.dock_shown`)
@@ -212,7 +218,8 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
   that touches `opencode2_gui/`, each browser asks again. "Not now" leaves the HTML panels as before.
 - **What OpenCode refuses, silently or loudly:** `pattern` in RPC schemas (the handler checks the session id; handlers
   must be async; over HTTP it is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`); `size` on `ui.field`
-  (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show).
+  (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show);
+  `scrollX` on a column (its children go side by side: scroll an outer `ui.box` instead).
 - **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
 - **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
 - Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
