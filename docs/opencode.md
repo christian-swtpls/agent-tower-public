@@ -175,6 +175,56 @@ tools hide behind `execute`, and the Chrome guard with them.
   gets a score pill only once the project writes the file for it.
 - A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
+### The Tower's panels in OpenCode's dock (`opencode2_gui/`, `dock.py`)
+
+On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself (in its theme, so dark on our
+tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu (`mobile.kind: "menu"`):
+
+| Panel | What | Offered | Pill above the message box |
+|---|---|---|---|
+| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss | always | "3 questions for you" (red: not delivered) |
+| Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
+| Plan | the side-plan steps | always | (the "Needs you" pill opens it) |
+| Sign-in | `agent-tower qr`'s @signin: the page, its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
+| Dagu | the session's runs, step and state, a link to Dagu's page, Put away an ended run; approving stays in Dagu | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
+| Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
+| (pane's title, e.g. Experiment) | a tmux pane of the tab marked `tmux set -p @dock_title TITLE` (the experiment-pane skill does), mirrored with its colours, fitted to the width | while one is marked | none |
+
+**Read aloud stays in the browser.** OpenCode's `Audio.SpeakAsync` uses the operating system's speech engine (macOS
+`say`, Windows, Linux `espeak`): in the web build it returns false and never reaches the browser's `speechSynthesis`
+(checked on 2.6.7). The browser's own player (speech-panel.js) keeps playing spoken replies on these tabs.
+
+"Needs you: …" says what the session waits for (a pane of its tab with @needs_you, else its blocker, else
+`waiting_for`) when no question set or sign-in already says it. On a narrow window the pills keep only a word or two.
+
+The Tower keeps the logic: the panels only draw `agent-tower dock state SESSION` and pass on what the user did
+(`agent-tower dock act SESSION`, the action as JSON on stdin), the same functions the browser's HTML panels call, and
+only for the session that asks (a sign-in only in its tab's panes).
+
+```
+init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-->  opencode2_plugin.js (DOCK_RPC)
+    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py, dagu.py, tmux:
+                                                          sign-ins, @needs_you, @dock_title panes)
+```
+
+- **No doubles.** Each `state` call touches `<tower home>/dock-seen/<session>`; the browser (`window_bar.dock_shown`)
+  leaves out its HTML questions, drafts, score, Dagu and sign-in for a tab whose session's dock asked within 15 s. The
+  tab's state dot and line stay. A browser that hasn't enabled the plugin never asks, so it keeps the HTML ones.
+  (`browser/` changes are live after `browser/install.sh`.)
+- **A GUI plugin** (`plugin.toml`, contract 1.22, `capabilities = ["server-rpc"]`). `prepare()` adds its folder to the
+  config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say
+  desktop only. It runs in OpenCode's plugin VM: CommonJS, no `fetch`, no DOM; it polls every 3 s for the sessions on
+  screen and redraws only when the state's `version` changes.
+- **OpenCode asks to enable it**, once, and again whenever its files change (keyed by their hash): after a Tower update
+  that touches `opencode2_gui/`, each browser asks again. "Not now" leaves the HTML panels as before.
+- **What OpenCode refuses, silently or loudly:** `pattern` in RPC schemas (the handler checks the session id; handlers
+  must be async; over HTTP it is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`); `size` on `ui.field`
+  (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show);
+  `scrollX` on a column (its children go side by side: scroll an outer `ui.box` instead).
+- **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
+- **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
+- Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
+
 ### The interactive shell on the page (`skills/interactive-cmd/scripts/oc-term.mjs`)
 
 On the page, a tmux pane beside the agent stays hidden behind it, so the IDE pane and `user-run` use OpenCode's own

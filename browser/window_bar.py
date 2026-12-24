@@ -913,6 +913,26 @@ def short_age(seconds):
             return f"{int(seconds // size)}{unit}"
 
 
+DOCK_SEEN_S = 15   # as agent_tower/dock.py SEEN_S
+_dock_cache = (0.0, frozenset())
+
+
+def dock_shown():
+    """Sessions whose OpenCode page draws the Tower's panels itself (agent_tower/dock.py, `dock-seen/<key>`, touched on
+    every poll of its dock): their tabs leave out the HTML panels and pills, which would show the same twice."""
+    global _dock_cache
+    if time.monotonic() - _dock_cache[0] < 1:
+        return _dock_cache[1]
+    folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "agent-tower/dock-seen"
+    now = time.time()
+    try:
+        found = frozenset(p.name for p in folder.iterdir() if now - p.stat().st_mtime < DOCK_SEEN_S)
+    except OSError:
+        found = frozenset()
+    _dock_cache = (time.monotonic(), found)
+    return found
+
+
 def tab_state(session, window):
     """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
     shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
@@ -961,7 +981,10 @@ def tab_state(session, window):
             # A sign-in waiting on the user (signin-panel.js).
             "signin": signin or None,
             "agent": any(f.get("state") != "dead" for f in found),
-            "keys": [f["key"] for f in found if f["unread"]]}
+            "keys": [f["key"] for f in found if f["unread"]]} | (
+        # OpenCode's page shows them in its dock: the state and line stay, the panels and pills go.
+        {**dict.fromkeys(("questions", "drafts", "score", "dagu", "signin")), "dock": True}
+        if dock_shown() & {f["key"] for f in found} else {})
 
 
 _signin_qr_cache: dict[str, bytes] = {}
