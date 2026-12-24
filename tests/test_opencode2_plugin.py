@@ -95,6 +95,22 @@ await event("permission.replied", { sessionID: "ses_r", requestID: "per_2", repl
     assert (out["sent"][-1]["notification_type"], out["sent"][-1]["message"]) == ("permission_answered", "always")
 
 
+def test_an_answered_or_cancelled_form_ends_the_question():
+    # OpenCode 2 asks through forms ("Allow OpenCode to search the web…"); the pill stayed until the next prompt.
+    out = run(START + """
+await event("form.created", { form: { id: "frm_1", sessionID: "ses_r", title: "Web search",
+  fields: [{ description: "Allow OpenCode to search the web for up-to-date information?" }] } })
+await event("form.replied", { id: "frm_1", sessionID: "ses_r", answer: { allow: true } })
+await event("form.created", { form: { id: "frm_2", sessionID: "ses_r", title: "Pick", fields: [{ title: "Which?" }] } })
+await event("form.cancelled", { id: "frm_2", sessionID: "ses_r" })
+await event("form.replied", { id: "frm_x", sessionID: "srv_signin", answer: {} })
+""")
+    notes = [(p["notification_type"], p["message"]) for p in out["sent"] if p["hook_event_name"] == "Notification"]
+    assert notes == [("elicitation_dialog", "Allow OpenCode to search the web for up-to-date information?"),
+                     ("question_answered", "replied"), ("elicitation_dialog", "Which?"),
+                     ("question_answered", "rejected")]
+
+
 def test_a_subagent_whose_prompt_comes_before_its_event_is_not_a_session_of_its_own():
     out = run(START + """
 await hooks.prompt({ sessionID: "ses_c", prompt: { text: "echo" } })
