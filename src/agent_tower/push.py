@@ -559,7 +559,7 @@ def _moved_on(conn, key: str, since: float) -> bool:
         "SELECT 1 FROM events WHERE agent_key=? AND source='hook' AND ts>?"
         " AND (event_type != 'Notification'"
         "      OR CASE WHEN json_valid(payload) THEN json_extract(payload, '$.notification_type') END"
-        "         IN ('subagent_permission', 'permission_answered'))"
+        "         IN ('subagent_permission', 'permission_answered', 'question_answered'))"
         " LIMIT 1", (key, since + 1e-3)).fetchone() is not None
 
 

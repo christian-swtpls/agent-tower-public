@@ -534,6 +534,20 @@ def test_a_subagents_prompt_answered_in_the_tui_clears_the_session(conn, cfg):
     assert push._moved_on(conn, "s1", 1010)
 
 
+def test_an_opencode_question_answered_on_the_page_clears_the_session_at_once(conn, cfg):
+    store.ingest_hook(conn, hook("SessionStart", source="startup"), ctx={"tmux_pane": "%5"}, ts=1000)
+    store.ingest_hook(conn, hook("Notification", notification_type="elicitation_dialog",
+                                 message="Allow OpenCode to search the web?"), ctx={"tmux_pane": "%5"}, ts=1010)
+    assert store.get_agent(conn, "s1")["status"] == "waiting"
+    store.ingest_hook(conn, hook("Notification", notification_type="question_answered", message="replied"),
+                      ctx={"tmux_pane": "%5"}, ts=1020)
+    row = store.get_agent(conn, "s1")
+    assert row["status"] == "working" and row["observed_wait"] is None
+    assert conn.execute("SELECT count(*) FROM notifications WHERE session_key='s1' AND kind='question'"
+                        " AND resolved_at IS NULL").fetchone()[0] == 0
+    assert push._moved_on(conn, "s1", 1010)
+
+
 # ---------------------------------------------------------------- questions (ask_user)
 
 
