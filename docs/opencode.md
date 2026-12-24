@@ -174,6 +174,26 @@ tools hide behind `execute`, and the Chrome guard with them.
   gets a score pill only once the project writes the file for it.
 - A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
+### The interactive shell on the page (`skills/interactive-cmd/scripts/oc-term.mjs`)
+
+On the page, a tmux pane beside the agent stays hidden behind it, so the IDE pane and `user-run` use OpenCode's own
+terminal beside the chat. The agent shows it with the page's `rune` MCP server (`open_terminal`; that server exists only
+while the page is open, which is also how the agent knows the page is on screen). `oc-term.mjs` does the rest through the
+session's server, found as the `opencode serve` above the agent's process (its `--port` and `OPENCODE_PASSWORD`):
+
+| Step | Route (experimental, checked on 1.19.6) |
+|---|---|
+| Which terminal | `GET /api/experimental/session/<id>/terminal`, the running one that `…/terminal/read` names, else the newest. The page replaces its terminal now and then: looked up on every call. |
+| Type, Enter, keys | `POST …/persistent-pty/<pty>/connect-token` (needs `x-opencode-ticket: 1`, else 403), then the WebSocket `…/connect?ticket=…&takeover=true&cursor=<output tail>`: send after `attached`. The page holds control, so without `takeover` the socket closes with 4404. |
+| Read, wait for a marker | `GET …/session/<id>/terminal/read?lines=N` (`screen.text`, physical rows: a row as wide as the terminal is joined with the next) |
+| At a prompt? | `foregroundProcess` of the terminal (`bash`, `zsh`, …) |
+
+`POST …/session/<id>/terminal` also makes a terminal, but the page doesn't show one made that way (and needs `args` and
+`env`, even empty), so the agent opens it through `open_terminal`. `stage`, `run` and `key` start a watcher per session
+(`oc-term.mjs watch`, its pid in `$XDG_RUNTIME_DIR/oc-term-<uid>/`) that does what `ide-watch.sh` does: `@needs_you` on
+the tab's pane, a push after 6 s and reminders. It ends with the session's last terminal or after an hour with nothing
+to watch.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
