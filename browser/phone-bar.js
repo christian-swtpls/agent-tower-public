@@ -2,7 +2,8 @@
 // open session (name, state, model, what it does), a machine meter and a session count. Swipe the bar sideways for
 // the previous or next session, down (or tap the count) for the session grid: every session as a card with its last
 // lines, the ones that need you on top. The meter opens the machine sheet: CPU, RAM and disk over the last hour and
-// who uses them. A session that starts needing you shows a banner under the bar. Notifications stay on: no bell here.
+// who uses them. A session that starts needing you shows a banner under the bar. Tap
+// the session's name for its menu, a sheet from the bottom, which also has the phone's notifications switch (no bell here).
 // The tab strip stays in the page, hidden; switching, menus and the Chrome and cron tabs go through its buttons.
 (() => {
   const narrow = window.matchMedia('(max-width: 599px)')
@@ -99,7 +100,7 @@
       currentDot.dataset.state = ''
       current.className = 'pb-current'
     }
-    current.setAttribute('aria-label', `${currentName.textContent}. ${currentSub.textContent}. ${currentDoing.textContent.trim()}. Show all sessions`)
+    current.setAttribute('aria-label', `${currentName.textContent}. ${currentSub.textContent}. ${currentDoing.textContent.trim()}. ${!chrome && active && !active.home ? 'Session menu' : 'Show all sessions'}`)
     const all = sessions()
     const waiting = all.filter(window => window.needs_input && !window.active)
     countNumber.textContent = all.length > 99 ? '∞' : String(all.length)
@@ -139,7 +140,8 @@
     }
   }, true)
   compactBar.addEventListener('pointercancel', () => { swipe = null })
-  // Hold the open session's chip for its tab menu, as on a tab of the strip; a tap still shows the grid.
+  // The open session's chip opens its tab menu, by a tap or a hold; with no session open a tap shows the grid (as the
+  // count and a swipe down always do).
   let chipHold = 0
   let chipHeld = false
   let chipStart = null
@@ -165,7 +167,9 @@
   current.addEventListener('contextmenu', event => event.preventDefault())
   current.addEventListener('click', () => {
     if (chipHeld) { chipHeld = false; return }
-    openGrid()
+    const active = sessions().find(window => window.active)
+    if (!active || document.body.classList.contains('chrome-mode')) { openGrid(); return }
+    tabButton(active.id)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
   })
   count.addEventListener('click', () => openGrid())
 
@@ -218,8 +222,9 @@
   // The tab menu opened from a card brings the grid back when it closes (a tab closed, renamed, recoloured, or
   // nothing done), unless what was picked leads somewhere else: a new tab, the page view, questions, a workflow.
   const tabMenu = document.querySelector('dialog.phone-tab-menu')
-  const LEAVES_GRID = new Set(['web-view', 'questions', 'drafts', 'dagu', 'close-learnings'])
+  const LEAVES_GRID = new Set(['web-view', 'questions', 'drafts', 'score', 'dagu', 'close-learnings'])
   let menuFromGrid = false
+  let menuRefresh = () => {}
   let leftGrid = false
   tabMenu?.addEventListener('click', event => {
     const action = event.target.closest('[data-action]')?.dataset.action
@@ -237,8 +242,168 @@
     grid.close()
     menuFromGrid = true
     tabButton(id)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    if (closing) tabMenu?.querySelector('.phone-tab-options [data-action="close"]')?.click()
+    if (closing && tabMenu?.open) {
+      tabMenu.dataset.direct = '1'
+      tabMenu.querySelector('.phone-tab-options [data-action="close"]').click()
+    }
   }
+  // ---------------------------------------------------------------- the tab menu as a sheet
+
+  // The strip's tab menu (window-bar.html) on a phone: a sheet from the bottom. Its actions stay the menu's own
+  // buttons; this adds what only the sheet has (phone-bar.css shows it under body.phone-compact): the head with
+  // rename, back and ✕, pills for what is open in the tab, icons, one Chrome row that unfolds, the notifications
+  // switch, and one place to confirm a close.
+  if (tabMenu) {
+    const options = tabMenu.querySelector('.phone-tab-options')
+    const item = action => options.querySelector(`[data-action="${action}"]`)
+    const title = tabMenu.querySelector('h2')
+    const about = tabMenu.querySelector('.phone-tab-model')
+    let menuTab = null
+    let groupSize = 0
+    const tab = () => windows.find(window => window.id === menuTab)
+    const button = (cls, action, label, mark) => h('button', { type: 'button', class: `pb-menu-only ${cls}`, 'data-action': action, 'aria-label': label }, TowerIcons.icon(mark))
+
+    const dot = h('span', { class: 'pb-menu-only pb-menu-dot', 'aria-hidden': 'true' })
+    const back = button('pb-menu-back', 'options', 'Back', 'chev-left')
+    const pencil = button('pb-menu-pencil', 'rename', 'Rename this tab', 'pencil')
+    const head = h('div', { class: 'pb-menu-head' })
+    tabMenu.prepend(head)
+    const words = h('div', { class: 'pb-menu-words' }, title, about)
+    head.append(h('span', { class: 'pb-menu-only pb-menu-grab', 'aria-hidden': 'true' }), back, dot, words, pencil, button('pb-menu-x', 'cancel', 'Close menu', 'x'))
+    title.addEventListener('click', () => { if (narrow.matches && tabMenu.dataset.mode === 'options') item('rename').click() })
+
+    const ICONS = { 'new-form': 'plus', unsplit: 'split', 'web-view': 'tool', 'fold-group': 'sessions', ungroup: 'external', regroup: 'redo',
+      questions: 'question', 'keep-open': 'redo', 'close-group': 'x' }
+    for (const [action, mark] of Object.entries(ICONS)) {
+      const svg = TowerIcons.icon(mark)
+      svg.classList.add('pb-menu-only')
+      item(action).prepend(svg)
+    }
+
+    // What is open in the tab, as the pills above the terminal. "Ask for open questions" stays a row.
+    const PILLS = [
+      ['questions', t => !t.questions ? '' : t.questions.state === 'failed' ? 'Answers not delivered' : `${t.questions.count} question${t.questions.count === 1 ? '' : 's'}`],
+      ['drafts', t => !t.drafts ? '' : `${t.drafts.count} draft${t.drafts.count === 1 ? '' : 's'}`],
+      ['dagu', t => t.dagu ? 'Dagu' : ''],
+      ['score', t => t.score ? `Score ${t.score.total}` : ''],
+    ].map(([action, words]) => ({ words, pill: h('button', { type: 'button', class: `pb-menu-pill pb-menu-pill-${action}`, onclick: () => item(action).click() }) }))
+    const pills = h('div', { class: 'pb-menu-only pb-menu-pills', role: 'group', 'aria-label': 'Open in this tab' }, ...PILLS.map(({ pill }) => pill))
+
+    // One row for the Chrome tabs, with their number; a tap unfolds the menu's own list.
+    const chrome = options.querySelector('.phone-tab-chrome')
+    const chromeCount = h('span', { class: 'pb-menu-note' })
+    const chromeRow = h('button', { type: 'button', class: 'pb-menu-only pb-menu-chrome', 'aria-expanded': 'false', hidden: true,
+      onclick: () => unfold(!chrome.classList.contains('pb-open')) },
+      TowerIcons.icon('globe'), h('span', {}, 'Chrome tabs'), chromeCount, TowerIcons.icon('chev-down'))
+    function unfold(open) {
+      chrome.classList.toggle('pb-open', open)
+      chromeRow.setAttribute('aria-expanded', String(open))
+    }
+    function countChrome() {
+      const n = chrome.querySelectorAll('.phone-tab-chrome-row').length
+      chromeRow.hidden = !n
+      chromeCount.textContent = String(n)
+      chrome.classList.toggle('pb-many', n > 1)
+    }
+    new MutationObserver(countChrome).observe(chrome, { childList: true })
+
+    // Notifications on this phone. When they can't work, the row says why.
+    const bellNote = h('small', {})
+    const bell = h('button', { type: 'button', class: 'pb-menu-only pb-menu-bell', role: 'switch', 'aria-checked': 'false', onclick: async () => {
+      if (!window.towerPush?.usable() || bell.disabled) return
+      bell.disabled = true
+      try { await window.towerPush.toggle() } finally { bell.disabled = false }
+    } }, TowerIcons.icon('bell'), h('span', {}, 'Notifications on this phone', bellNote), h('span', { class: 'pb-menu-switch', 'aria-hidden': 'true' }))
+    function showBell() {
+      const push = window.towerPush
+      bell.setAttribute('aria-checked', String(Boolean(push?.on())))
+      bell.setAttribute('aria-disabled', String(!push?.usable()))
+      bellNote.textContent = push?.why() ?? ''
+    }
+    document.addEventListener('tower-push', showBell)
+
+    const line = place => h('div', { class: `pb-menu-only pb-menu-line pb-menu-line-${place}` })
+    const groupLine = line('group')
+    options.prepend(pills)
+    options.append(line('top'), groupLine, chromeRow, line('phone'), bell)
+
+    // Closing: both ways ask first, at the bottom where they were tapped. The ✕ of a card comes straight here and
+    // offers both.
+    const confirms = tabMenu.querySelectorAll('.phone-tab-confirm')
+    const learn = confirms[0].querySelector('[data-action="close-learnings"]')
+    const learnWords = learn.textContent
+    for (const confirm of confirms) {
+      confirm.querySelector('button').before(h('button', { type: 'button', class: 'pb-menu-only pb-menu-keep',
+        onclick: () => tabMenu.dataset.direct ? tabMenu.close() : back.click() }, 'Keep open'))
+    }
+    options.addEventListener('click', event => {
+      const action = event.target.closest('[data-action]')?.dataset.action
+      if (!narrow.matches || !['close', 'close-learnings'].includes(action)) return
+      tabMenu.dataset.ask = tabMenu.dataset.direct ? 'either' : action === 'close' ? 'close' : 'learn'
+      learn.textContent = learnWords
+      if (action === 'close') return
+      event.stopPropagation()   // the menu would close it at once
+      item('close').click()
+      tabMenu.dataset.ask = 'learn'
+      learn.textContent = 'Save and close'
+      learn.focus()
+    })
+
+    function showTab() {
+      const t = tab()
+      if (!t || !narrow.matches) return
+      const mode = tabMenu.dataset.mode
+      if (mode === 'new') {
+        title.textContent = 'New tab'
+        about.textContent = `After “${TowerIcons.name(t.name)}”, in its folder`
+      } else {
+        title.textContent = TowerIcons.name(t.name)
+        about.textContent = [STATE_WORDS[state(t)], model(t)].filter(Boolean).join(' · ')
+      }
+      about.hidden = false
+      dot.className = 'pb-menu-only pb-menu-dot' + colorClass(t)
+      for (const { words, pill } of PILLS) {
+        pill.textContent = words(t)
+        pill.hidden = !pill.textContent
+      }
+      pills.hidden = PILLS.every(({ pill }) => pill.hidden)
+      options.querySelector('.phone-tab-colors').classList.toggle('pb-group', Boolean(t.group))
+      item('questions').classList.toggle('pb-ask', !t.questions)
+      item('fold-group').dataset.note = groupSize > 1 ? `${groupSize} tabs` : ''
+      groupLine.hidden = ['fold-group', 'ungroup', 'regroup', 'close-group'].every(action => item(action).hidden)
+    }
+    tabMenu.addEventListener('tab-menu:tab', event => {
+      menuTab = event.detail.id
+      groupSize = event.detail.group
+      unfold(false)
+      countChrome()
+      showBell()
+      options.scrollTop = 0
+    })
+    tabMenu.addEventListener('tab-menu:mode', showTab)
+    menuRefresh = () => { if (tabMenu.open) showTab() }
+
+    // The phone's back gesture (and Esc) goes back one step, then closes.
+    tabMenu.addEventListener('cancel', event => {
+      if (!narrow.matches || event.target !== tabMenu || tabMenu.dataset.mode === 'options' || tabMenu.dataset.direct) return
+      event.preventDefault()
+      back.click()
+    })
+    // Pull the head down to put the sheet away.
+    let pull = null
+    head.addEventListener('pointerdown', event => { pull = narrow.matches && event.isPrimary ? { x: event.clientX, y: event.clientY } : null })
+    head.addEventListener('pointerup', event => {
+      if (pull && event.clientY - pull.y > 40 && event.clientY - pull.y > 2 * Math.abs(event.clientX - pull.x)) tabMenu.close()
+      pull = null
+    })
+    head.addEventListener('pointercancel', () => { pull = null })
+    // iPhone Safari lays the keyboard over the page instead of shrinking it: stand on top of it.
+    const seen = window.visualViewport
+    const lift = () => tabMenu.style.setProperty('--pb-keyboard', `${Math.max(0, Math.round(window.innerHeight - seen.height - seen.offsetTop))}px`)
+    for (const type of ['resize', 'scroll']) seen?.addEventListener(type, () => { if (tabMenu.open) lift() })
+    tabMenu.addEventListener('tab-menu:tab', () => { if (seen) lift() })
+  }
+
   // Hold a card to lift it, then drag it to move the tab (as on the strip); hold without moving for its menu.
   let drag = null
   function holdCard(card, id) {
@@ -537,6 +702,7 @@
     renderBar()
     checkBanner()
     refreshGrid()
+    menuRefresh()
   })
   new MutationObserver(renderBar).observe(document.body, { attributeFilter: ['class'] })
 })()
