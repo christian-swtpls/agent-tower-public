@@ -134,7 +134,9 @@ def test_a_recorded_session_becomes_tower_hook_events():
         ("Notification", None),                               # answered (rejected) in the TUI
         ("PostToolUseFailure", CHILD),                        # rejected: reported once
         ("SubagentStop", CHILD),
-        ("PreToolUse", None), ("PermissionRequest", None), ("PostToolUse", None),
+        ("PreToolUse", None), ("PermissionRequest", None),
+        ("Notification", None),                               # allowed: working again before the command is done
+        ("PostToolUse", None),
         ("Stop", None),
         ("Notification", None),
         ("Interrupt", None),
@@ -154,10 +156,11 @@ def test_a_recorded_session_becomes_tower_hook_events():
     assert (sent[9]["notification_type"], sent[9]["message"]) == ("permission_answered", "reject")
     assert sent[10]["error"] == "The user rejected" and sent[10]["tool_input"] == {"command": "ls -1 /work/repo"}
     assert sent[11]["last_assistant_message"] == "Permission was rejected."
-    assert sent[14]["tool_response"] == "perm-test\n"     # the main session's own prompt: no extra Notification
-    assert sent[15]["last_assistant_message"] == "Subagent failed; echoed."
-    assert sent[16]["notification_type"] == "elicitation_dialog"
-    assert sent[16]["message"] == "Which branch?"
+    assert (sent[14]["notification_type"], sent[14]["message"]) == ("permission_answered", "once")
+    assert sent[15]["tool_response"] == "perm-test\n"
+    assert sent[16]["last_assistant_message"] == "Subagent failed; echoed."
+    assert sent[17]["notification_type"] == "elicitation_dialog"
+    assert sent[17]["message"] == "Which branch?"
     # exit: the session ends, synchronously
     assert [(p["hook_event_name"], p["session_id"], p["reason"]) for p in out["ended"]] == [("SessionEnd", ROOT, "exit")]
     # the Tower's context goes into the session's system prompt

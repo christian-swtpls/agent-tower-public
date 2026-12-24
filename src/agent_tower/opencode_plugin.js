@@ -12,7 +12,7 @@
 //   tool.execute.before/after  -> PreToolUse / PostToolUse
 //   tool part with error       -> PostToolUseFailure (a rejected or failed call never reaches tool.execute.after)
 //   permission.asked           -> PermissionRequest; a subagent's also blocks the TUI, so the main session gets a
-//                                 Notification (subagent_permission), and permission_answered once it is answered
+//                                 Notification (subagent_permission). permission_answered once none is open
 //   question.asked             -> Notification (elicitation_dialog)
 //   session.idle               -> Stop, or SubagentStop for a child session
 //   session.error (aborted)    -> Interrupt
@@ -150,6 +150,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
   let renaming = false
   let handing = false
   const busy = new Set()        // root sessions in a turn
+  const asking = new Map()      // root session id -> its open permission requests, subagents' too
   const background = new Map()  // session id -> what still runs as it goes idle (opencode2_plugin.js)
   const modes = new Map()       // session id -> {agent, model} of the user's latest message, kept for handed ones
 
@@ -306,6 +307,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         const input = toolInput(meta)
         if (!input.command && !input.file_path && props.patterns?.length) input.description = props.patterns.join(" ")
         send("PermissionRequest", sid, { tool_name: toolName(props.permission), tool_input: input })
+        if (sid) asking.set(rootOf(sid), (asking.get(rootOf(sid)) ?? new Set()).add(props.id))
         if (sid && parents.get(sid)) {
           // The subagent's events belong to the subagent, but its prompt blocks the whole TUI: tell the session.
           const what = input.command ?? input.file_path ?? input.description ?? props.permission ?? "a tool"
@@ -315,8 +317,11 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         return
       }
       case "permission.replied":
-        if (sid && parents.get(sid)) {
-          send("Notification", rootOf(sid), { notification_type: "permission_answered", message: props.reply ?? "" })
+        // Answered: the tab stops waiting now, not when the command it allowed is done. Another one may still be open.
+        if (sid) {
+          const left = asking.get(rootOf(sid))
+          left?.delete(props.requestID)
+          if (!left?.size) send("Notification", rootOf(sid), { notification_type: "permission_answered", message: props.reply ?? "" })
         }
         return
       case "question.asked": {
@@ -328,6 +333,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       case "session.idle": {
         if (!sid) return
         busy.delete(sid)
+        if (!parents.get(sid)) asking.delete(sid)
         const last = clip(lastText.get(sid), 1500)
         if (parents.get(sid)) send("SubagentStop", sid, { last_assistant_message: last })
         else if (started.has(sid)) {
@@ -338,6 +344,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       }
       case "session.error":
         busy.delete(sid)
+        if (sid && !parents.get(sid)) asking.delete(sid)
         if (sid && !parents.get(sid) && props.error?.name === "MessageAbortedError") send("Interrupt", sid, {})
         return
       case "session.deleted": {

@@ -58,10 +58,10 @@ async function connect(ctx, tower) {
       case "session.text.ended":
         return data.text ? say(sessionID, data.text) : undefined
       case "permission.asked":
-        return event(type, { sessionID, permission: TOOLS[data.action] ?? data.action, patterns: data.resources,
+        return event(type, { id: data.id, sessionID, permission: TOOLS[data.action] ?? data.action, patterns: data.resources,
           metadata: data.metadata })
       case "permission.replied":
-        return event(type, { sessionID, reply: data.reply })
+        return event(type, { sessionID, requestID: data.requestID, reply: data.reply })
       case "form.created": {
         const form = data.form ?? {}
         if (!String(form.sessionID).startsWith("ses")) return   // the server's own (a sign-in), no session waits

@@ -82,6 +82,19 @@ await event("session.execution.succeeded", { sessionID: "ses_r" })
     assert out["out"] == [{"type": "text", "text": "ctx SessionStart"}, {"type": "text", "text": "ctx UserPromptSubmit"}]
 
 
+def test_an_answered_permission_ends_the_wait_once_no_other_is_open():
+    out = run(START + """
+await event("permission.asked", { id: "per_1", sessionID: "ses_r", action: "shell", resources: ["a"] })
+await event("permission.asked", { id: "per_2", sessionID: "ses_r", action: "shell", resources: ["b"] })
+await event("permission.replied", { sessionID: "ses_r", requestID: "per_1", reply: "once" })
+await event("permission.asked", { id: "per_3", sessionID: "ses_r", action: "shell", resources: ["c"] })
+await event("permission.replied", { sessionID: "ses_r", requestID: "per_3", reply: "once" })
+await event("permission.replied", { sessionID: "ses_r", requestID: "per_2", reply: "always" })
+""")
+    assert [n for n, _ in names(out)][2:] == ["PermissionRequest"] * 3 + ["Notification"]
+    assert (out["sent"][-1]["notification_type"], out["sent"][-1]["message"]) == ("permission_answered", "always")
+
+
 def test_a_subagent_whose_prompt_comes_before_its_event_is_not_a_session_of_its_own():
     out = run(START + """
 await hooks.prompt({ sessionID: "ses_c", prompt: { text: "echo" } })
