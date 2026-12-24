@@ -13,6 +13,8 @@ def tower_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(sysinfo, "Paths", functools.partial(
         sysinfo.Paths, home=tmp_path / "tower-home", base=tmp_path / "tower-home/.local/share/agent-tower",
         image_root=tmp_path / "tower-image"))
+    # OpenCode 2's folder (opencode2.py): never the real config, which every live OpenCode 2 tab reloads on a write
+    monkeypatch.setenv("AGENT_TOWER_OPENCODE2_HOME", str(tmp_path / "two"))
     # cron jobs (cron.py): never the real ~/.config/agent-tower/jobs.toml
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
     # opencode's model catalog (prices.py): never the real ~/.cache/opencode/models.json

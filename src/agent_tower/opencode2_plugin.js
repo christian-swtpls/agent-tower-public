@@ -158,6 +158,39 @@ async function adopt({ ctx, tower, env, tmux }) {
   } catch {}   // not there yet: asked again
 }
 
+// The Tower's panels in OpenCode's own dock (opencode2_gui/, dock.py). The GUI plugin there can't reach the Tower
+// itself: it calls this RPC (Server.RpcAsync("agent-tower", "state" | "act", ...)), which runs `agent-tower dock`.
+const ANY = { type: "object" }
+const SESSION = { type: "string" }   // OpenCode refuses `pattern` in RPC schemas: checked in dockHandlers
+const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/
+export const DOCK_RPC = {
+  id: "agent-tower",
+  methods: {
+    state: { input: { type: "object", properties: { session: SESSION }, required: ["session"] }, output: ANY },
+    act: { input: { type: "object", properties: { session: SESSION, action: ANY }, required: ["session", "action"] },
+      output: ANY },
+  },
+  events: {},
+}
+
+// run(args, payload) -> the command's stdout; makeRunner's shape, replaceable in tests.
+export function dockHandlers(run) {
+  const ask = async (args, payload = {}) => {
+    try { return JSON.parse(await run(args, payload)) } catch { return { ok: false, text: "Agent Tower did not answer." } }
+  }
+  const bad = { ok: false, text: "Unknown session." }
+  return {
+    state: async ({ session }) => SESSION_ID.test(session) ? ask(["dock", "state", session]) : bad,
+    act: async ({ session, action }) => SESSION_ID.test(session) ? ask(["dock", "act", session], action) : bad,
+  }
+}
+
+async function registerDock(ctx, bin, env) {
+  try {
+    return await ctx.rpc?.register?.(DOCK_RPC, dockHandlers((args, payload) => makeRunner(bin, env, args)(payload)))
+  } catch { return null }   // an OpenCode without plugin RPC: the dock panels say the Tower is not reachable
+}
+
 export default {
   id: "agent-tower",
   setup: async (ctx) => {
@@ -168,8 +201,10 @@ export default {
     const tower = createTower({ client: clientFor(ctx), directory: ctx.location?.directory, env, shown, bin,
       run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]) })
     const disconnect = await connect(ctx, tower)
+    const dock = await registerDock(ctx, bin, env)
     // OpenCode reloads a plugin when its file changes (a Tower update): the next one picks the session up again.
     const close = () => {
+      try { dock?.dispose?.() } catch {}
       if (shown.sid && shown.directory === ctx.location?.directory) process.env.AGENT_TOWER_OPENCODE_SESSION = shown.sid
       return disconnect()
     }

@@ -174,6 +174,31 @@ tools hide behind `execute`, and the Chrome guard with them.
   gets a score pill only once the project writes the file for it.
 - A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
+### The Tower's panels in OpenCode's dock (`opencode2_gui/`, `dock.py`)
+
+On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself: **Questions** (`ask_user`),
+**Message drafts** (`draft_message`) and **Plan** (side-plan), as dock tabs beside the chat and, on a phone, as rows of the
+More… menu (`mobile.kind: "menu"`). A pill above the message box ("3 questions for you", "1 message draft") opens its
+panel. The Tower keeps the logic: the panels only draw `agent-tower dock state SESSION` and pass on what the user did
+(`agent-tower dock act SESSION`, the action as JSON on stdin), the same functions the browser's HTML panels call, and
+only for the session that asks.
+
+```
+init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-->  opencode2_plugin.js (DOCK_RPC)
+    --spawn-->  agent-tower dock state|act SESSION  -->  dock.py (questions.py, drafts.py, plan.py)
+```
+
+- **A GUI plugin** (`plugin.toml`, contract 1.22, `capabilities = ["server-rpc"]`). `prepare()` adds its folder to the
+  config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say
+  desktop only. It runs in OpenCode's plugin VM: CommonJS, no `fetch`, no DOM; it polls every 3 s for the sessions on
+  screen and redraws only when the state's `version` changes.
+- **OpenCode asks to enable it**, once, and again whenever its files change (keyed by their hash): after a Tower update
+  that touches `opencode2_gui/`, each browser asks again. "Not now" leaves the HTML panels as before.
+- **RPC schemas** can't use `pattern` (OpenCode refuses them); the handler checks the session id itself. Handlers must
+  be async. Through HTTP the route is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`.
+- **Icons** are the plugin's own (`icons/*.svg`), not OpenCode's names.
+- Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.

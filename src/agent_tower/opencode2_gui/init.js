@@ -1,0 +1,294 @@
+// The Tower's side panels in OpenCode 2's own dock: Questions (ask_user), Message drafts (draft_message) and Plan
+// (side-plan), drawn by OpenCode itself, beside the session on a wide page and in its Session / More switcher on a
+// phone. A pill above the message box says when questions or drafts wait, and opens their panel.
+//
+// The data comes from the Tower through the Tower's server plugin (opencode2_plugin.js, DOCK_RPC), which runs
+// `agent-tower dock state|act SESSION` (dock.py): this file only draws and passes on what the user did. It runs in
+// OpenCode's plugin VM (Psychoscript, CommonJS, contract 1.22): no fetch, no DOM; ui.* nodes only.
+const plugin = require("@opencode/plugin")
+const ui = require("@opencode/ui")
+
+const POLL_S = 3            // how often a session on screen is asked again
+const WATCH_S = 120         // a session no panel or pill drew for this long is no longer asked
+const MAX_QUESTIONS = 20    // questions.py MAX_QUESTIONS: one text field each
+const MAX_DRAFTS = 10
+
+const H = Object.freeze({ size: 14, weight: "semibold" })
+const WEAK = Object.freeze({ size: 12, color: "text-weak" })
+const BODY = Object.freeze({ size: 13 })
+const COL = Object.freeze({ w: "full", pad: 16, gap: 12 })
+const CARD = Object.freeze({ w: "full", gap: 8, pad: 12, fill: "surface-1" })
+const ROW = Object.freeze({ gap: 6 })
+const MARK = { done: "✓", now: "▶", todo: "·", blocked: "!", stale: "…", dropped: "–" }
+const MARK_COLOR = { done: "text-weak", now: "text-base", todo: "text-weak", blocked: "status-danger", stale: "status-danger",
+  dropped: "text-weak" }
+
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+  const Layout = ctx.GetService("Layout")
+  const changed = ctx.CreateSignal()
+
+  // session id -> { data, at, busy, seen }; data is dock.state()'s answer.
+  const sessions = new Map()
+  const entry = (sid) => {
+    let e = sessions.get(sid)
+    if (!e) { e = { data: null, at: 0, busy: false, seen: 0, error: "" }; sessions.set(sid, e) }
+    e.seen = Date.now()
+    return e
+  }
+  async function refresh(sid) {
+    const e = entry(sid)
+    if (e.busy) return
+    e.busy = true
+    try {
+      const res = await Server.RpcAsync("agent-tower", "state", { session: sid })
+      const data = res.ok ? (res.json?.output ?? res.json) : null
+      const error = res.ok ? "" : (res.error || "The Tower is not reachable from this OpenCode.")
+      if ((data?.version ?? "") !== (e.data?.version ?? "") || error !== e.error) {
+        e.data = data
+        e.error = error
+        changed.Fire()
+      }
+    } finally {
+      e.busy = false
+      e.at = Date.now()
+    }
+  }
+  // What a render may read: the cached state, asked for again when it is old.
+  const stateOf = (sid) => {
+    if (!sid) return null
+    const e = entry(sid)
+    if (!e.busy && Date.now() - e.at > POLL_S * 1000) task.spawn(refresh, sid)
+    return e
+  }
+  task.spawn(async () => {
+    for (;;) {
+      await task.wait(POLL_S)
+      const now = Date.now()
+      for (const [sid, e] of sessions) {
+        if (now - e.seen > WATCH_S * 1000) sessions.delete(sid)
+        else await refresh(sid)
+      }
+    }
+  })
+
+  async function act(sid, action) {
+    const res = await Server.RpcAsync("agent-tower", "act", { session: sid, action })
+    const answer = res.ok ? (res.json?.output ?? res.json) : { ok: false, text: res.error || "The Tower is not reachable." }
+    await refresh(sid)
+    return answer
+  }
+
+  // ---------------------------------------------------------------- Questions
+
+  const fields = Array.from({ length: MAX_QUESTIONS }, () => ctx.CreateEditor(""))
+  // answers of the set on screen: set id -> [{ picked: [indexes], choice: "you"|"skip"|null }]
+  const picks = new Map()
+  let qSet = 0, qNote = "", qNoteFrom = "", qSending = false
+  for (const f of fields) f.Changed.Connect(() => changed.Fire())
+
+  function picksFor(set) {
+    if (qSet !== set.id) {   // another set: start from empty fields
+      qSet = set.id
+      qNote = ""
+      fields.forEach((f) => f.SetText(""))
+    }
+    let p = picks.get(set.id)
+    if (!p) { p = []; picks.set(set.id, p) }
+    while (p.length < set.questions.length) p.push({ picked: [], choice: null })
+    return p
+  }
+
+  function pick(set, n, i) {
+    const p = picksFor(set)[n], q = set.questions[n]
+    p.choice = null
+    if (q.multi) p.picked = p.picked.includes(i) ? p.picked.filter((x) => x !== i) : [...p.picked, i]
+    else p.picked = p.picked[0] === i ? [] : [i]
+    changed.Fire()
+  }
+  function choose(set, n, choice) {
+    const p = picksFor(set)[n]
+    p.choice = p.choice === choice ? null : choice
+    if (p.choice) p.picked = []
+    changed.Fire()
+  }
+  async function send(sid, set) {
+    const p = picksFor(set)
+    const answers = set.questions.map((_, n) => p[n].choice ? { choice: p[n].choice }
+      : { picked: p[n].picked, text: fields[n].Text() })
+    qSending = true
+    changed.Fire()
+    const answer = await act(sid, { panel: "questions", action: "send", id: set.id, answers })
+    qSending = false
+    qNote = answer.text || (answer.ok ? "Sent." : "Not sent.")
+    qNoteFrom = "send"
+    if (answer.ok) picks.delete(set.id)
+    changed.Fire()
+  }
+  async function simple(sid, panel, action, id) {
+    const answer = await act(sid, { panel, action, id })
+    if (panel === "questions") { qNote = answer.text || ""; qNoteFrom = action }
+    else dNote.set(id, answer.text || "")
+    changed.Fire()
+  }
+
+  function question(set, n) {
+    const q = set.questions[n], p = picksFor(set)[n]
+    const options = q.options.map((o, i) => ui.button({
+      key: `o${n}-${i}`, text: o.label + (o.recommended ? "  ★" : ""), size: "small",
+      variant: p.picked.includes(i) ? "primary" : "outline", help: o.detail || undefined,
+      onPress: () => pick(set, n, i),
+    }))
+    return ui.col(CARD, { key: `q${n}` }, [
+      ui.text(`${n + 1}. ${q.title}`, H),
+      ui.text(q.question, BODY),
+      q.why ? ui.text(q.why, WEAK) : null,
+      options.length ? ui.row(ROW, { wrap: true }, options) : null,
+      ui.field({ key: `f${n}`, w: "full", editor: fields[n], placeholder: options.length ? "Or say it in your words…" : "Your answer…",
+        multiline: true, disabled: Boolean(p.choice) }),
+      ui.row(ROW, [
+        ui.button({ key: `you${n}`, text: "You decide", size: "small", variant: p.choice === "you" ? "primary" : "ghost-muted",
+          onPress: () => choose(set, n, "you") }),
+        ui.button({ key: `skip${n}`, text: "Skip", size: "small", variant: p.choice === "skip" ? "primary" : "ghost-muted",
+          onPress: () => choose(set, n, "skip") }),
+      ]),
+    ].filter(Boolean))
+  }
+
+  function questionsView(sid, e) {
+    const set = e?.data?.questions
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!set) return ui.col(COL, [ui.text("No questions for you in this session.", WEAK),
+      qNote ? ui.text(qNote, BODY) : null].filter(Boolean))
+    if (set.state === "failed") {
+      return ui.col(COL, [
+        ui.text("Your answers were not delivered", H),
+        ui.text(set.error || "", WEAK),
+        ...set.questions.map((q, n) => ui.text(`${n + 1}. ${q.title}: ${set.answered?.[n] ?? ""}`, BODY)),
+        ui.row(ROW, [
+          ui.button({ key: "resend", text: "Send again", variant: "primary", onPress: () => simple(sid, "questions", "resend", set.id) }),
+          ui.button({ key: "drop", text: "Dismiss", variant: "ghost", onPress: () => simple(sid, "questions", "dismiss", set.id) }),
+        ]),
+        qNote && qNoteFrom !== "send" ? ui.text(qNote, WEAK) : null,   // "they go to the agent…" no longer holds
+      ].filter(Boolean))
+    }
+    return ui.col(COL, [
+      ui.text(`${set.questions.length} question${set.questions.length === 1 ? "" : "s"} for you`, WEAK),
+      ...set.questions.map((_, n) => question(set, n)),
+      ui.row(ROW, [
+        ui.button({ key: "send", text: "Send answers", variant: "primary", loading: qSending, onPress: () => send(sid, set) }),
+        ui.button({ key: "dismiss", text: "Dismiss", variant: "ghost", onPress: () => simple(sid, "questions", "dismiss", set.id) }),
+      ]),
+      qNote ? ui.text(qNote, WEAK) : null,
+    ].filter(Boolean))
+  }
+
+  // ---------------------------------------------------------------- Message drafts
+
+  const draftFields = Array.from({ length: MAX_DRAFTS }, () => ctx.CreateEditor(""))
+  const draftSlot = new Map()   // draft id -> { field, text it was filled with }
+  const dNote = new Map()
+  function fieldFor(d) {
+    let slot = draftSlot.get(d.id)
+    if (!slot) {
+      const used = new Set([...draftSlot.values()].map((s) => s.field))
+      const field = draftFields.find((f) => !used.has(f)) ?? draftFields[0]
+      slot = { field, text: null }
+      draftSlot.set(d.id, slot)
+    }
+    if (slot.text !== d.text) {   // a new draft, or the agent rewrote it (Shorter)
+      slot.text = d.text
+      slot.field.SetText(d.text)
+    }
+    return slot.field
+  }
+  for (const f of draftFields) f.Changed.Connect(() => changed.Fire())
+  const BUSY = { staging: "Staging…", shortening: "Shortening…" }
+
+  function draftsView(sid, e) {
+    const list = e?.data?.drafts ?? []
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!list.length) return ui.col(COL, [ui.text("No message drafts in this session.", WEAK)])
+    const live = new Set(list.map((d) => d.id))
+    for (const id of draftSlot.keys()) if (!live.has(id)) draftSlot.delete(id)
+    return ui.col(COL, list.slice(0, MAX_DRAFTS).map((d) => {
+      const field = fieldFor(d)
+      const status = BUSY[d.state] || (d.state === "staged" ? "Staged in Slack" : d.state === "failed" ? `Not staged: ${d.error}` : "")
+      return ui.col(CARD, { key: `d${d.id}` }, [
+        ui.text(d.title, H),
+        ui.text(`To ${d.target}`, WEAK),
+        d.note ? ui.text(d.note, WEAK) : null,
+        ui.field({ key: `df${d.id}`, w: "full", editor: field, multiline: true, readOnly: Boolean(BUSY[d.state]) }),
+        ui.row(ROW, { wrap: true }, [
+          ui.button({ key: `stage${d.id}`, text: "Stage", variant: "primary", size: "small", disabled: Boolean(BUSY[d.state]),
+            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "stage", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+          ui.button({ key: `short${d.id}`, text: "Shorter", variant: "outline", size: "small", disabled: Boolean(BUSY[d.state]),
+            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "shorten", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+          ui.button({ key: `done${d.id}`, text: "Done", variant: "ghost", size: "small",
+            onPress: () => simple(sid, "drafts", "done", d.id) }),
+        ]),
+        status ? ui.text(status, WEAK) : null,
+        d.link ? ui.markdown({ source: `[Open in Slack](${d.link})`, size: "small" }) : null,
+        dNote.get(d.id) ? ui.text(dNote.get(d.id), WEAK) : null,
+      ].filter(Boolean))
+    }))
+  }
+
+  // ---------------------------------------------------------------- Plan
+
+  function planView(sid, e) {
+    const p = e?.data?.plan
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK)])
+    return ui.col(COL, [
+      p.objective ? ui.text(p.objective, H) : null,
+      ui.text(`${p.done} of ${p.total} done · ${p.source}`, WEAK),
+      p.revision ? ui.text(p.revision, WEAK) : null,
+      ...p.steps.map((s, n) => ui.row({ gap: 8, w: "full" }, { key: `s${n}` }, [
+        ui.text(MARK[s.status] ?? "·", { size: 13, weight: "semibold", color: MARK_COLOR[s.status] ?? "text-weak", w: 14 }),
+        ui.col({ gap: 2, grow: 1, shrink: true }, [
+          ui.text(s.title, BODY, { color: s.status === "done" || s.status === "dropped" ? "text-weak" : "text-base" }),
+          s.note ? ui.text(s.note, WEAK, { color: "status-danger" }) : null,
+          s.activity ? ui.text(s.activity, WEAK, { truncate: true }) : null,
+        ].filter(Boolean)),
+        s.time ? ui.text(s.time, WEAK) : null,
+      ].filter(Boolean))),
+    ].filter(Boolean))
+  }
+
+  // ---------------------------------------------------------------- Panels and pills
+
+  const panel = (id, title, icon, order, draw) => ctx.AddPanel({
+    id, title, icon, order,
+    mobile: { title, order: 50 + order, kind: "menu", icon },
+    render: (view, props) => {
+      const e = stateOf(props.sessionId)
+      const fieldsVersion = (id === "questions" ? fields : id === "drafts" ? draftFields : []).map((f) => f.Version()).join(".")
+      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () => draw(props.sessionId, e))
+    },
+  })
+  panel("questions", "Questions", "question", 1, questionsView)
+  panel("drafts", "Message drafts", "draft", 2, draftsView)
+  panel("plan", "Plan", "plan", 3, planView)
+
+  const open = (id) => Layout.OpenPanel(id)
+  ctx.AddComposerPill({
+    id: "questions", order: 1,
+    show: (props) => {
+      const set = stateOf(props.sessionId)?.data?.questions
+      if (!set) return null
+      const n = set.questions.length
+      return set.state === "failed" ? { label: "Answers not delivered", tone: "danger", icon: "question" }
+        : { label: `${n} question${n === 1 ? "" : "s"} for you`, tone: "warning", icon: "question" }
+    },
+    run: () => open("questions"),
+  })
+  ctx.AddComposerPill({
+    id: "drafts", order: 2,
+    show: (props) => {
+      const n = stateOf(props.sessionId)?.data?.drafts?.length ?? 0
+      return n ? { label: `${n} message draft${n === 1 ? "" : "s"}`, tone: "accent", icon: "draft" } : null
+    },
+    run: () => open("drafts"),
+  })
+})

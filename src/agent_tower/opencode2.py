@@ -41,6 +41,7 @@ VERSION = "2.6.7"   # the one the plugin and the page were checked on; docker/Do
 HERE = Path(__file__).parent
 PAGE = HERE / "opencode2_page.js"
 PLUGIN = HERE / "opencode2_plugin.js"
+GUI = HERE / "opencode2_gui"   # the Tower's panels in OpenCode's dock (dock.py); a `plugins` entry of the config
 SPARE_SESSION = "_opencode"   # as window_bar.OPENCODE_SPARES, which keeps it out of the session picker
 SESSION_ID = re.compile(r"ses_[0-9A-Za-z]{1,64}")
 CLAUDE_LOGIN = Path(".claude/.credentials.json")
@@ -139,10 +140,21 @@ def prepare() -> None:
         known = data.setdefault("mcp", {}).setdefault("servers", {})
         for name, server in servers().items():
             known.setdefault(name, server)
+        gui(data)
         write(path, json.dumps(data, indent=2) + "\n")
     except (ValueError, AttributeError):
         pass   # the user's own, with comments: left alone
     copy_sessions()
+
+
+def gui(data: dict) -> None:
+    """The dock panels' plugin among the config's `plugins`, at this install's path: one of another checkout goes."""
+    plugins = data.setdefault("plugins", [])
+    if not isinstance(plugins, list):
+        return
+    plugins[:] = [p for p in plugins if not (isinstance(p, str) and Path(p).name == GUI.name and p != str(GUI))]
+    if str(GUI) not in plugins:
+        plugins.append(str(GUI))
 
 
 def copy_sessions() -> None:
@@ -510,7 +522,7 @@ def spares() -> Path:
 
 def stamp() -> str:
     """The code a spare runs: one from before an update is not used."""
-    return "-".join(str(int(p.stat().st_mtime)) for p in (Path(__file__), PAGE, PLUGIN)) + f"-{binary()}"
+    return "-".join(str(int(p.stat().st_mtime)) for p in (Path(__file__), PAGE, PLUGIN, GUI / "init.js")) + f"-{binary()}"
 
 
 def wanted() -> bool:

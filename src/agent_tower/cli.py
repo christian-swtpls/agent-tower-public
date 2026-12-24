@@ -151,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="show: as JSON")
     p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
     p.add_argument("--session", help="ask: session key (default: the calling session)")
+    p = sub.add_parser("dock", help="the Tower's panels in OpenCode 2's dock (opencode2_gui): state SESSION, or act "
+                                    "SESSION with the action as JSON on stdin")
+    p.add_argument("action", choices=("state", "act"))
+    p.add_argument("session", help="the session key (OpenCode's session id)")
     p = sub.add_parser("speech", help="spoken replies the browser reads aloud (the speak tool): say TEXT (or stdin), "
                                       "show ID")
     p.add_argument("action", choices=("say", "show"))
@@ -320,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "drafts":
         from . import drafts
         return drafts.cli(cfg, args)
+    elif args.cmd == "dock":
+        from . import dock
+        return dock.cli(cfg, args)
     elif args.cmd == "speech":
         from . import speech
         return speech.cli(cfg, args)
