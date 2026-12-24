@@ -133,7 +133,7 @@ function applyConfig(config, home = homedir()) {
 }
 
 function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, GUARD_ARGS), runSync, client,
-  directory, env = process.env, tmux = runTmux, shown = {} } = {}) {
+  directory, env = process.env, tmux = runTmux, shown = {}, bin = BIN } = {}) {
   const parents = new Map()     // session id -> parent session id (subagents)
   const titles = new Map()      // session id -> title
   const dirs = new Map()        // session id -> directory
@@ -149,6 +149,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
   let renaming = false
   let handing = false
   const busy = new Set()        // root sessions in a turn
+  const background = new Map()  // session id -> what still runs as it goes idle (opencode2_plugin.js)
   const modes = new Map()       // session id -> {agent, model} of the user's latest message, kept for handed ones
 
   const rootOf = (sid) => {
@@ -240,6 +241,15 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     }
   }
 
+  // A session this opencode was started on, known before its first prompt (opencode2_plugin.js).
+  function resume(info) {
+    remember(info)
+    current = info.id
+    Object.assign(shown, { sid: current, directory: info.directory ?? directory })
+    const model = info.model ? [info.model.providerID, info.model.id].filter(Boolean).join("/") : undefined
+    ensureStarted(info.id, model ? { model } : {})
+  }
+
   async function nameSession(info) {
     if (!wantedTitle || info.parentID) return
     const title = wantedTitle
@@ -319,7 +329,10 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         busy.delete(sid)
         const last = clip(lastText.get(sid), 1500)
         if (parents.get(sid)) send("SubagentStop", sid, { last_assistant_message: last })
-        else if (started.has(sid)) send("Stop", sid, { last_assistant_message: last })
+        else if (started.has(sid)) {
+          const running = background.get(sid)
+          send("Stop", sid, { last_assistant_message: last, ...(running?.length ? { background_tasks: running } : {}) })
+        }
         return
       }
       case "session.error":
@@ -343,6 +356,8 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     context,
     takeTitle,
     takeMessage,
+    resume,
+    background,
     flush: () => queue,
     event: async ({ event }) => { try { await onEvent(event) } catch {} },
     "chat.message": async (input, output) => {
@@ -401,14 +416,14 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       for (const id of started) {
         if (ended.has(id)) continue
         ended.add(id)
-        try { (runSync ?? defaultRunSync)(payload("SessionEnd", id, { reason: "exit" })) } catch {}
+        try { (runSync ?? ((p) => defaultRunSync(bin, env, p)))(payload("SessionEnd", id, { reason: "exit" })) } catch {}
       }
     },
   }
 }
 
-function defaultRunSync(p) {
-  spawnSync(BIN, HOOK_ARGS, { input: JSON.stringify(p), stdio: ["pipe", "ignore", "ignore"], timeout: 3000 })
+function defaultRunSync(bin, env, p) {
+  spawnSync(bin, HOOK_ARGS, { env, input: JSON.stringify(p), stdio: ["pipe", "ignore", "ignore"], timeout: 3000 })
 }
 
 // The web UI's address for a session, or for a new one in the folder: /<folder in base64url>/session/<id>.
@@ -449,7 +464,7 @@ let page = null
 
 // opencode calls every exported function as a plugin, so this is the only export; tests reach the rest through it.
 export const AgentTower = async (input) => {
-  const { context, rootOf, flush, takeTitle, takeMessage, ...hooks } = createTower({ client: input?.client,
+  const { context, rootOf, flush, takeTitle, takeMessage, resume, background, ...hooks } = createTower({ client: input?.client,
     directory: input?.directory, shown })
   shown.directory ||= input?.directory ?? ""
   if (!page) page = startPage({ serverUrl: input?.serverUrl, shown })
@@ -471,4 +486,4 @@ export const AgentTower = async (input) => {
   }
   return hooks
 }
-AgentTower.internals = { createTower, makeRunner, toolName, toolInput, applyConfig, pagePath, startPage }
+AgentTower.internals = { createTower, makeRunner, runTmux, toolName, toolInput, applyConfig, pagePath, startPage }

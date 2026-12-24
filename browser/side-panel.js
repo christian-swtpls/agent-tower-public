@@ -3,7 +3,8 @@
 // top or at the left, Chrome split beside it); a terminal too narrow to share is covered instead. One panel at a time.
 // Above the terminal a row of pills, one per panel with something to say, opens them; the terminal gives up that row's
 // height, so no pill ever covers its text. The row stays above a panel that covers the terminal (a phone): a pill there
-// changes to its panel, the open one's pill goes back to the terminal. No terminal on screen, no panel and no row.
+// changes to its panel, the open one's pill goes back to the terminal. A web tab's page (web-tabs.js, opencode's own web
+// UI) shares its room the same way. Neither on screen, no panel and no row.
 //
 // Which panel is open is kept here, for every panel, in one place:
 // - Each tab has a stack of the panels opened in it, the latest on top. The top one that has something to show for the
@@ -15,6 +16,10 @@
 // - A panel only draws: update(tab, open) after every poll and every change, open = it is the one on screen.
 (() => {
   const terminal = document.getElementById('terminal-container')
+  // What the panels sit beside: the web tab's page while one shows, else the terminal.
+  const page = () => document.body.classList?.contains('web-mode') ? document.querySelector('.web-view') : null
+  let stage = terminal
+  const watched = new Set([terminal])
   const NARROW = 760   // a terminal narrower than this is covered by the panel instead of sharing its width
   const ROW = 44       // the pill row above the terminal: the terminal gives up this much height while it shows
   // { name, panel, chip, chipText(tab), tone(tab)?, draw(chip, tab)?, items(tab)?, update(tab, open)?, covers(bool),
@@ -54,8 +59,10 @@
   let taken = 0        // the width it takes from the terminal
   let lifted = false   // the terminal gave up ROW px for the pill row
   let ringed = ''      // the tab and panel whose pill was last brought into sight in the row
-  const typing = () => Boolean(document.activeElement?.matches?.('#terminal-container textarea'))
-  const narrow = () => (terminal?.getBoundingClientRect().width ?? 0) + taken < NARROW
+  const typing = () => Boolean(document.activeElement?.matches?.('#terminal-container textarea, .web-view iframe'))
+  // The keyboard goes back to what the panel lay beside.
+  const giveBack = () => { const frame = page()?.querySelector('iframe:not([hidden])'); if (frame) frame.focus(); else window.term?.focus() }
+  const narrow = () => ((page() ?? terminal)?.getBoundingClientRect().width ?? 0) + taken < NARROW
   const offers = client => Boolean(tab && client.chipText(tab))
 
   // Work out which panel is open for the tab on screen, let every panel draw (or let go), then lay it all out.
@@ -85,12 +92,20 @@
 
   function place() {
     if (!terminal) return
+    const now = page() ?? terminal
+    if (now !== stage) {   // from a terminal to a page or back: the one that left gets its room again
+      Object.assign(stage.style, { width: '', marginLeft: '', marginTop: '' })
+      stage = now
+      taken = 0
+      lifted = false
+      if (!watched.has(stage)) { watched.add(stage); resized?.observe(stage) }
+    }
     // Measured without the panel's share: in a window made narrow with the panel open that share can be all of it,
     // and a terminal of 0 px must not be taken for one that is off screen.
-    const { width: given, marginLeft } = terminal.style
-    if (taken) Object.assign(terminal.style, { width: '', marginLeft: '' })
-    const measured = terminal.getBoundingClientRect()
-    if (taken) Object.assign(terminal.style, { width: given, marginLeft })
+    const { width: given, marginLeft } = stage.style
+    if (taken) Object.assign(stage.style, { width: '', marginLeft: '' })
+    const measured = stage.getBoundingClientRect()
+    if (taken) Object.assign(stage.style, { width: given, marginLeft })
     // Without the pill row's share either: the row sits in the room the terminal gave up at its top.
     const box = lifted && measured.width > 0 && measured.height > 0 ? new DOMRect(measured.left, measured.top - ROW, measured.width, measured.height + ROW) : measured
     const here = box.width > 0 && box.height > 0
@@ -143,9 +158,9 @@
     row.hidden = !rowOn
     if (rowOn) {
       Object.assign(row.style, { top: `${rowTop}px`, left: `${box.left}px`, width: `${full - width}px`, height: `${ROW}px` })
-      const now = front ? `${tab.id}:${front.name}` : ''
-      if (now !== ringed) {   // a row that scrolls: the pill of the panel that just opened is in sight
-        ringed = now
+      const top = front ? `${tab.id}:${front.name}` : ''
+      if (top !== ringed) {   // a row that scrolls: the pill of the panel that just opened is in sight
+        ringed = top
         if (front) {
           const { offsetLeft: left, offsetWidth: wide } = front.chip
           if (left < row.scrollLeft) row.scrollLeft = left - 10
@@ -156,13 +171,13 @@
     // The terminal keeps the row's room free also while a panel lies over the row: it needn't refit for a keyboard.
     if (here && offered !== lifted) {
       lifted = offered
-      terminal.style.marginTop = lifted ? `${ROW}px` : ''
+      stage.style.marginTop = lifted ? `${ROW}px` : ''
       window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
     }
     if (here && width !== taken) {
       taken = width
-      terminal.style.width = width ? `calc(100% - ${width}px)` : ''
-      terminal.style.marginLeft = width ? '0' : ''   // ttyd centres it: the gap belongs at the right
+      stage.style.width = width ? `calc(100% - ${width}px)` : ''
+      stage.style.marginLeft = width ? '0' : ''   // ttyd centres it: the gap belongs at the right
       window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))   // the terminal refits
     }
   }
@@ -178,13 +193,14 @@
     if (own || client.panel === waits) sync()   // else the pill's listener opens its panel
     if (!own) return
     event.stopImmediatePropagation()
-    if (!window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
+    if (!window.matchMedia('(pointer: coarse)').matches) giveBack()
   }
 
   // Refit xterm whenever the terminal's box really changed, not only on the one resize event above: that event can come
   // before the layout, before ttyd listens or while the page is hidden, and xterm then keeps its old width. tmux draws
   // the old width into the narrower box, and the panes at the right (a sign-in QR) end up under the panel.
-  if (terminal) new ResizeObserver(() => { place(); window.term?.fit?.() }).observe(terminal)
+  const resized = terminal ? new ResizeObserver(() => { place(); window.term?.fit?.() }) : null
+  resized?.observe(terminal)
   window.addEventListener('resize', place)
   for (const event of ['resize', 'scroll']) window.visualViewport?.addEventListener(event, place)
 
@@ -213,7 +229,7 @@
       const focused = client?.panel.contains(document.activeElement)
       pull(tab.id, name)
       sync()
-      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
+      if (focused && !window.matchMedia('(pointer: coarse)').matches) giveBack()
     },
     isOpen: name => front?.name === name && !front.panel.hidden,
   }
@@ -235,7 +251,7 @@
     covers() {},
   }
   window.sidePanel.add(self)
-  chip.addEventListener('click', () => { window.term?.scrollToBottom?.(); window.term?.focus() })
+  chip.addEventListener('click', () => { if (!page()) window.term?.scrollToBottom?.(); giveBack() })
   // This script loads before the panels, so this runs before their own listeners: they find the new tab here.
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null

@@ -106,6 +106,27 @@ on the same session, live both ways, and **Show terminal** goes back. The choice
 - **To port.** V1 plugins don't run in V2, so `opencode_plugin.js` needs rewriting. V2 no longer asks before leaving the
   project folder; `{"action": "external_directory", "resource": "*", "effect": "ask"}` in `permissions` restores it.
 
+### The Tower's plugin for OpenCode 2 (`opencode2_plugin.js`)
+
+Turns OpenCode 2's hooks and events into the calls `opencode_plugin.js` takes from 1.x, so both report the same. Not
+installed by `agent-tower install --opencode` yet; to try it:
+
+- A file in OpenCode 2's `plugins/` folder with `export { default } from "<this repo>/src/agent_tower/opencode2_plugin.js"`,
+  and the `agent-tower` MCP server under `mcp.servers` with `"codemode": false` (else its tools hide behind `execute`).
+- Start `opencode serve` with the `TMUX_PANE` of the pane its terminal client runs in, from a terminal, and with
+  `AGENT_TOWER_OPENCODE_SESSION=<id>` when it resumes one. Commands the agent runs then find their session too.
+- If `XDG_DATA_HOME` is moved for OpenCode, the hook writes a Tower database of its own there and the tab stays "Idle".
+  Give the server an `agent-tower` that unsets it.
+
+Checked live on 2.6.7 with Claude as the model: status, name, tools and failures, a subagent, a permission, a question,
+interrupt, renaming, a message handed over, and the data of the question, draft, Dagu and score pills. Learned there:
+
+- A subagent's first prompt can come before the event that says whose it is: the plugin asks for its parent.
+- A session goes idle while its subagent still runs and is woken by the result: the Stop names what still runs.
+- OpenCode reloads a plugin when its file changes: the new one picks the session up again.
+- The score file is written by a Claude Code hook of the scored project. OpenCode does not run that hook, so a session
+  there gets a score pill only once the project writes the file for it.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.

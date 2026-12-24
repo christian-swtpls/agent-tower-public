@@ -29,6 +29,15 @@ const terminal = new El('div')
 let refits = 0   // how often the terminal's height changed for the pill row
 terminal.getBoundingClientRect = () => { const up = parseInt(terminal.style.marginTop) || 0
   return { left: 0, top: 62 + up, width: Number(process.argv[3] || 1200) - (parseInt(terminal.style.width?.split('- ')[1]) || 0), height: 782 - up, bottom: 844 } }
+// A web tab's page: in the terminal's place while `web` is true, which then has no size.
+let web = false
+const view = new El('section'), frame = new El('iframe')
+frame.name = 'page'
+view.querySelector = () => frame
+const box = terminal.getBoundingClientRect
+terminal.getBoundingClientRect = () => web ? { left: 0, top: 0, width: 0, height: 0 } : box()
+view.getBoundingClientRect = () => { const up = parseInt(view.style.marginTop) || 0
+  return { left: 0, top: 62 + up, width: Number(process.argv[3] || 1200) - (parseInt(view.style.width?.split('- ')[1]) || 0), height: 782 - up, bottom: 844 } }
 const listeners = {}
 const body = []
 global.window = { addEventListener() {}, matchMedia: () => ({ matches: false }), requestAnimationFrame() { refits++ }, dispatchEvent() {}, term: { focus() { focused = 'terminal' } } }
@@ -41,7 +50,8 @@ global.document = {
   activeElement: null,
   getElementById: id => id === 'terminal-container' ? terminal : null,
   createElement: tag => new El(tag),
-  body: { append(...c) { body.push(...c) } },
+  querySelector: sel => sel === '.web-view' ? view : null,
+  body: { append(...c) { body.push(...c) }, classList: { contains: name => name === 'web-mode' && web } },
   addEventListener: (name, fn) => { (listeners[name] ??= []).push(fn) },
 }
 const load = () => eval(fs.readFileSync(process.argv[1], 'utf8'))
@@ -189,3 +199,24 @@ def test_beside_the_terminal_a_pill_still_only_opens_its_panel():
     assert run(PHONE + """
         panels.score.chip.click(); panels.score.chip.click(); say('twice'); log.push(ringed()); log.push(row().style.width)
     """) == ["twice: score", "score", "720px"]
+
+
+def test_a_web_tabs_page_has_the_pills_and_panels_too_and_the_terminal_gets_its_room_back():
+    out = run(TWO_TABS + """
+        const room = el => `${el.style.marginTop || 0} ${el.style.width || 'full'}`
+        window.sidePanel.open('score'); log.push(`terminal ${room(terminal)}`)
+        web = true; select('B'); log.push(`${layout().split(',')[0]}; page ${room(view)}; terminal ${room(terminal)}`)
+        window.sidePanel.open('score'); say('on the page'); log.push(`page ${room(view)}`)
+        panels.score.panel.contains = () => true; window.sidePanel.close('score'); log.push(`keyboard: ${focused}`)
+        web = false; select('A'); log.push(`terminal ${room(terminal)}; page ${room(view)}`)
+    """)
+    assert out == ["terminal 44px calc(100% - 480px)", "row 62px; page 44px full; terminal 0 full", "on the page: score",
+                   "page 44px calc(100% - 480px)", "keyboard: page", "terminal 44px calc(100% - 480px); page 0 full"]
+
+
+def test_a_new_item_never_covers_a_phones_page_while_it_has_the_keyboard():
+    assert run(TWO_TABS + """
+        web = true; document.activeElement = { matches: sel => sel.includes('.web-view iframe') }
+        offer.questions = { B: '1 question' }; items.questions = { B: ['q1'] }; select('B'); say('question came')
+        log.push(layout().split(',')[0])
+    """, width=390) == ["question came: none", "row 62px"]
