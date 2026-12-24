@@ -131,6 +131,22 @@ body.phone-compact .phone-status-bell { display: none; }
   flex: 1; min-height: 0; padding: 6px 8px; overflow: hidden; white-space: pre; font: 9px/1.45 ui-monospace, Menlo, monospace; color: #aab1bb;
   display: flex; flex-direction: column; justify-content: flex-end;
 }
+/* A web tab's chat in place of the terminal's lines (chat-peek.js). The newest is at the bottom, older ones run out at the top. */
+.chat-peek {
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 5px; height: 100%; overflow: hidden; white-space: normal;
+  overflow-wrap: anywhere; font: 10px/1.4 system-ui, sans-serif; color: #dfe3e8;
+}
+.chat-peek > span { flex: none; }
+.chat-peek-user { align-self: flex-end; max-width: 88%; padding: 4px 8px; border-radius: 9px; background: #41464e; }
+.chat-peek-line, .chat-peek-agent, .chat-peek-user { display: block; }
+.chat-peek-line + .chat-peek-line, .chat-peek-item + .chat-peek-line { margin-top: 3px; }
+.chat-peek-item { display: flex; gap: 5px; }
+.chat-peek-item i { flex: none; font-style: normal; color: #8b929c; }
+.chat-peek code { padding: 0 3px; border-radius: 3px; background: #ffffff14; font: 9px ui-monospace, Menlo, monospace; }
+.chat-peek-note { color: #8b929c; }
+.pb-card-peek:has(> .chat-peek) { background: #161616; }
+.pb-needs pre:has(> .chat-peek) { max-height: 110px; }
+.pb-needs .chat-peek { max-height: 98px; font-size: 12px; }
 .pb-card-foot { flex: none; padding: 4px 8px; border-top: 1px solid #353a43; font-size: 10px; color: #8b929c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pb-new {
   position: absolute; right: 16px; bottom: max(18px, env(safe-area-inset-bottom)); min-height: 48px; padding: 0 18px; border: 0;

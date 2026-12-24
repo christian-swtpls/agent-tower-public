@@ -2065,7 +2065,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -2108,7 +2108,7 @@ def page():
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "drafts-panel.js", "speech-panel.js", "score-panel.js", "dagu-panel.js",
-                                                                         "signin-panel.js", "phone-bar.js"))
+                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 

@@ -202,7 +202,10 @@
     if (pressing) { redrawLater = true; return }
     renderGrid()
   }
+  // A tab that shows a web page: its chat, when the page offers one (chat-peek.js), else its terminal's lines.
+  const peek = (window, last) => globalThis.chatPeek?.draw(window) ?? (peeks[window.id] ?? []).slice(-last).join('\n')
   async function loadPeeks() {
+    globalThis.chatPeek?.load(windows, refreshGrid)
     try {
       const response = await fetch(`/tmux-windows?${sessionQuery}${sessionQuery ? '&' : ''}peek=1`, { cache: 'no-store' })
       if (response.ok) peeks = await response.json()
@@ -516,7 +519,7 @@
         h('div', { class: 'pb-needs-top' }, h('strong', {}, tabName(window)),
           h('span', {}, window.long_wait ? 'a long time' : '')),
         h('p', {}, window.line || 'Needs your input'),
-        h('pre', {}, (peeks[window.id] ?? []).slice(-4).join('\n')),
+        h('pre', {}, peek(window, 4)),
         h('button', { type: 'button', class: 'pb-go', onclick: () => pick(window.id) }, 'Open')))] : []
     const cards = all.map(window => {
       const card = h('button', { type: 'button', class: `pb-card pb-state-${state(window)}${colorClass(window)}`, 'aria-current': window.active ? 'page' : null,
@@ -524,7 +527,7 @@
         h('span', { class: 'pb-card-head' }, h('span', { class: 'pb-dot', 'data-state': state(window), 'aria-hidden': 'true' }),
           h('span', { class: 'pb-card-name' }, window.cron ? '⏰ ' : null, tabName(window)),
           h('span', { class: 'pb-card-x', role: 'button', tabindex: '-1', 'aria-label': `Close ${tabName(window)}`, title: 'Close…' }, '✕')),
-        h('span', { class: 'pb-card-peek', 'aria-hidden': 'true' }, (peeks[window.id] ?? []).join('\n')),
+        h('span', { class: 'pb-card-peek', 'aria-hidden': 'true' }, peek(window, 99)),
         h('span', { class: 'pb-card-foot' }, model(window) || (window.shell ? 'shell' : '')))
       card.dataset.window = window.id
       holdCard(card, window.id)
