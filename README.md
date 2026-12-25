@@ -36,6 +36,11 @@ the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub logi
   does), skipping any that already run again. Once per tmux server, and not if the list is older than 72 h; a
   resumed session waits for you. `agent-tower reopen --dry-run` shows the list, `agent-tower reopen` runs it by hand, and
   `reopen_after_restart = false` in config.toml turns it off ([`reopen.py`](src/agent_tower/reopen.py)).
+- **Many OpenCode tabs need file watchers:** each holds about three inotify instances (its server two, its terminal
+  one), and the host's limit, `fs.inotify.max_user_instances`, is per user for all containers together (128 on most
+  distributions; a container cannot raise it). Past it a new tab says "Too many OpenCode tabs are open". Raise it once
+  on the host:
+  `echo fs.inotify.max_user_instances=1024 | sudo tee /etc/sysctl.d/60-inotify.conf && sudo sysctl --system`.
 - **One tower per project or account:** each gets its own port and volume, so they share nothing. Add one by copying
   the service block in [`compose.yaml`](compose.yaml).
 - **Seeds** set up a project's workspace (repos, skills, workspace guide, starting memory) and are how you share a
