@@ -126,7 +126,27 @@ def _signin(pane: str, raw: str) -> dict | None:
     for k, limit in SIGNIN_TEXT.items():
         if isinstance(data.get(k), str) and data[k].strip():
             out[k] = " ".join(data[k].split())[:limit]
+    out["qr"] = qr_lines(out["url"])
     return out
+
+
+QR_QUIET = 2   # light modules around the code: the panel around it is dark
+
+
+def qr_lines(url: str) -> list[str]:
+    """The QR code of URL as text for OpenCode's dock, which shows no images: two module rows per line in half blocks,
+    drawn light on the dark panel (a light character is a light module), with a light quiet zone. [] if too long."""
+    from . import qrcode
+    try:
+        m = qrcode.matrix(url)
+    except ValueError:
+        return []
+    n = len(m) + 2 * QR_QUIET
+    light = [[True] * n for _ in range(QR_QUIET)] + \
+            [[True] * QR_QUIET + [not x for x in row] + [True] * QR_QUIET for row in m] + \
+            [[True] * n for _ in range(QR_QUIET + (n % 2))]
+    glyph = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
+    return ["".join(glyph[(top[x], bottom[x])] for x in range(n)) for top, bottom in zip(light[::2], light[1::2])]
 
 
 def spans(line: str) -> list[dict]:

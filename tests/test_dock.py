@@ -352,3 +352,21 @@ def test_dagus_empty_answer_to_an_action_is_no_error(monkeypatch):
     assert dagu.api("/dag-runs/d/r/stop", {}) == {}
     monkeypatch.setattr(dagu.urllib.request, "urlopen", lambda req, timeout: Answer(b'{"a": 1}'))
     assert dagu.api("/dags") == {"a": 1}
+
+
+def test_a_signins_qr_code_is_text_in_half_blocks_light_on_the_dark_panel():
+    from agent_tower import qrcode
+    url = "https://github.com/login/device"
+    lines = dock.qr_lines(url)
+    m, q = qrcode.matrix(url), dock.QR_QUIET
+    n = len(m) + 2 * q
+    assert len(lines) == (n + 1) // 2 and {len(x) for x in lines} == {n}
+    assert set(lines[0]) == {"█"}   # the quiet zone is light
+    # module (row y, column x) of the code is dark exactly where the character leaves that half unlit
+    for y in (0, 7, len(m) - 1):
+        for x in range(len(m)):
+            row, half = divmod(y + q, 2)
+            c = lines[row][x + q]
+            lit = c == "█" or c == ("▀" if half == 0 else "▄")
+            assert lit is (not m[y][x])
+    assert dock.qr_lines("x" * 4000) == []
