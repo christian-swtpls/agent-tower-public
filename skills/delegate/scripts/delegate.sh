@@ -51,10 +51,15 @@ if [ "$agent" = opencode ]; then
     pane=$(tmux list-panes -s -t "$sess" -F '#{pane_id} #{window_name}' | awk -v n="$name" '$2==n{print $1; exit}')
     [ -n "$pane" ] || continue
     sid=$(tmux show-options -pqv -t "$pane" @opencode_session 2>/dev/null || true)
-    if [ -n "$sid" ]; then
-      echo "started: $sess:$name ($name, OpenCode $sid${web:+, page $(tmux show-options -wqv -t "$pane" @web | sed 's/?.*//')})"
+    # The launcher names the session on the pane just before it sets the page (@web): wait for both.
+    page=$(tmux show-options -wqv -t "$pane" @web 2>/dev/null | sed 's/?.*//' || true)
+    if [ -n "$sid" ] && { [ -z "$web" ] || [ -n "$page" ]; }; then
+      echo "started: $sess:$name ($name, OpenCode $sid${page:+, page $page})"
       exit 0
     fi
+    # It failed at once: the window is back at its shell with no session.
+    [ -z "$sid" ] && [ "$(tmux display -p -t "$pane" '#{pane_current_command}')" = bash ] && fails=$((${fails:-0} + 1))
+    [ "${fails:-0}" -ge 2 ] && { echo "OpenCode exited without a session: read it with tmux capture-pane -p -t $sess:$name" >&2; exit 1; }
   done
   echo "window created but no OpenCode session after 60 s: check it with tmux capture-pane -p -t $sess:$name" >&2
   exit 1

@@ -42,16 +42,18 @@ the tab with it. Every brief has:
 ```
 
 It opens a window named `<tab-name>` without stealing focus, starts `claude -n <tab-name>` with the brief as the first
-prompt, and waits until a turn is really running (`started: main:7 (tab-name)`).
+prompt, and waits until a turn is really running (`started: main:7 (tab-name)`). Exit 3: that name is taken. Exit 1:
+the window exists but nothing started; read it with `tmux capture-pane`. The new tab carries your session key
+(`AGENT_TOWER_PARENT`, from `agent-tower whoami`), so the browser terminal's tab bar groups it after your tab in your
+colour.
 
 **An OpenCode tab** (the user asks for OpenCode, or "OpenCode web"): `DELEGATE_AGENT=opencode delegate.sh …`. It starts
 OpenCode 2 as the browser's new-tab form does, with its web page shown first (`DELEGATE_VIEW=terminal` for its TUI),
-and is started once the session exists (`started: main:tab-name (tab-name, OpenCode ses_…, page /apps/<port>/)`).
-`DELEGATE_MODEL` picks a model for either agent (`sonnet`; for OpenCode `claude-agent/sonnet`). OpenCode tabs have the
-same agent-tower tools, so the brief's "report with message_session" works there too. Exit 3: that name is taken. Exit 1:
-the window exists but no turn started; read it with `tmux capture-pane`. The new tab carries your session key
-(`AGENT_TOWER_PARENT`, from `agent-tower whoami`), so the browser terminal's tab bar groups it after your tab in your
-colour.
+and counts as started once the session and its page exist (`started: main:tab-name (tab-name, OpenCode ses_…, page
+/apps/<port>/)`). OpenCode tabs have the same agent-tower tools, so the brief's "report with message_session" works
+there too.
+
+**A model:** `DELEGATE_MODEL=sonnet` for Claude, `DELEGATE_MODEL=claude-agent/sonnet` for OpenCode.
 
 Tell the user in a few lines: the tab's name, what it does, what it may and may not do, and that it reports to you.
 
