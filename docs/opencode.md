@@ -246,6 +246,22 @@ session's server, found as the `opencode serve` above the agent's process (its `
 the tab's pane, a push after 6 s and reminders. It ends with the session's last terminal or after an hour with nothing
 to watch.
 
+### Patrols (`agent = "opencode"` in jobs.toml)
+
+A patrol with `agent = "opencode"` (`cron_jobs(action="add", agent="opencode")`, `agent-tower cron add --agent opencode`)
+runs each time in an OpenCode 2 tab of the hidden `_patrols` session: `agent-tower opencode -m <model> --prompt …`.
+
+- **Model:** a bare name (`sonnet`) is Claude Code's through OpenCode, `claude-agent/sonnet`; `provider/model` as it is.
+- **Its session** is OpenCode's to choose (`ses_…`): cron reads it from the pane option `@opencode_session` the plugin
+  sets, within `OPENCODE_SESSION_WAIT_S`, and records it on the run. Tidy, decisions and follow-ups find the run by it.
+- **Idle** comes from the Tower's record of the pane (the plugin's events), not the screen. A run stopped on a permission
+  prompt or a question counts as working, and the skip says so: nobody answers a prompt in a hidden tab, so a patrol's
+  folders must be allowed in `config/opencode.jsonc` (`~/.local/state/*` holds the patrols' own state).
+- **Slack** is not a claude.ai connector here: the `slack` MCP server goes through an internal Slack app of the
+  workspace (Slack has no dynamic client registration), `oauth.clientId`/`clientSecret` in the config, signed in once
+  with `/mcps`.
+- Resume jobs take an OpenCode session id; with the tab closed they start `agent-tower opencode -s <id> --prompt …`.
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
