@@ -571,7 +571,7 @@ def test_the_same_signin_started_twice_shows_once_and_cancel_ends_both(conn, mon
 
 def test_score_line_reads_the_step_line_at_even_ticks():
     now = 100_000.0
-    to = now // dock.SCORE_ROUND_S * dock.SCORE_ROUND_S
+    to = now // dock._score_round(24) * dock._score_round(24)
     start = to - 24 * 3600
     line = dock._score_line([[start - 50, 10], [start + 12 * 3600, 40], [now - 10, 55]], 24, now=now)
     assert line["from"] == int(start) and line["to"] == int(to)
@@ -580,3 +580,12 @@ def test_score_line_reads_the_step_line_at_even_ticks():
     assert v[0] == 10 and v[dock.SCORE_TICKS // 2 - 1] == 10 and v[dock.SCORE_TICKS // 2] == 40
     assert v[-1] == 55   # a change after the rounded end still shows as now
     assert dock._score_line([], 24, now=now) is None
+
+
+def test_score_line_per_range():
+    now = 1_000_000.0
+    series = [[now - 3 * 86400, 5], [now - 3 * 3600, 20], [now - 1800, 30]]
+    one, six, week = (dock._score_line(series, h, now=now) for h in (1, 6, 168))
+    assert one["to"] - one["from"] == 3600 and one["values"][0] == 20 and one["values"][-1] == 30
+    assert six["values"][0] == 5 and six["values"][-1] == 30
+    assert week["values"][0] == 5 and week["to"] % 1800 == 0

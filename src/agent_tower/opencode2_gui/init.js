@@ -509,12 +509,17 @@ module.exports = plugin.defineWindow((ctx) => {
   const hhmm = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
   // The session's score over the last 24 h, as the browser's score panel drew it (score-panel.js chart): the line the
   // Tower read at even ticks (dock._score_line), its highest and lowest, and the time under the pointer.
-  let scoreHover = null
+  let scoreHover = null, scoreRange = "24"
+  const SCORE_RANGES = [["1", "1 h"], ["6", "6 h"], ["24", "24 h"], ["168", "7 d"]]
+  const rangeName = (id) => (SCORE_RANGES.find((r) => r[0] === id) ?? SCORE_RANGES[2])[1]
   function scoreChart(line) {
     const v = line.values, lo = Math.min(...v), hi = Math.max(...v), pad = Math.max(1, Math.round((hi - lo) * 0.1))
     const at = (i) => line.from + (line.to - line.from) * i / (v.length - 1)
     const over = scoreHover != null && scoreHover < v.length ? scoreHover : null
     return ui.col({ gap: 4, w: "full" }, [
+      ui.segmented({ key: "score-range", value: scoreRange, showLabels: true,
+        items: SCORE_RANGES.map(([id, label]) => ({ id, label })),
+        onChange: (ev) => { scoreRange = ev?.value ?? "24"; scoreHover = null; changed.Fire() } }),
       ui.row({ w: "full", gap: 8 }, [
         ui.text(over == null ? `${hi} highest · ${lo} lowest` : `${hhmm(at(over))} · ${v[over]}`,
           { size: 11, color: over == null ? "text-weaker" : "text-base", mono: over != null }, { grow: 1 }),
@@ -532,14 +537,17 @@ module.exports = plugin.defineWindow((ctx) => {
     const sc = e?.data?.score
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!sc) return ui.col(COL, [ui.text("This session is not scored.", WEAK)])
+    // the picked range's line; the change shown beside the total is over the same range
+    const line = sc.lines?.[scoreRange] ?? null
+    const delta = line?.values?.length ? sc.total - line.values[0] : sc.delta24h
     return ui.col(COL, [
       ui.row({ gap: 10 }, [
         ui.text(`${sc.total}`, { size: 28, weight: "semibold" }),
-        ui.text(`${signed(sc.delta24h)} in 24 h`, { size: 13, color: sc.delta24h < 0 ? "status-danger" : "text-weak" }),
+        ui.text(`${signed(delta)} in ${rangeName(scoreRange)}`, { size: 13, color: delta < 0 ? "status-danger" : "text-weak" }),
       ]),
       !sc.beat ? ui.text("No current beat: −10 until there is one.", WEAK, { color: "status-danger" }) : null,
       sc.idle ? ui.text(`${sc.idle} idle steps`, WEAK) : null,
-      sc.line?.values?.length > 1 ? scoreChart(sc.line) : null,
+      line?.values?.length > 1 ? scoreChart(line) : null,
       ...sc.groups.map((g, gi) => ui.col({ gap: 6, w: "full" }, { key: `g${gi}` }, [
         ui.text(g.title, { size: 12, weight: "semibold", color: "text-weak" }),
         ...g.cards.map((c, ci) => ui.col(CARD, { key: `c${gi}-${ci}` }, [

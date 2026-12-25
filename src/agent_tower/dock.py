@@ -240,16 +240,22 @@ def one_per_url(signins: list[dict]) -> list[dict]:
 
 
 SCORE_TICKS = 288   # the dock's chart draws evenly spaced values: the step line, read every 5 min of 24 h
-SCORE_ROUND_S = 300
+SCORE_RANGES_H = (1, 6, 24, 168)   # the range buttons, as the browser's score panel (score_state.RANGES_H)
+
+
+def _score_round(hours: float) -> int:
+    """How far the line's end is rounded down: about a tick, so the dock's state changes only when the line can."""
+    return 60 if hours <= 6 else 300 if hours <= 24 else 1800
 
 
 def _score_line(series: list, hours: float, now: float | None = None) -> dict | None:
     """The score's step line (score_state.series: [ts, total] at each change, a total holds until the next) read at
-    even ticks up to now. The end is rounded to 5 minutes, so the dock's state changes only when the line can."""
+    even ticks over the last `hours` up to now, the end rounded down (_score_round)."""
     points = sorted((float(ts), v) for ts, v in series if isinstance(v, (int, float)))
     if not points:
         return None
-    to = (time.time() if now is None else now) // SCORE_ROUND_S * SCORE_ROUND_S
+    step = _score_round(hours)
+    to = (time.time() if now is None else now) // step * step
     start = to - hours * 3600
     values, i, held = [], 0, points[0][1]
     for n in range(SCORE_TICKS + 1):
@@ -258,7 +264,7 @@ def _score_line(series: list, hours: float, now: float | None = None) -> dict | 
             held = points[i][1]
             i += 1
         values.append(held)
-    values[-1] = points[-1][1]   # now: also a change in the last 5 minutes
+    values[-1] = points[-1][1]   # now: also a change since the rounded end
     return {"from": int(start), "to": int(to), "values": values}
 
 
@@ -271,6 +277,7 @@ def _score(key: str) -> dict | None:
     try:
         import score_state
         data = score_state.answer(key)
+        week = score_state.answer(key, hours=max(SCORE_RANGES_H)) if data else None
     except Exception:   # another project's file: never the dock's failure
         return None
     finally:
@@ -278,7 +285,8 @@ def _score(key: str) -> dict | None:
     if not data:
         return None
     return {"total": data["total"], "delta24h": data["delta24h"], "beat": data["beat"], "idle": data["idle"],
-            "line": _score_line(data.get("series") or [], data.get("hours") or 24),
+            # one line per range button, all read from the longest range's changes
+            "lines": {str(h): _score_line((week or {}).get("series") or [], h) for h in SCORE_RANGES_H},
             "groups": [{"title": g["title"], "cards": [{k: c.get(k) for k in ("name", "url", "score", "next", "hint",
                                                                                  "waiting", "low")} for c in g["cards"]]}
                        for g in data["groups"]]}
