@@ -63,12 +63,12 @@ function sharedIsUp({ secret, version, port }) {
 
 // OpenCode draws its bars itself (on a canvas), so they can only be cropped: the page sits in a frame that is taller
 // than its window and pushed up. Narrow: tab row, Session | Changes, project (133 px). Wide: the tab row (44 px).
-const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>OpenCode</title>
+const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>OpenCode</title>
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#080808}iframe{--crop:44px;position:absolute;left:0;top:calc(-1*var(--crop));width:100%;height:calc(100% + var(--crop));border:0}
 #tools{position:fixed;right:16px;bottom:20px;display:flex}#tools button{width:44px;height:44px;border:0;padding:11px;background:none;color:#a0a0a0;border-radius:10px;touch-action:manipulation}
 #tools svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}#mic[aria-pressed=true]{background:#c93a35;color:#fff}
 #words{position:fixed;left:14px;right:14px;bottom:64px;padding:12px 14px;border-radius:12px;background:#272c34;color:#eaedf2;font:15px/1.4 system-ui,sans-serif;max-height:35vh;overflow:auto;box-shadow:0 4px 14px #0008}#words[hidden]{display:none}
-@media (max-width:767px){iframe{--crop:133px}#tools{right:auto;left:192px;bottom:5px}}</style>
+@media (max-width:767px){iframe{--crop:133px}iframe.bars{--crop:0px}#tools{right:auto;left:192px;bottom:5px}}</style>
 <iframe title="OpenCode" allow="clipboard-read; clipboard-write; microphone" src="${prefix}/?${query.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe><script src="${prefix}/__tower/tools.js"></script></html>`
 
 // Always dark: OpenCode's "system" appearance follows prefers-color-scheme, so the page is told the system is dark, and

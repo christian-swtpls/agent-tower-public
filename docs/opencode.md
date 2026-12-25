@@ -185,18 +185,38 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 |---|---|---|---|
 | Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss | always | "3 questions for you" (red: not delivered) |
 | Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
-| Plan | the side-plan steps | always | (the "Needs you" pill opens it) |
+| Plan | the side-plan steps | always | "Plan 1/5" (red: a step blocked), or the "Needs you" pill opens it |
 | Sign-in | `agent-tower qr`'s @signin: the page, its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
 | Dagu | the session's runs, step and state, a link to Dagu's page, Put away an ended run; approving stays in Dagu | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
 | Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
-| (pane's title, e.g. Experiment) | a tmux pane of the tab marked `tmux set -p @dock_title TITLE` (the experiment-pane skill does), mirrored with its colours, fitted to the width | while one is marked | none |
+| (pane's title, e.g. Experiment) | a tmux pane of the tab marked `tmux set -p @dock_title TITLE` (the experiment-pane skill does), mirrored with its colours, fitted to the width | while one is marked | its title |
 
 **Read aloud stays in the browser.** OpenCode's `Audio.SpeakAsync` uses the operating system's speech engine (macOS
 `say`, Windows, Linux `espeak`): in the web build it returns false and never reaches the browser's `speechSynthesis`
 (checked on 2.6.7). The browser's own player (speech-panel.js) keeps playing spoken replies on these tabs.
 
 "Needs you: …" says what the session waits for (a pane of its tab with @needs_you, else its blocker, else
-`waiting_for`) when no question set or sign-in already says it. On a narrow window the pills keep only a word or two.
+`waiting_for`) when no question set or sign-in already says it. On a narrow window the pills keep only a word or two,
+and with more than three of them only the number (the icon says which): they share the row's width, so longer
+labels were cut to "Sc…".
+
+**On a phone** (checked by phone-size usability tests, Chrome's emulation at 375–412 wide with touch):
+- A panel replaces the chat (`mobile.kind: "menu"`, as OpenCode's own Media panel). `"drawer"` was worse: opened from
+  More it stacked a second copy of the panel as a sheet over the first, and no API closes it (`Layout.ClosePanel`
+  closes desktop tabs only), so panels have no Close button.
+- The way back is OpenCode's Session | Changes | More bar, which our page crops on phones (133 px). `tools.js` puts
+  class `bars` on the frame (no crop) whenever the Session tab isn't selected.
+- Each panel is a full-height column with one scrolling part (`grow: 1, minH: 0, scrollY: true`); a fixed `h` on a
+  `ui.box` with `scrollY` never scrolled. The Questions' Send answers, Dismiss and "2 of 5 answered" are pinned under
+  it, always in reach.
+- The keyboard: the page's viewport has `interactive-widget=resizes-content`, so Android Chrome shrinks the page
+  rather than laying the keyboard over it, and the pinned row stays above it; while a field has focus the list gets
+  320 pt more room at its end so a low field can scroll up.
+- A side pane too wide for the panel at 10 pt loses the columns blank on every line beyond two in a row (a table padded
+  to an 80-column terminal keeps its alignment and its last column).
+- The photo/mic buttons show only while OpenCode's message row (a button named exactly Send or Stop) does.
+- Known: a tab in the background drops taps (the canvas repaints late); test in a foreground tab. Answers and draft
+  edits typed but not sent are lost when the page reloads.
 
 The Tower keeps the logic: the panels only draw `agent-tower dock state SESSION` and pass on what the user did
 (`agent-tower dock act SESSION`, the action as JSON on stdin), the same functions the browser's HTML panels call, and
@@ -223,7 +243,9 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
   (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show);
   `scrollX` on a column (its children go side by side: scroll an outer `ui.box` instead).
 - **Icons** are the plugin's own (`icons/*.svg`); an unknown name falls back to a folder.
-- **Links** in panels are Markdown; Dagu's is `/apps/<port>/…`, the page's own origin behind the front door.
+- **Links** in panels are Markdown, except to a bare path: OpenCode sends that to its file opener ("File not found").
+  Dagu's (`/apps/<port>/…`, the page's own origin behind the front door) is a button that opens
+  `Server.Endpoint().url`'s origin + the path with `System.OpenExternal`.
 - Delivering answers and staging drafts is unchanged: typed into the session's pane once it is idle.
 
 ### The interactive shell on the page (`skills/interactive-cmd/scripts/oc-term.mjs`)

@@ -30,12 +30,21 @@
   const pasteText = (text) => paste((d) => d.setData("text/plain", text))
   const pasteImage = async (file) => { const bytes = await file.arrayBuffer()
     await paste((d, w) => d.items.add(new w.File([bytes], file.name || "photo.jpg", { type: file.type }))) }
-  // On a narrow page the buttons sit in opencode's own row, between "!" and Send: shown only while that row is.
+  // On a narrow page the buttons sit in opencode's own row, between "!" and Send: shown only while that row is (its
+  // button is named exactly Send or Stop; a panel's "Send answers" is not it).
+  // The frame crops OpenCode's bars (opencode2_page.js). On a narrow page the cropped bar holds Session | Changes |
+  // More, the only way back from a view that replaces the chat (a panel of the More menu, Changes): away from the
+  // chat the bars show ("bars" on the frame).
   const narrow = matchMedia("(max-width:767px)")
+  const name = (e) => (e.getAttribute("aria-label") || e.textContent || "").trim()
   setInterval(() => {
-    const buttons = [...(f.contentDocument?.querySelectorAll('button,[role="button"]') ?? [])]
-    const row = buttons.some((b) => /^(Send|Stop)\b/.test((b.getAttribute("aria-label") || b.textContent || "").trim()))
-    bar.style.visibility = !narrow.matches || row || on ? "visible" : "hidden"
+    const doc = f.contentDocument
+    const buttons = [...(doc?.querySelectorAll('button,[role="button"]') ?? [])]
+    const row = buttons.some((b) => /^(Send|Stop)$/.test(name(b)))
+    const chat = [...(doc?.querySelectorAll('[role="tab"]') ?? [])].find((t) => name(t) === "Session")
+    const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
+    if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
+    bar.style.visibility = !narrow.matches || (row && !away) || on ? "visible" : "hidden"
   }, 300)
 
   // An iPhone's HEIC, or a very large photo, is drawn again as a JPEG.
