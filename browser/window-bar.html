@@ -1763,6 +1763,7 @@
     if (!tab) return
     document.dispatchEvent(new Event('phone-tabs:terminal'))
     const seq = ++selectSeq
+    const before = windows.find(window => window.active)?.id
     const clicked = performance.now()
     revision += 1   // a refresh already on its way shows the old tab: drop it
     traceCause = 'select'
@@ -1799,6 +1800,9 @@
         setStatus(error?.name === 'TimeoutError' ? 'No connection: the tab did not switch'
           : error instanceof Error ? error.message : 'Could not switch tabs', 'error')
         failed = true
+        // Back to the tab tmux still shows at once: with no connection the refresh below can't say so
+        if (before && windows.some(window => window.id === before))
+          render(windows.map(window => ({ ...window, active: window.id === before })))
       }
     } finally {
       selectsInFlight -= 1

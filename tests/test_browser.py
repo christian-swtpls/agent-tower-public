@@ -1432,7 +1432,7 @@ def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):
     monkeypatch.setattr(resume, "OPENCODE_DB", path)
     assert [item["id"] for item in resume.opencode_sessions()] == ["ses_a1"]
     item = resume.find("opencode", "ses_a1")
-    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "agent-tower opencode -s ses_a1")
+    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode -s ses_a1")
     assert resume.SESSION_ID.fullmatch("ses_a1") and not resume.SESSION_ID.fullmatch("ses_a1; rm")
 
 

@@ -44,9 +44,12 @@
     const chat = [...(doc?.querySelectorAll('[role="tab"]') ?? [])].find((t) => name(t) === "Session")
     const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
+    // A sheet or dialog over the chat (the narrow page's More menu, "Enable plugin?") covers Send while it keeps its size
+    const covered = [...(doc?.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]') ?? [])]
+      .some((d) => d.getBoundingClientRect().width > 0)
     // Only beside OpenCode's message box: without one on screen (a dock panel over the chat) they have nothing to paste
     // into, and in the page's corner they would sit on the panel's footer. While listening, always (to stop it).
-    bar.style.visibility = (row && !away) || on ? "visible" : "hidden"
+    bar.style.visibility = (row && !away && !covered) || on ? "visible" : "hidden"
     besideSend(narrow.matches ? [] : buttons)
     ownLinks()
   }, 300)
