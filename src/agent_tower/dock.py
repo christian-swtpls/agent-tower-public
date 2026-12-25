@@ -181,10 +181,13 @@ def _tab(pane: str | None) -> tuple[dict, list, list]:
     window = tabs.tmux("display", "-p", "-t", pane, "#{window_id}").strip()
     if not window:
         return {}, [], []
-    asking, signins, mirrors = {}, [], []
+    asking, signins, mirrors, seen = {}, [], [], set()
     for row in tabs.tmux("list-panes", "-a", "-F",
                          "#{pane_id}\t#{window_id}\t#{@needs_you}\t#{@dock_title}\t#{@signin}").splitlines():
         p, w, text, title, raw = (row.split("\t", 4) + ["", "", "", ""])[:5]
+        if p in seen:   # a window linked into several sessions (grouped tabs) is listed once per session
+            continue
+        seen.add(p)
         if w == window and title.strip() and p != pane:
             mirrors.append(_mirror(p, title))
         target = None

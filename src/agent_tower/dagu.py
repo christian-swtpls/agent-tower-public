@@ -82,7 +82,8 @@ def api(path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(f"{base()}/api/v1{path}", data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=5) as response:
-        return json.load(response)
+        body = response.read()
+    return json.loads(body) if body.strip() else {}   # stop and approve answer with nothing
 
 
 def _when(text: str | None) -> float:
