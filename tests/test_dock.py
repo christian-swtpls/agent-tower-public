@@ -72,7 +72,8 @@ def tab(conn, monkeypatch):
         if args[0] == "display":
             return "@2\n" if args[-2] == "%5" else ""
         if args[0] == "list-panes":
-            return "".join(f"{p}\t{w}\t{t}\t{d}\t{r}\n" for p, (w, t, d, r) in rows.items())
+            listed = "".join(f"{p}\t{w}\t{t}\t{d}\t{r}\n" for p, (w, t, d, r) in rows.items())
+            return listed + listed   # every window linked into a second session (grouped tabs): listed twice
         if args[0] == "capture-pane":
             return f"\x1b[1mE31\x1b[0m · 12:18\n\nC5 \x1b[32m+0.012\x1b[0m \x1b[2m+0.007\x1b[0m {'x' * 300}\n\n\n"
         calls.append(args)
