@@ -147,6 +147,10 @@ OpenCode 2 is a server and its clients. Each tab has a server of its own, becaus
   served from one fixed port, 38711, by whichever tab has it; the others redirect there. The answer to a nonce shows that the
   port is held by a page of this Tower with the same version of the app; else the tab serves the file itself.
 - **Session cards** show the end of the chat (`opencode2_preview.js`).
+- **Opening it is one screen** (`browser/web-tabs.js`). From the new-tab form (page view) the form closes at once and
+  a black "Opening OpenCode…" cover stays until OpenCode has drawn its app (its `#shell-skeleton` is gone), then fades.
+  Neither the wait for the server, the new tab's terminal, a white frame nor OpenCode's boot screen shows. Without a
+  ready OpenCode the page comes once its server is up (~3 s); the cover waits up to 25 s, then shows the terminal.
 
 ### The spare
 
