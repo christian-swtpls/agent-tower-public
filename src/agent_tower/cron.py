@@ -1404,9 +1404,12 @@ def pane_command(pane: str, tmux: Tmux) -> str | None:
     return command if pid == pane else None
 
 
-def opencode_row(pane: str, db_path: Path | None = None) -> dict | None:
+def opencode_row(pane: str, db_path: Path | None = None, session: str | None = None) -> dict | None:
     """The Tower's record of the OpenCode session in `pane` (its plugin reports like Claude's hooks): status,
-    observed_wait, session_id. OpenCode's screen can't be read like Claude's, so idle comes from here."""
+    observed_wait, session_id. OpenCode's screen can't be read like Claude's, so idle comes from here.
+
+    A tab started from a spare reports through a server that was started elsewhere, so its record may have no pane: then
+    the session the pane shows (`session`, its @opencode_session). A record that ended counts as idle: no turn runs."""
     if db_path is None:
         from .config import load_config
         db_path = load_config().db
@@ -1418,6 +1421,10 @@ def opencode_row(pane: str, db_path: Path | None = None) -> dict | None:
             row = conn.execute("SELECT session_id, status, observed_wait, waiting_for, background, last_activity_at"
                                " FROM agents WHERE tmux_pane=? AND kind='session' AND parent_key IS NULL"
                                " AND ended_at IS NULL ORDER BY last_activity_at DESC LIMIT 1", (pane,)).fetchone()
+            if row is None and session:
+                row = conn.execute("SELECT session_id, CASE WHEN ended_at IS NULL THEN status ELSE 'idle' END AS status,"
+                                   " observed_wait, waiting_for, background, last_activity_at FROM agents"
+                                   " WHERE key=? AND kind='session'", (session,)).fetchone()
             return dict(row) if row else None
     except sqlite3.Error:
         return None
@@ -1431,7 +1438,7 @@ def opencode_waits(row: dict | None) -> bool:
 def agent_idle(pane: str, tmux: Tmux, db_path: Path | None = None) -> bool:
     """Not mid-turn and the input box empty (as tabs.idle, with an injectable tmux). OpenCode: its record says idle."""
     if pane_command(pane, tmux) == "opencode":
-        row = opencode_row(pane, db_path)
+        row = opencode_row(pane, db_path, pane_session(pane, tmux))
         return bool(row) and row.get("status") == "idle"
     try:
         screen = tmux("capture-pane", "-e", "-p", "-t", pane).splitlines()
@@ -1465,7 +1472,7 @@ def still_working(st: dict, tmux: Tmux, now: float) -> str | None:
     started = float(st.get("started") or st.get("last_run") or 0)
     if now - started < float(st.get("grace") or STARTUP_GRACE_S):
         return "it just started"
-    if command == "opencode" and opencode_waits(opencode_row(pane)):
+    if command == "opencode" and opencode_waits(opencode_row(pane, session=pane_session(pane, tmux))):
         return "its agent waits for an answer in its tab (a permission prompt or a question)"
     return None if agent_idle(pane, tmux) else "its agent is still working"
 
