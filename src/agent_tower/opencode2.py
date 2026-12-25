@@ -144,7 +144,57 @@ def prepare() -> None:
         write(path, json.dumps(data, indent=2) + "\n")
     except (ValueError, AttributeError):
         pass   # the user's own, with comments: left alone
+    skill_commands(config / "commands")
     copy_sessions()
+
+
+# claude.ai skills whose tools OpenCode lacks: as CLAUDE_ONLY_SKILLS in opencode_plugin.js, which hides them
+CLAUDE_ONLY_SKILLS = {"built-in-browser", "chrome-browser", "computer-use", "docs", "google-workspace",
+                      "import-memory", "morning"}
+COMMAND_MARK = "# managed by agent-tower: a slash command for the skill"
+SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def skill_dirs() -> list[Path]:
+    return [Path.home() / ".claude/skills", Path.home() / ".agents/skills", home() / "config/skills"]
+
+
+def skill_description(text: str) -> str:
+    """The frontmatter's description, its first sentence, for the command list."""
+    match = re.match(r"---\n(.*?)\n---", text, re.S)
+    line = re.search(r"^description:\s*(.+)$", match.group(1), re.M) if match else None
+    if not line:
+        return ""
+    text = line.group(1).strip().strip("'\"")
+    first = re.split(r"(?<=[.!?])\s|\s-\s", text, maxsplit=1)[0]
+    return first if len(first) <= 120 else first[:117].rstrip() + "..."
+
+
+def skill_commands(folder: Path) -> None:
+    """`/<skill>` for every skill, as Claude Code has: OpenCode opens a skill only with `@<skill>`, and lists as
+    slash commands only the files of its commands/ folder. A file of the user's with that name stays; ours for a
+    skill that is gone goes."""
+    wanted: dict[str, str] = {}
+    for source in skill_dirs():
+        for skill in sorted(source.glob("*/SKILL.md")) if source.is_dir() else []:
+            name = skill.parent.name
+            if name in CLAUDE_ONLY_SKILLS or not SKILL_NAME.match(name):
+                continue
+            try:
+                about = skill_description(skill.read_text(errors="replace"))
+            except OSError:
+                continue
+            front = f"---\n{COMMAND_MARK}\n" + (f"description: {json.dumps(about)}\n" if about else "") + "---\n"
+            wanted[name] = (front + f"Load the `{name}` skill with the skill tool and follow it.\n")
+    ours = {p.stem for p in folder.glob("*.md") if COMMAND_MARK in p.read_text(errors="replace")} \
+        if folder.is_dir() else set()
+    for name in ours - set(wanted):
+        (folder / f"{name}.md").unlink(missing_ok=True)
+    for name, text in wanted.items():
+        path = folder / f"{name}.md"
+        if path.exists() and name not in ours:
+            continue   # the user's own
+        write(path, text)
 
 
 def gui(data: dict) -> None:
