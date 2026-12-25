@@ -249,7 +249,8 @@ await new Promise((r) => up.listen(0, "127.0.0.1", r))
 const free = createServer(); await new Promise((r) => free.listen(0, "127.0.0.1", r)); const assetsPort = free.address().port
 await new Promise((r) => free.close(r))
 const target = `http://127.0.0.1:${up.address().port}`
-const page = await startPage({ target, password: "secret-pw", secret: "s", assetsPort })
+let listening = 0
+const page = await startPage({ target, password: "secret-pw", secret: "s", assetsPort, onListening: () => listening++ })
 const other = await startPage({ target, password: "secret-pw", secret: "other tower", assetsPort })
 await new Promise((r) => setTimeout(r, 100))
 const at = (p, path, headers = {}) => fetch(`http://127.0.0.1:${p.port}/apps/${p.port}${path}`, { headers, redirect: "manual" })
@@ -259,6 +260,8 @@ const first = await fetch(`http://127.0.0.1:${page.port}${page.path}&session=ses
 out.first = first.status; out.html = await first.text(); out.cookie = first.headers.get("set-cookie")
 const cookie = { cookie: out.cookie.split(";")[0] }
 await at(page, "/api/thing?x=1", cookie); out.thing = seen.at(-1)
+out.listeningBefore = listening
+await at(page, "/api/event?directory=x", cookie); await at(page, "/api/event", cookie); out.listening = listening
 const big = await at(page, "/app_bg.wasm?v=abc", cookie)
 out.big = [big.status, big.headers.get("location")]; out.assetsPort = assetsPort
 const got = await fetch(`http://127.0.0.1:${assetsPort}/apps/${assetsPort}/app_bg.wasm?v=abc`)
@@ -287,6 +290,7 @@ def test_the_page_lets_its_tab_in_and_shares_the_big_files():
     assert "HttpOnly" in out["cookie"] and "SameSite=Strict" in out["cookie"]
     method, url, auth, cookie = out["thing"]
     assert (method, url, cookie) == ("GET", "/api/thing?x=1", None) and auth.startswith("Basic ")
+    assert (out["listeningBefore"], out["listening"]) == (0, 1)   # once, when its event stream opens
     assert out["big"] == [307, f"/apps/{out['assetsPort']}/app_bg.wasm?v=abc"]
     assert out["got"] == [200, "private, max-age=31536000, immutable", "bytes"] and out["notShared"] == 404
     assert out["distrusts"] == 200   # a program it can't trust holds the port: it serves the file itself
@@ -374,3 +378,17 @@ def test_a_tab_says_so_when_the_machine_has_no_file_watchers_left(monkeypatch, t
     monkeypatch.setattr(o, "watchers_left", lambda: False)
     with pytest.raises(o.Failed, match="Too many OpenCode tabs"):
         o.start(str(tmp_path), {}, tmp_path / "log")
+
+def test_the_first_prompt_waits_until_the_page_listens_but_not_forever():
+    from agent_tower import opencode2 as o
+
+    def page(script):
+        return subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    t0 = time.monotonic()
+    assert o.wait_for_page(page("import time; print('noise', flush=True); time.sleep(0.3); print('listening', flush=True)"), 5)
+    assert time.monotonic() - t0 < 4
+    t0 = time.monotonic()
+    assert not o.wait_for_page(page("import time; time.sleep(5)"), 0.5)   # nobody looks at the tab: send anyway
+    assert time.monotonic() - t0 < 2
+    assert not o.wait_for_page(page("pass"), 5)   # the page ended
+    assert not o.wait_for_page(None)

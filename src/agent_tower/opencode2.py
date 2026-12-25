@@ -364,6 +364,27 @@ def image_files(prompt: str) -> list[dict]:
     return files
 
 
+PAGE_WAIT = 10   # seconds a first prompt waits for the tab's page to listen; a tab nobody looks at (patrols) sends after
+
+
+def wait_for_page(page, wait: float = PAGE_WAIT) -> bool:
+    """Until the tab's page reads OpenCode's events (opencode2_page.js says "listening"), at most `wait` seconds. A prompt
+    sent while the page loads can fall between the history it read and its event stream: the turn (the prompt, its
+    answer or both) then shows only after a reload."""
+    if page is None or page.stdout is None:
+        return False
+    end = time.monotonic() + wait
+    while (left := end - time.monotonic()) > 0:
+        if not select.select([page.stdout], [], [], left)[0]:
+            return False
+        line = page.stdout.readline()
+        if not line:   # the page ended
+            return False
+        if line.strip() == "listening":
+            return True
+    return False
+
+
 def send_prompt(api: Api, session: str, folder: str, prompt: str) -> None:
     """The first prompt, once the folder's models are there: before that it fails with "Model unavailable"."""
     models_loaded(api, folder)
@@ -548,6 +569,7 @@ def watch(client: int, tell: int, folder: str, env: dict[str, str], log: Path, p
         prompt = answer.get("prompt") or prompt
         try:
             if prompt:
+                wait_for_page(page)
                 send_prompt(api, answer["session"], answer["folder"], prompt)
         except FAILURES as e:   # the tab is there, without its first prompt: say so in the log, never silently
             warn("opencode: first prompt not sent to %s: %s", answer["session"], e)
