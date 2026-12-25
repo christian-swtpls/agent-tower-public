@@ -423,7 +423,9 @@ def claude_artifacts(tool: str, arguments: dict | None = None) -> dict:
     New page from files on disk: publish_files {"title": "2-5 words", "icon": "book", "files": [{"as": "index.html",
     "path": "/abs/path/index.html"}]}. Change it later: same call plus "slug" and "base_version" (the version that
     get_artifact gives), keeping the served names; never make a second artifact for the same page.
-    Pass page content as absolute file paths, not inline text. When you tell the user, say you created or updated
+    Pass page content as absolute file paths, not inline text. What Claude Code would ask the user about first is
+    refused here (delete_artifact, changing a publicly shared page, declaring capabilities): the user does that on
+    the page at claude.ai or in a Claude tab. When you tell the user, say you created or updated
     the artifact, not that you published it (they read that as shared)."""
     from . import artifacts
     return artifacts.call(tool, arguments)
