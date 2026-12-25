@@ -371,6 +371,14 @@ def test_a_new_tab_gives_up_after_two_servers_that_never_answer(monkeypatch, tmp
     assert "timed out" in json.loads(_os.read(r, 4096))["error"]
 
 
+def test_a_tab_says_so_when_the_machine_has_no_file_watchers_left(monkeypatch, tmp_path):
+    from agent_tower import opencode2 as o
+    assert o.watchers_left()   # this machine has a few
+    monkeypatch.setattr(o, "binary", lambda: "/bin/true")
+    monkeypatch.setattr(o, "watchers_left", lambda: False)
+    with pytest.raises(o.Failed, match="Too many OpenCode tabs"):
+        o.start(str(tmp_path), {}, tmp_path / "log")
+
 def test_the_first_prompt_waits_until_the_page_listens_but_not_forever():
     from agent_tower import opencode2 as o
 
