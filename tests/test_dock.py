@@ -546,3 +546,24 @@ def test_the_gui_plugin_shows_my_chromes_problems_above_each_state(conn):
     assert r.returncode == 0, r.stderr
     body = json.loads(r.stdout)["panels"]["browse"]["body"]
     assert "The address uses port 19981 but" in body and "status-warning" in body
+
+
+def test_the_same_signin_started_twice_shows_once_and_cancel_ends_both(conn, monkeypatch):
+    store.ingest_hook(conn, hook("SessionStart"), ctx={"tmux_pane": "%5"}, ts=1)
+    old = json.dumps({"url": "https://example.com/device", "caption": "demo", "since": 100, "window": "@2"})
+    new = json.dumps({"url": "https://example.com/device", "caption": "demo", "since": 200, "window": "@2"})
+    rows = {"%5": ("@2", ""), "%11": ("@9", old), "%12": ("@9", new)}
+    calls = []
+
+    def tmux(*args):
+        if args[0] == "display":
+            return "@2\n"
+        if args[0] == "list-panes":
+            return "".join(f"{p}\t{w}\t\t\t{r}\n" for p, (w, r) in rows.items())
+        calls.append(args)
+        return ""
+    monkeypatch.setattr(tabs, "tmux", tmux)
+    (shown,) = dock.state(conn, "s1")["signins"]
+    assert shown["pane"] == "%12" and shown["also"] == ["%11"]   # the newest, the older one behind it
+    assert dock.act(conn, "s1", {"panel": "signin", "action": "cancel", "pane": "%12"})["ok"]
+    assert calls == [("send-keys", "-t", "%12", "C-c"), ("send-keys", "-t", "%11", "C-c")]
