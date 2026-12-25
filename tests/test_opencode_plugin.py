@@ -161,8 +161,9 @@ def test_a_recorded_session_becomes_tower_hook_events():
     assert sent[16]["last_assistant_message"] == "Subagent failed; echoed."
     assert sent[17]["notification_type"] == "elicitation_dialog"
     assert sent[17]["message"] == "Which branch?"
-    # exit: the session ends, synchronously
-    assert [(p["hook_event_name"], p["session_id"], p["reason"]) for p in out["ended"]] == [("SessionEnd", ROOT, "exit")]
+    # unloaded (exit, or the server dropping an idle instance): said synchronously
+    assert [(p["hook_event_name"], p["session_id"], p["reason"]) for p in out["ended"]] \
+        == [("SessionEnd", ROOT, "unloaded")]
     # the Tower's context goes into the session's system prompt
     assert out["system"] == [f"ctx SessionStart {ROOT}", f"ctx UserPromptSubmit {ROOT}"]
     assert out["names"] == ["Bash", "TodoWrite", "mcp__agent-tower__agent_status_update",

@@ -236,7 +236,13 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
             common["permission_mode"] = p["permission_mode"]
         if p.get("session_title") and not aid:
             common["title"] = one_line(p["session_title"], 120)
-        if not aid:
+        # opencode's plugin was unloaded: the server unloads an instance idle for about an hour while its tab runs on,
+        # and opencode exiting looks the same. Not an end: the session stays, idle, with its pid and pane; a dead pid
+        # shows it gone (view.pid_alive), and its next event loads the plugin again. Without a pid (headless) nothing
+        # would show it gone, so there it ends.
+        unloaded = (ev == "SessionEnd" and bool(ctx.get("opencode")) and p.get("reason") == "unloaded" and not aid
+                    and bool((get_agent(conn, key) or {"pid": None})["pid"]))
+        if not aid and not unloaded:
             if ctx.get("codex") or ctx.get("opencode"):
                 pid = ctx.get("pid") if ev != "SessionEnd" else None
                 if pid:
@@ -351,6 +357,8 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
             else:
                 f = {"status": "completed", "ended_at": ts, "end_reason": "subagent_stop", "last_message": msg,
                      "background": None}
+        elif unloaded:
+            f = {"status": "idle", "background": None}   # see above: not an end
         elif ev == "SessionEnd":
             f = {"status": "completed", "ended_at": ts, "end_reason": p.get("reason") or "other",
                  "observed_wait": None, "background": None}
