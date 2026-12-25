@@ -9,7 +9,7 @@
   overflow: hidden;
   flex: 1;
   min-height: 0;
-  background: #fff;
+  background: #14161c;   /* the loader's: no white between the loader and a page that has not painted yet */
 }
 /* Chrome, a phone's screen and Tower control take the whole window: the page of the tab behind them steps aside. */
 .web-view[hidden], :is(.chrome-mode, .device-mode, .control-mode) .web-view { display: none; }
@@ -52,6 +52,10 @@
   font: 14px/1.4 system-ui, sans-serif;
 }
 .web-loader[hidden] { display: none; }
+/* OpenCode's page: its own black, one quiet line, and a short fade into the drawn app (web-tabs.js showLoader). */
+.web-loader-opencode { background: #080808; color: #a0a0a0; }
+.web-loader-opencode .web-spinner { width: 20px; height: 20px; border-width: 2px; border-color: #262626; border-top-color: #a0a0a0; }
+.web-loader-out { opacity: 0; transition: opacity 0.16s ease-out; pointer-events: none; }
 .web-loader p { margin: 0; }
 .web-loader-time { color: #7d8390; font-variant-numeric: tabular-nums; font-size: 12px; }
 .web-spinner {
