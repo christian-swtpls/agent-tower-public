@@ -75,6 +75,20 @@ def binary() -> str | None:
     return None
 
 
+AGENTS = ("claude", "codex", "opencode")
+
+
+def default_agent() -> str:
+    """What the Tower starts when nothing says which agent: OpenCode (its web page first) when OpenCode 2 is here,
+    the rest only as fallback. `default_agent` in config.toml or AGENT_TOWER_DEFAULT_AGENT picks another.
+    browser/window_bar.py default_agent() reads the same, without importing this."""
+    from .config import load_config
+    chosen = os.environ.get("AGENT_TOWER_DEFAULT_AGENT") or load_config().default_agent
+    if chosen in AGENTS and (chosen != "opencode" or binary()):
+        return chosen
+    return "opencode" if binary() else "claude"
+
+
 def install() -> int:
     """OpenCode 2 into the Tower's folder, for a tower whose image has none. Only this machine's build (270 MB): the
     npm package would bring four."""

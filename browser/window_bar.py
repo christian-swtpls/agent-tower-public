@@ -1418,6 +1418,18 @@ def codex_models():
         if isinstance(item, dict) and item.get("visibility") == "list"]
 
 
+def default_agent():
+    """What the new-tab form starts on (agent_tower.opencode2.default_agent, read the same way here): OpenCode, its
+    page first, when OpenCode 2 is installed; `default_agent` in the Tower's config or AGENT_TOWER_DEFAULT_AGENT picks
+    another."""
+    two = os.environ.get("AGENT_TOWER_OPENCODE") != "1" and any(
+        found and os.access(found, os.X_OK) for found in (resume.OPENCODE2 / "app/bin/opencode", shutil.which("opencode2")))
+    chosen = os.environ.get("AGENT_TOWER_DEFAULT_AGENT") or read_table(TOWER_CONFIG).get("default_agent")
+    if chosen in AGENTS and (chosen != "opencode" or two):
+        return chosen
+    return "opencode" if two else "claude"
+
+
 def agent_models():
     """The models the new-tab form offers per agent, the agent's own default first.
 
@@ -2571,7 +2583,8 @@ def handler(default_session, origin):
                 except OSError:
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Sessions unavailable"})
             elif url.path == "/boxes":
-                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models()})
+                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models(),
+                                               "default_agent": default_agent()})
             elif url.path == "/cron":
                 self.send(*tower_cron())
             elif url.path == "/questions":

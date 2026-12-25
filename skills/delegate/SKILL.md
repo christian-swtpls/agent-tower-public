@@ -41,14 +41,15 @@ the tab with it. Every brief has:
 ~/.claude/skills/delegate/scripts/delegate.sh <tab-name> /path/to/brief.md [workdir]
 ```
 
-It opens a window named `<tab-name>` without stealing focus, starts `claude -n <tab-name>` with the brief as the first
-prompt, and waits until a turn is really running (`started: main:7 (tab-name)`). Exit 3: that name is taken. Exit 1:
+It opens a window named `<tab-name>` without stealing focus, starts the agent with the brief as the first prompt, and
+waits until it really started (`started: main:7 (tab-name)`). Exit 3: that name is taken. Exit 1:
 the window exists but nothing started; read it with `tmux capture-pane`. The new tab carries your session key
 (`AGENT_TOWER_PARENT`, from `agent-tower whoami`), so the browser terminal's tab bar groups it after your tab in your
 colour.
 
-**An OpenCode tab** (the user asks for OpenCode, or "OpenCode web"): `DELEGATE_AGENT=opencode delegate.sh …`. It starts
-OpenCode 2 as the browser's new-tab form does, with its web page shown first (`DELEGATE_VIEW=terminal` for its TUI),
+**Which agent:** the Tower's default (`agent-tower default-agent`): OpenCode, its web page first, when OpenCode 2 is
+installed, Claude only as fallback. `DELEGATE_AGENT=claude` when the user asks for a Claude tab (or `opencode`). An
+OpenCode tab starts as the browser's new-tab form does, with its web page shown first (`DELEGATE_VIEW=terminal` for its TUI),
 and counts as started once the session and its page exist (`started: main:tab-name (tab-name, OpenCode ses_…, page
 /apps/<port>/)`). OpenCode tabs have the same agent-tower tools, so the brief's "report with message_session" works
 there too.

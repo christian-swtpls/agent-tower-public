@@ -45,7 +45,10 @@ def test_agent_is_validated_kept_and_described(tmp_path):
     assert not bad["ok"] and "agent must be claude or opencode" in bad["error"]
     # resume takes the id of the agent's own kind
     assert cron.add_job("r", "0 8 * * *", "look", session=SES, agent="opencode", path=path)["ok"]
-    assert not cron.add_job("r2", "0 8 * * *", "look", session=SES, path=path)["ok"]
+    assert not cron.add_job("r2", "0 8 * * *", "look", session=SES, agent="claude", path=path)["ok"]
+    # without an agent the session's id says whose it is
+    assert cron.add_job("r3", "0 8 * * *", "look", session=SES, path=path)["ok"]
+    assert {j.name: j.agent for j in cron.load_jobs(path)[0]}["r3"] == "opencode"
 
 
 def test_an_edit_from_the_form_keeps_the_agent(tmp_path):

@@ -17,6 +17,9 @@ def tower_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_TOWER_OPENCODE2_HOME", str(tmp_path / "two"))
     # cron jobs (cron.py): never the real ~/.config/agent-tower/jobs.toml
     monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    # the Tower's default agent (opencode2.default_agent): OpenCode where OpenCode 2 is installed, as on this machine
+    # perhaps; Claude here so tests don't depend on it (tests of the default unset it)
+    monkeypatch.setenv("AGENT_TOWER_DEFAULT_AGENT", "claude")
     # opencode's model catalog (prices.py): never the real ~/.cache/opencode/models.json
     monkeypatch.setattr(prices, "OPENCODE_MODELS", tmp_path / "opencode-models.json")
     monkeypatch.setattr(prices, "_catalog", [None, {}])
