@@ -224,6 +224,9 @@ labels were cut to "Sc…".
   320 pt more room at its end so a low field can scroll up.
 - A side pane too wide for the panel at 10 pt loses the columns blank on every line beyond two in a row (a table padded
   to an 80-column terminal keeps its alignment and its last column).
+- Questions, answered or dismissed (anywhere), go back to the chat: `Layout.ClosePanel` closes nothing here, so
+  `tools.js` taps OpenCode's Session tab once the panel it saw with "N questions for you" says "No questions for you
+  in this session." One opened empty stays.
 - The photo/mic buttons show only while OpenCode's message row (a button named exactly Send or Stop) does.
 - Known: a tab in the background drops taps (the canvas repaints late); test in a foreground tab. Answers and draft
   edits typed but not sent are lost when the page reloads.
