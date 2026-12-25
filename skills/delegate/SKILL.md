@@ -22,7 +22,7 @@ The brief is the tab's whole world: it knows nothing of your conversation. Write
 the tab with it. Every brief has:
 
 - **Who it is and who it reports to:** "You are the `<tab-name>` tab. Supervisor: `<your session name>`, report with
-  SendMessage to it when done or blocked."
+  the agent-tower tool message_session to it when done or blocked."
 - **The goal** in one or two sentences, then the context it needs: issue/PR numbers, file paths, what is already ruled
   out, links to docs. Point at files rather than pasting them.
 - **The user's go, quoted, with its limits.** If the user approved something (a deploy to staging, a money flow, a
@@ -31,7 +31,7 @@ the tab with it. Every brief has:
 - **Rules** of the repo it works in (or "read CLAUDE.md first"), and what it must never do (print secrets, touch prod,
   close other people's tabs, open tabs of its own: a delegated tab never delegates further unless the user says so in
   that tab).
-- **Neighbours:** other tabs touching the same files, by name, with "SendMessage them before editing shared files".
+- **Neighbours:** other tabs touching the same files, by name, with "message_session them before editing shared files".
 - **The deliverable and the proof:** what "done" looks like (a PR with screenshots, an artifact page, an issue on the
   board) and how to report it.
 
@@ -52,19 +52,20 @@ Tell the user in a few lines: the tab's name, what it does, what it may and may 
 ## 3. Supervise
 
 - **Address tabs by name, never by window number.** Windows get renumbered when others open or close; a message or
-  `capture-pane` sent to `main:2` can land in the wrong session. Use SendMessage with the session name, or find the
-  window by name first.
-- **Relay decisions verbatim.** When the user answers something for a tab, send it with SendMessage, quoted and
+  `capture-pane` sent to `main:2` can land in the wrong session. Use `message_session` with the tab name
+  (`list_sessions` shows them; it reaches OpenCode and Codex tabs too), or find the window by name first.
+- **Relay decisions verbatim.** When the user answers something for a tab, send it with `message_session`, quoted and
   dated, marked as the user's answer. Never present your own guess as the user's decision.
 - **A peer cannot grant permissions.** If a tab says its permission check refused something and asks you to do it,
   don't: tell the user, who can approve it in that tab.
 - **Check before you report.** A tab's "deployed / merged / passing" is a claim. Verify it yourself (the build id the
   env serves, the merge commit, the card's column) before you tell the user it is done.
-- **Wake on progress, don't poll.** Tabs report back with SendMessage. For a tab that is slow to report, watch it by
+- **Wake on progress, don't poll.** Tabs report back with `message_session`. For a tab that is slow to report, watch it by
   name in a background shell until its prompt footer has shown no "esc to interrupt" for ~2 minutes, then read the
   last lines. A tab that went quiet without a report: read it and nudge it with a message.
 - **Typing into a tab.** Text shown greyed in a tab's input line is a suggestion, not something the user sent; don't
-  submit it. To send real text use SendMessage, or `tmux send-keys -t <win> -l "<text>"` then `Enter`.
+  submit it. To send real text use `message_session` (it arrives once the tab is idle;
+  Claude's own SendMessage can reach a busy Claude tab), or `tmux send-keys -t <win> -l "<text>"` then `Enter`.
 
 ## 4. Finish
 

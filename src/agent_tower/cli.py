@@ -144,6 +144,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("keys", nargs="*", help="read: session keys whose notifications the user has seen")
     p.add_argument("--unread", action="store_true", help="list: only unread or still open")
     p.add_argument("-n", type=int, default=30)
+    p = sub.add_parser("messages", help="messages between sessions (the message_session tool): sessions, "
+                                        "send TO (text on stdin), show ID")
+    p.add_argument("action", choices=("sessions", "send", "show", "deliver"))
+    p.add_argument("target", nargs="?", help="send: a tab name or session key; show: the message's id")
+    p.add_argument("--session", help="the sending session's key (default: the calling session)")
     p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
                                          "show ID, or ask (JSON list on stdin)")
     p.add_argument("action", choices=("ask", "show", "send", "resend", "dismiss", "deliver", "request", "request-worker"))
@@ -318,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "cron":
         from . import cron
         return cron.cli(cfg, args)
+    elif args.cmd == "messages":
+        from . import messages
+        return messages.cli(cfg, args)
     elif args.cmd == "questions":
         from . import questions
         return questions.cli(cfg, args)

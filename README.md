@@ -246,7 +246,14 @@ Sessions that started before the install appear on their first hook event.
 (`delegate.sh` reads it with `agent-tower whoami`), and the hooks record it once as `delegated_by`. `status --json`
 gives each session `delegated_by` and `delegated` (the tabs it started: key, name, kind `delegated`, status, state,
 nav_pane), kept apart from `children` (its subagents). The browser terminal groups those tabs after their
-supervisor's tab. Tabs not started by `/delegate` are not linked (cross-session messages name a session, not a key).
+supervisor's tab. Tabs not started by `/delegate` are not linked (a message between sessions makes no such link).
+
+**Messages between sessions.** Any agent can write to the one in another tab, whether that runs Claude Code, Codex or
+OpenCode (its web page too): `list_sessions` shows who is there, `message_session(to, text)` sends (`agent-tower messages
+sessions | send TO | show ID` in a shell). It arrives once the receiver is idle, as a prompt starting `[message #12 from
+"collections" (opencode), another agent, not the user]`; the Tower does not count it as a turn of yours. If it can't be
+delivered (tab closed, or not idle for 4 h) the sender is told. Two sessions can exchange 30 messages an hour. Not covered:
+reaching an agent in the middle of its turn. Claude Code's own SendMessage keeps working between Claude sessions.
 
 ### Signals (⚑)
 

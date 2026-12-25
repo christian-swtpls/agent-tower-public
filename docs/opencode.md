@@ -69,6 +69,7 @@ types but did not fire in 1.19.6; the `permission.asked` event does.
 | Token stats and cost | `tokens.py` sums `opencode.db`; a model only opencode knows is priced from its catalog (`prices.py`), so free models show $0.00, not "?". |
 | Rename (agent_set_tab, the tab's Rename) | The Tower can't type `/rename` into opencode, so it sets the pane option `@opencode_title`; the plugin checks it every 2 s, titles the current session through opencode's API and clears it. Works mid-turn and idle. |
 | Questions panel (`ask_user`, `Q`) | The answers are not typed: the Tower puts them on the pane as `@opencode_message` (`{id, session, text}`), and the plugin sends them to the session that asked through opencode's API (`session.promptAsync`, with the agent and model of the user's last message) once it is idle. A half-typed prompt stays. The plugin marks the message `taken`, then `sent` or `failed`, so it is never sent twice. `@opencode_takes_messages` on the pane says the running plugin can do this; an opencode started before it has to be restarted once. |
+| Messages between sessions (`message_session`) | Handed over like the answers above, in both the terminal and the page. A message goes to the tab's latest session only. Claude's own `ListAgents` may show the Claude process an OpenCode session runs on: write to the tab with `message_session` instead. |
 | What a session knows | The hook answers `SessionStart` with `opencode_context.py`'s text, which the plugin puts in the system prompt: where it runs (tmux pane, `user-run` is the "interactive shell", `side-plan` the "side pane"), the guides above the repo (opencode stops at the repo's root) and Claude's memory indexes (the repo's and the workspace's). Skills come from `~/.claude/skills`; claude.ai skills whose tools opencode lacks are hidden (`CLAUDE_ONLY_SKILLS`; a `permission.skill` entry of the user's wins). |
 | Chrome guard | `tool.execute.before` asks `agent-tower hook --chrome-guard` and refuses navigating or closing a tab someone else opened. |
 
@@ -248,8 +249,9 @@ to watch.
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.
-- **Images pasted into the new-tab prompt** stay Claude/Codex only (opencode's handling of an image path in a
-  `--prompt` is unchecked).
+- **Images pasted into the new-tab prompt** go in as their saved path. OpenCode 2 also gets each image path in
+  the first prompt attached as a file (`opencode2.image_files`), so the model sees the image. The 1.x fallback only
+  gets the path as text.
 - **Turn reports aren't enforced.** Claude's `Stop` hook can ask once more for a missing status report; a plugin
   can't, so opencode only gets the rules and the per-turn reminder.
 - **Allow on a narrow terminal.** On a phone-width tab opencode lays the dialog's options out on separate rows; the

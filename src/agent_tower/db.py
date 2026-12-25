@@ -336,6 +336,23 @@ MIGRATIONS: list[str] = [
         at REAL NOT NULL
     );
     """,
+    # 21: messages between sessions (messages.py); from_key NULL is the Tower's own notice
+    """
+    CREATE TABLE IF NOT EXISTS session_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: "[message #12 …]" names it
+        created_at REAL NOT NULL,
+        from_key TEXT,
+        from_name TEXT NOT NULL,            -- the tab names when it was sent
+        from_agent TEXT,                    -- claude | codex | opencode
+        to_key TEXT NOT NULL,
+        to_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        state TEXT NOT NULL,                -- queued | delivered | failed
+        delivered_at REAL,
+        error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS session_messages_to ON session_messages(to_key, state);
+    """,
 ]
 
 

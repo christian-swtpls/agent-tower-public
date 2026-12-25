@@ -2548,14 +2548,14 @@
   })
 
   // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
-  // so the agent starts with it (Claude Code and Codex read an image from its path).
+  // so the agent starts with it (Claude Code and Codex read an image from its path; OpenCode 2 gets it attached).
   newName.addEventListener('paste', async event => {
     const image = pastedImage(event)
     if (!image) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (newAgent !== 'claude' && newAgent !== 'codex') {
-      feedback.textContent = 'Images can be pasted into a Claude or Codex prompt.'
+    if (!['claude', 'codex', 'opencode'].includes(newAgent)) {
+      feedback.textContent = 'Images can be pasted into a Claude, Codex or OpenCode prompt.'
       return
     }
     const start = newName.selectionStart, end = newName.selectionEnd
