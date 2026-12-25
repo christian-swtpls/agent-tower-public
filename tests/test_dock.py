@@ -511,3 +511,38 @@ def test_my_chrome_takes_the_address_from_a_file_when_the_env_has_none(conn, tmp
     (tmp_path / ".config/agent-tower").mkdir(parents=True)
     (tmp_path / ".config/agent-tower/browse-address").write_text("box.tail.ts.net:19988\n")
     assert dock.state(conn, "s1", tmp_path)["browse"]["address"] == "box.tail.ts.net:19988"
+
+
+def test_my_chrome_names_what_stands_in_the_way_with_its_fix(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    ok = {"relay": True, "port": 19988, "connected": True, "address": "box:19988", "compatible": True}
+    assert dock.browse_problems(ok) == []
+    assert "isn't running" in dock.browse_problems({"relay": False})[0]
+    # the outside port differs: the extension's pairing proof names it, so every code is refused
+    assert "port 19981 but the relay listens on 19988" in dock.browse_problems({**ok, "address": "box:19981"})[0]
+    assert "No relay address" in dock.browse_problems({**ok, "address": None})[0]
+    skew = dock.browse_problems({**ok, "compatible": False, "versions": {"relay": "0.5.2", "extension": "0.7.0"},
+                                 "next_step": "Update browse in the tower."})
+    assert "(0.7.0)" in skew[0] and "Update browse" in skew[0]
+    # a refused pairing, until a later pairing or connection, and only while recent
+    log = tmp_path / "browse/logs/relay.log"
+    log.parent.mkdir(parents=True)
+    log.write_text('2026-12-25T15:32:41.594Z extension.rejected reason="wrong pairing code" exhausted=false\n')
+    at = 1798212761.594
+    found = dock.browse_problems({**ok, "connected": False}, now=at + 60)
+    assert found and "15:32 UTC: wrong pairing code" in found[0] and "same port" in found[0]
+    assert dock.browse_problems({**ok, "connected": False}, now=at + 7200) == []
+    log.write_text(log.read_text() + "2026-12-25T15:51:04.338Z extension.paired profile=browse\n")
+    assert dock.browse_problems({**ok, "connected": False}, now=at + 60) == []
+
+
+@needs_node
+def test_the_gui_plugin_shows_my_chromes_problems_above_each_state(conn):
+    base = dock.state(conn, "ses_abc")
+    b = {"relay": True, "port": 19988, "connected": False, "browsers": [], "tabs": [], "pairing": None,
+         "address": "box:19981", "store": dock.BROWSE_STORE, "problems": ["The address uses port 19981 but …"]}
+    js = GUI % {"state": json.dumps({**base, "browse": b}), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    body = json.loads(r.stdout)["panels"]["browse"]["body"]
+    assert "The address uses port 19981 but" in body and "status-warning" in body

@@ -329,8 +329,9 @@ def _browse(home: Path | None) -> dict | None:
     except ValueError:
         status = None
     if not isinstance(status, dict):
-        return {"relay": False, "connected": False, "browsers": [], "tabs": [], "pairing": None,
-                "address": _browse_address(), "store": BROWSE_STORE}
+        out = {"relay": False, "connected": False, "browsers": [], "tabs": [], "pairing": None,
+               "address": _browse_address(), "store": BROWSE_STORE}
+        return out | {"problems": browse_problems(out)}
     ext = status.get("extension") if isinstance(status.get("extension"), dict) else {}
     browsers = []
     for b in ext.get("browsers") or []:
@@ -364,9 +365,77 @@ def _browse(home: Path | None) -> dict | None:
         port = int(str((status.get("relay") or {}).get("endpoint", "")).rsplit(":", 1)[1])
     except (IndexError, ValueError, AttributeError):
         port = None
-    return {"relay": True, "port": port, "connected": connected, "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
-            "browsers": browsers, "tabs": tabs, "pairing": pairing,
-            "address": _browse_address(), "store": BROWSE_STORE}
+    out = {"relay": True, "port": port, "connected": connected,
+           "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
+           "browsers": browsers, "tabs": tabs, "pairing": pairing, "address": _browse_address(), "store": BROWSE_STORE,
+           "versions": {"relay": _short((status.get("relay") or {}).get("version"), 20) or None,
+                        "extension": _short(ext.get("version"), 20) or None},
+           "compatible": ext.get("protocolCompatible") is not False,
+           "next_step": _short(ext.get("nextStep") or status.get("nextStep"), 300) or None}
+    return out | {"problems": browse_problems(out)}
+
+
+BROWSE_LOG_BYTES = 65536
+BROWSE_REJECT_S = 3600          # a refused pairing this recent is worth saying
+
+
+def _browse_log() -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(state) / "browse/logs/relay.log"
+
+
+def _last_rejection(now: float | None = None) -> dict | None:
+    """The relay's latest refused pairing, when no pairing or connection came after it and it is recent."""
+    from datetime import datetime
+    try:
+        with _browse_log().open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - BROWSE_LOG_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        stamp, _, rest = line.partition(" ")
+        if rest.startswith(("extension.paired", "extension.connected")):
+            return None
+        if rest.startswith("extension.rejected"):
+            try:
+                at = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+            if (time.time() if now is None else now) - at > BROWSE_REJECT_S:
+                return None
+            reason = re.search(r'reason="([^"]*)"', rest)
+            return {"at": at, "reason": reason.group(1) if reason else "refused"}
+    return None
+
+
+def browse_problems(b: dict, now: float | None = None) -> list[str]:
+    """What stands between the user's Chrome and the agents, each with its fix, for the panel and `doctor --browse`."""
+    out = []
+    if not b.get("relay"):
+        out.append("browse's relay isn't running in the tower: start it (`browse serve`; the image's entrypoint does "
+                   "unless TOWER_BROWSE=off) and see ~/.local/state/browse/logs/relay.log.")
+        return out
+    address, port = b.get("address"), b.get("port")
+    outside = address.rsplit(":", 1)[-1] if address and ":" in address else None
+    if outside and port and outside != str(port):
+        out.append(f"The address uses port {outside} but the relay listens on {port}: the extension's pairing proof "
+                   f"names the port it connects to, so every code is refused. Publish and forward {port} on the host "
+                   f"(the same port outside and in) and set the address to …:{port}.")
+    if not address:
+        out.append("No relay address set: put \"<host's tailnet name>:<port>\" in ~/.config/agent-tower/browse-address "
+                   "(or TOWER_BROWSE_ADDRESS in the tower's env file).")
+    if b.get("compatible") is False:
+        v = b.get("versions") or {}
+        out.append(f"Your extension ({v.get('extension') or '?'}) and the tower's browse ({v.get('relay') or '?'}) don't "
+                   f"speak the same version: {b.get('next_step') or 'update the older side'}")
+    refused = _last_rejection(now)
+    if refused and not b.get("connected"):
+        when = time.strftime("%H:%M UTC", time.gmtime(refused["at"]))
+        hint = " Check that the host forwards the same port the relay listens on." if "code" in refused["reason"] else ""
+        out.append(f"The relay refused your Chrome at {when}: {refused['reason']}.{hint}")
+    return out
 
 
 def browse_act(home: Path | None, action: dict) -> dict:

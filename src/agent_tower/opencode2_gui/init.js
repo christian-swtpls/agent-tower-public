@@ -554,8 +554,11 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.text(word, { size: 12, weight: "semibold", color: tone }),
     ])
     const note = bNote ? ui.text(bNote, WEAK) : null
+    // What stands in the way, each with its fix (dock.browse_problems): a port that differs outside, versions that
+    // don't match, a refused pairing, the relay down.
+    const issues = (b.problems ?? []).map((text, n) => ui.text(text, { ...BODY, color: "status-warning", key: `bp${n}` }))
     if (b.pairing) {
-      return ui.col(COL, [head,
+      return ui.col(COL, [head, ...issues,
         ui.col(CARD, [
           ui.text("Enter these in the extension", H),
           ui.text("Extensions menu → browse → Options → Pair with a code", WEAK),
@@ -575,7 +578,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text(done ? "✓" : `${n}`, { size: 13, weight: "semibold", color: done ? "status-success" : "text-weak", w: 14 }),
         ui.col({ gap: 3, grow: 1, shrink: true }, [ui.text(title, BODY), ...rest]),
       ])
-      return ui.col(COL, [head,
+      return ui.col(COL, [head, ...issues,
         ui.text("Lets this session open and drive tabs in the Chrome on your own computer. Logins stay yours: the agent hands them back to you.", WEAK),
         ui.col(CARD, [
           ui.text("Setup, once per tower", { size: 12, weight: "semibold", color: "text-weak" }),
@@ -597,7 +600,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ].filter(Boolean)),
       t.handoff ? ui.row({ gap: 8, w: "full" }, [ui.text(t.handoff, WEAK, { grow: 1 }), t.id ? btn(sid, `bshow${t.id}`, "Show", "show", t.id) : null].filter(Boolean)) : null,
     ].filter(Boolean))
-    return ui.col(COL, [head,
+    return ui.col(COL, [head, ...issues,
       ui.col(CARD, b.browsers.length ? b.browsers.map((br) => ui.row({ gap: 8, w: "full" }, { key: `bb${br.id || br.name}` }, [
         ui.text(br.name, BODY, { grow: 1 }),
         br.id ? btn(sid, `bun${br.id}`, "Unpair", "unpair", br.id, "ghost") : null,

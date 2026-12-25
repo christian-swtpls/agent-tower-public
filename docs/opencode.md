@@ -351,6 +351,13 @@ Setup steps: README, "Your own Chrome for OpenCode".
 - **Which agents:** OpenCode only, 2 (`opencode2.servers`) and 1.x (entrypoint.sh's opencode.json merge). Claude
   keeps Claude in Chrome. browse's own `browse install` isn't run: it would edit every agent's config and install a
   self-updating copy; the image pins `BROWSE_VERSION` and sets `OPENCODE_BROWSER_AUTO_UPDATE=off`.
+- **What can go wrong, said where the user looks** (`dock.browse_problems`): the relay down; the address's port not
+  the relay's; no address; extension and relay protocols that stopped matching (browse's `nextStep` names the side to
+  update); a pairing the relay refused within the hour (relay.log, until a later pairing or connection). The panel
+  shows them above every state; `agent-tower doctor --browse [--open]` prints them, exits 1, and with `--open`
+  opens and closes `about:blank` in that Chrome.
+- **Which browser** (`opencode_context.BROWSE_NOTE`, when browse is there): "my browser / my Chrome / on my Mac" is
+  `browse`; the tower's Chrome (🌐) is `chrome-devtools`.
 - **Not the shared Chrome:** browse never touches the tower's Chrome, so the Tower's tab owners, tab cap and Chrome
   guard don't apply to it; its own rules do (one tab group, idle tabs closed after 10 minutes).
 
