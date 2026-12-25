@@ -462,6 +462,10 @@
       const data = await response.json()
       boxes = data.boxes
       models = data.models ?? {}
+      if (['claude', 'codex', 'opencode'].includes(data.default_agent)) {
+        try { localStorage.setItem(DEFAULT_AGENT_KEY, data.default_agent) } catch {}
+        if (!agentPicked) newAgent = data.default_agent
+      }
     } catch { return }
     boxSlot.replaceChildren(...boxes.map(box => {
       const row = document.createElement('li')
@@ -491,7 +495,12 @@
   let resumeSessions
   let resumeMatches = []
   let resumeIndex = 0
+  // The Tower's default agent (window_bar.default_agent: OpenCode, its page first, when installed) until the user picks
+  // another in this page; remembered so the form opens on it before /boxes answers.
+  const DEFAULT_AGENT_KEY = 'agent-tower-default-agent'
   let newAgent = 'claude'
+  try { newAgent = localStorage.getItem(DEFAULT_AGENT_KEY) || 'claude' } catch {}
+  let agentPicked = false
   const feedback = menu.querySelector('.phone-tab-menu-status')
   const buttons = new Map()
   let windows = []
@@ -1102,6 +1111,7 @@
     const row = event.target.closest('[role="option"]')
     if (!row || row.getAttribute('aria-disabled') === 'true') return
     event.stopPropagation()
+    agentPicked = true
     chooseAgent(row.dataset.agent)
     newName.focus()
   })
@@ -1140,6 +1150,7 @@
     if (event.target === menu) { menu.close(); return }   // a click on the backdrop, outside the menu
     const agent = event.target.closest('button')?.dataset.agent
     if (agent) {
+      agentPicked = true
       chooseAgent(agent)
       newName.focus()
       return

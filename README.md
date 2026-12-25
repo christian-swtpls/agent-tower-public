@@ -103,6 +103,10 @@ reports opencode's events to `agent-tower hook --opencode`, and registers the `a
 show up with status, tools, permission waits, plan and subagents, and their pane. `agent-tower uninstall --opencode`
 removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
 
+With OpenCode 2 installed (the image has it), OpenCode with its web page is the Tower's default agent: new tabs, new
+patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent = "claude"` in
+`~/.config/agent-tower/config.toml` turns that back (`docs/opencode.md`, "OpenCode 2").
+
 ## Dagu workflows
 
 With a workflow file for [Dagu](https://github.com/dagucloud/dagu) (in the image, idle until there is one), an agent starts a prepared workflow and the user

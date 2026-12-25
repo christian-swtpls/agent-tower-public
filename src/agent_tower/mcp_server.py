@@ -375,7 +375,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     actions=[{"focuson": "<its id>", "id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
     notes: set a patrol's handover notes by hand (notes="" clears them).
     add: name, when (cron in local time: "minute hour day-of-month month day-of-week", e.g. "0 8 * * 1-5"), prompt
-    (the task only), optional model, agent ("claude", the default, or "opencode": each run an OpenCode 2 tab; a bare
+    (the task only), optional model, agent ("opencode": each run an OpenCode 2 tab, or "claude"; default: the Tower's default agent,
+OpenCode when installed; a bare
     model such as "sonnet" is Claude Code's through it), mode="open" (default: a fresh session per run in `folder`) or "resume" with
     session="this" or an id; actions=[action types: {"type", "label", "kind", "scope"?: focuson | job, "when"?,
     "instruction"?, "yields"?, "draft"?: true, "url"?}]. Adding an existing name replaces it. A run is skipped while

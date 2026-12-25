@@ -106,6 +106,11 @@ new-tab form, Resume and reopen all go through it. Checked on `@opencode/cli` 2.
 - **Where it comes from.** The image has it as `opencode2`. On an older image, `agent-tower opencode --tower-install` puts it
   into the Tower's folder in the home volume (270 MB). With neither, opencode stays 1.x and works as above.
 - **Back to 1.x:** `AGENT_TOWER_OPENCODE=1` in the environment.
+- **The Tower's default agent.** With OpenCode 2 installed, OpenCode with its web page first is what the Tower starts when
+  nothing says otherwise: the new-tab form opens on OpenCode + Web, a new patrol without `agent` is an OpenCode patrol,
+  and `/delegate` opens an OpenCode tab. Claude and Codex are the fallback, a click or `agent = "claude"` away.
+  `default_agent = "claude"` in `~/.config/agent-tower/config.toml` (or `AGENT_TOWER_DEFAULT_AGENT`) picks another;
+  `agent-tower default-agent` says which. Patrols already in `jobs.toml` without `agent` stay Claude's.
 - **Its folder** is `~/.local/share/agent-tower/opencode2/`: `config/` (`OPENCODE_CONFIG_DIR`), `opencode.db` (`OPENCODE_DB`),
   `models.json` (names and context windows, for the tab's header), `run/`. Only these two move. Moving `XDG_CONFIG_HOME`
   would also hide the logins of `gh` and `gcloud` from the commands an agent runs.

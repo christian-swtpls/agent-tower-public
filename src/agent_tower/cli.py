@@ -46,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="include finished sessions")
     p = sub.add_parser("whoami", help="the session key of the Claude session this command runs under (/delegate)")
     p.add_argument("--pane", help="tmux pane to look up instead (default: the calling claude process, then $TMUX_PANE)")
+    sub.add_parser("default-agent", help="what a new tab, patrol or /delegate starts when nothing says: opencode when "
+                   "OpenCode 2 is installed, else claude (default_agent in config.toml picks another)")
     p = sub.add_parser("browser-calls", help="Chrome tool calls since a time, as JSON (the browser terminal's tab owners)")
     p.add_argument("--since", type=float, required=True, help="unix time")
     p = sub.add_parser("browser-sessions", help="whether sessions ended and when they last used Chrome, as JSON "
@@ -238,8 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="claude --model for every run: opus, sonnet, haiku, fable or a model id "
                                    "(default: the user's default model)")
     p.add_argument("--paused", action="store_true", help="add it paused")
-    p.add_argument("--agent", choices=("claude", "opencode"), help="what every run starts: claude (default) or "
-                   "opencode (an OpenCode 2 tab; a bare --model such as sonnet is Claude Code's through it)")
+    p.add_argument("--agent", choices=("claude", "opencode"), help="what every run starts: claude or opencode (an "
+                   "OpenCode 2 tab; default: the Tower's default agent, `agent-tower default-agent`; a bare --model such as sonnet is Claude Code's through it)")
     p = sub.add_parser("confirm", help="a yes only the user can give, with a passkey on their phone: ask TEXT --key KEY; add NAME "
                        "sets a phone up; keys lists them (docs/confirm.md)")
     p.add_argument("action", choices=("ask", "add", "keys", "show", "answer"))
@@ -353,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"read": inbox.mark_read(conn, args.keys, time.time())}))
         else:
             print(json.dumps(inbox.recent(conn, args.n, unread_only=args.unread), indent=1))
+    elif args.cmd == "default-agent":
+        from .opencode2 import default_agent
+        print(default_agent())
     elif args.cmd == "whoami":
         from . import db
         key = whoami(db.connect(cfg.db), args.pane)

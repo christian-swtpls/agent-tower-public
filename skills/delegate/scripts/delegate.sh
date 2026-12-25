@@ -4,7 +4,8 @@
 #   tab-name   2-5 words joined by dashes, e.g. selfie-gap-analysis (also the name others write to with message_session)
 #   brief-file the full brief (goal, limits, deliverable, report-back); read by the new session as its first prompt
 #   workdir    where the new session starts (default: the current directory)
-# Env: DELEGATE_AGENT (claude, the default, or opencode: OpenCode 2 with its web page, as the new-tab form opens it),
+# Env: DELEGATE_AGENT (opencode: OpenCode 2 with its web page, as the new-tab form opens it, or claude; default: the
+#      Tower's default agent, `agent-tower default-agent`: opencode when OpenCode 2 is installed, else claude),
 #      DELEGATE_VIEW (opencode only: web, the default, shows the page; terminal shows its TUI first),
 #      DELEGATE_MODEL (optional, e.g. sonnet, or claude-agent/sonnet for opencode),
 #      DELEGATE_SESSION (tmux session, default: the current one), DELEGATE_CMD (claude only, default: claude),
@@ -18,7 +19,8 @@ case "$name" in *[!a-z0-9-]*|'') echo "tab name: lowercase letters, digits and d
 [ -n "${TMUX:-}" ] || [ -n "${DELEGATE_SESSION:-}" ] || { echo "not in tmux and DELEGATE_SESSION unset" >&2; exit 2; }
 sess=${DELEGATE_SESSION:-$(tmux display -p '#S')}
 cmd=${DELEGATE_CMD:-claude}
-agent=${DELEGATE_AGENT:-claude}
+agent=${DELEGATE_AGENT:-$(agent-tower default-agent 2>/dev/null || echo claude)}
+[ "$agent" = codex ] && agent=claude   # no Codex tabs here yet
 model=${DELEGATE_MODEL:-}
 case "$agent" in claude|opencode) ;; *) echo "DELEGATE_AGENT: claude or opencode" >&2; exit 2;; esac
 case "${DELEGATE_VIEW:-web}" in web|terminal) ;; *) echo "DELEGATE_VIEW: web or terminal" >&2; exit 2;; esac

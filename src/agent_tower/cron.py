@@ -9,7 +9,7 @@ Jobs live in ~/.config/agent-tower/jobs.toml (AGENT_TOWER_JOBS overrides it), re
     prompt = "/board-upkeep audit"
     mode = "open"                 # a fresh session in a new tab every run, `claude "<prompt>"` in `folder`
     model = "sonnet"              # optional: `claude --model <model>`; the user's default model without it
-    agent = "opencode"            # optional: claude (default) or opencode, an OpenCode 2 tab with its web page
+    agent = "opencode"            # optional: claude or opencode, an OpenCode 2 tab with its web page; missing = claude (new jobs get the Tower's default written in)
 
     [[job]]
     name = "prod errors"
@@ -537,12 +537,28 @@ def _locked(path: Path):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def default_job_agent(name: str, session: str | None, path: Path) -> str:
+    """The agent of a job added without one. A job without `agent` in jobs.toml is Claude's (older jobs), so the
+    default is written into new jobs only: a replaced job keeps its agent, a resumed session's id says whose it is
+    (ses_… is OpenCode's), anything else gets the Tower's default agent (OpenCode when installed)."""
+    before = next((r for r in read_raw(path) if isinstance(r, dict) and r.get("name") == name), None)
+    if before is not None:
+        return before.get("agent") or "claude"
+    if session:
+        return "opencode" if OPENCODE_SESSION_ID.match(session) else "claude"
+    from .opencode2 import default_agent
+    agent = default_agent()
+    return agent if agent in JOB_AGENTS else "claude"
+
+
 def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: str | None = None,
             session: str | None = None, paused: bool = False, path: Path | None = None,
             model: str | None = None, actions: list | None = None, free_actions: bool | None = None,
             notify: str | None = None, focusons: dict | None = None, agent: str | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid."""
     path = path or jobs_path()
+    if agent is None:
+        agent = default_job_agent(name, session, path)
     raw = {"name": name, "when": when, "mode": mode or ("resume" if session else "open")}
     if raw["mode"] == "open":
         raw["folder"] = folder or "~"
