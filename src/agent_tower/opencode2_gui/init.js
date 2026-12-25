@@ -570,8 +570,8 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text("Setup, once per tower", { size: 12, weight: "semibold", color: "text-weak" }),
           step(1, b.relay, "Relay running in the tower", [ui.text(b.relay ? "port 19988 in the container" : "start it: the tower's TOWER_BROWSE is off, or browse failed", WEAK)]),
           step(2, false, "Reachable on your tailnet", [ui.text("on the host: tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981", { size: 12, mono: true, selectable: true, wrap: true, shrink: true, color: "text-weak" })]),
-          step(3, false, "browse extension in your Chrome", [ui.button({ key: "bstore", text: "Open Chrome Web Store ↗", size: "small", variant: "outline", onPress: () => openWeb(b.store) })]),
-          step(4, false, "Pair it", [btn(sid, "bpair", "Pair my Chrome", "pair", undefined, "primary")]),
+          step(3, false, "browse extension in your Chrome", [ui.row(ROW, [ui.button({ key: "bstore", text: "Open Chrome Web Store ↗", size: "small", variant: "outline", onPress: () => openWeb(b.store) })])]),
+          step(4, false, "Pair it", [ui.row(ROW, [btn(sid, "bpair", "Pair my Chrome", "pair", undefined, "primary")])]),
         ]),
         note,
       ].filter(Boolean))
@@ -598,7 +598,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ] : [ui.text("None open. Ask: \"open … in my browser\".", WEAK)]),
       lent.length ? ui.text("Tabs you lent (toolbar button on)", { size: 12, weight: "semibold", color: "text-weak" }) : null,
       lent.length ? ui.col(CARD, lent.map((t) => tabRow(t, t.id ? btn(sid, `bback${t.id}`, "Take back", "takeback", t.id) : null))) : null,
-      btn(sid, "bpair2", "Pair another browser", "pair", undefined, "ghost"),
+      ui.row(ROW, [btn(sid, "bpair2", "Pair another browser", "pair", undefined, "ghost")]),
       note,
     ].filter(Boolean))
   }
