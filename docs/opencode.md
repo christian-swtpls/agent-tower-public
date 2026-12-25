@@ -294,9 +294,38 @@ runs each time in an OpenCode 2 tab of the hidden `_patrols` session: `agent-tow
   prompt or a question counts as working, and the skip says so: nobody answers a prompt in a hidden tab, so a patrol's
   folders must be allowed in `config/opencode.jsonc` (`~/.local/state/*` holds the patrols' own state).
 - **Slack** is not a claude.ai connector here: the `slack` MCP server goes through an internal Slack app of the
-  workspace (Slack has no dynamic client registration), `oauth.clientId`/`clientSecret` in the config, signed in once
-  with `/mcps`.
+  workspace (Slack has no dynamic client registration). See "Remote MCP servers with an OAuth app of your own" below.
 - Resume jobs take an OpenCode session id; with the tab closed they start `agent-tower opencode -s <id> --prompt …`.
+
+### Remote MCP servers with an OAuth app of your own (Slack, GitHub, Google)
+
+These servers support neither dynamic client registration nor CIMD, so OpenCode needs a pre-registered client. Checked on
+2.6.7 with Slack:
+
+```jsonc
+"slack": {
+  "type": "remote",
+  "url": "https://mcp.slack.com/mcp",
+  "oauth": {
+    "client_id": "<app client id>",
+    "client_secret": "<app client secret>",
+    "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback",
+    "callback_port": 19876,
+    "scope": "<space-separated user scopes>"
+  }
+}
+```
+
+- **snake_case only.** 1.x's `clientId`/`clientSecret` are ignored without a warning; the sign-in then fails with
+  "does not support dynamic client registration".
+- **Pin the redirect** to one of the app's registered redirect URLs. Without `redirect_uri` OpenCode picks a random port
+  and the provider answers "redirect_uri did not match". `http://127.0.0.1:19876/mcp/oauth/callback` is 1.x's default,
+  so apps made for 1.x already have it.
+- **Sign in from a Tower tab** (`/mcps` → the server). A bare `opencode2 mcp auth` in a shell talks to the default
+  background service and its own database, so the Tower never sees the token. From a shell, target a Tower server:
+  `OPENCODE_PASSWORD=<its password> opencode2 mcp auth --server http://127.0.0.1:<port> slack`.
+- **Tabs that were already open** run their own servers and keep "needs authentication" until they reconnect once:
+  `/mcps` → connect, or `POST /api/experimental/mcp/<server>/connect` on each tab's server. New tabs connect by themselves.
 
 ## Gaps (not done here)
 
