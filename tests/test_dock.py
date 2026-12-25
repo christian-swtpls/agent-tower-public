@@ -339,3 +339,16 @@ def test_a_dagu_run_step_by_step_its_log_and_the_users_answer(conn, cfg, monkeyp
     dagu.detail(cfg.home, "deploy", "r1")
     asked = len(calls)
     assert dagu.detail(cfg.home, "deploy", "r1")["question"] is None and len(calls) == asked
+
+
+def test_dagus_empty_answer_to_an_action_is_no_error(monkeypatch):
+    class Answer:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return self.body
+    monkeypatch.setenv("AGENT_TOWER_DAGU_URL", "http://127.0.0.1:18095/apps/18095")
+    monkeypatch.setattr(dagu.urllib.request, "urlopen", lambda req, timeout: Answer(b""))
+    assert dagu.api("/dag-runs/d/r/stop", {}) == {}
+    monkeypatch.setattr(dagu.urllib.request, "urlopen", lambda req, timeout: Answer(b'{"a": 1}'))
+    assert dagu.api("/dags") == {"a": 1}
