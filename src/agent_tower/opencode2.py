@@ -719,29 +719,64 @@ def spare() -> int:
         offer, go = spares() / f"{name}.json", spares() / f"{name}.go"
         go.unlink(missing_ok=True)
         write(offer, json.dumps({**about, "pane": pane, "stamp": stamp()}), 0o600)
-        checked = time.monotonic()
-        while not go.exists():
-            time.sleep(0.05)
-            if time.monotonic() - checked > 60:
-                checked = time.monotonic()
-                if not wanted() or gone(client, 0):
-                    try:
-                        offer.rename(offer.with_suffix(".taken"))   # not while a tab takes it
-                    except FileNotFoundError:
-                        continue
-                    offer.with_suffix(".taken").unlink()
-                    return None
-        answer = json.loads(go.read_text())
-        go.unlink()
-        return answer
+        return wait_to_be_taken(offer, go, client)
 
     client = os.getpid()
     spares().mkdir(mode=0o700, parents=True, exist_ok=True)
     return run(folder, env, ready)
 
 
+def wait_to_be_taken(offer: Path, go: Path, client: int, every: float = 60) -> dict | None:
+    """A spare's wait: the tab that takes it writes `go`. None when no tab will: its pane is gone (closed by hand, or by a
+    take() that found it from before an update and dropped its offer), or no tab shows OpenCode any more."""
+    checked = time.monotonic()
+    while not go.exists():
+        if gone(client, 0.05):   # nobody can show it: the offer goes, a take() that has it already finds no pane
+            offer.unlink(missing_ok=True)
+            return None
+        if time.monotonic() - checked > every:
+            checked = time.monotonic()
+            if not wanted():
+                try:
+                    offer.rename(offer.with_suffix(".taken"))   # not while a tab takes it
+                except FileNotFoundError:
+                    continue
+                offer.with_suffix(".taken").unlink()
+                return None
+    answer = json.loads(go.read_text())
+    go.unlink()
+    return answer
+
+
+def sweep_spares(panes: set[str], only: set[int] | None = None) -> int:
+    """Ends spares whose pane is gone, as a spare now does by itself (wait_to_be_taken): one from before that fix waited
+    forever, its server running (one per update, each with its file watchers). Returns how many."""
+    ended = 0
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or (only is not None and int(proc.name) not in only):
+            continue
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            if b"--tower-spare" not in argv or b"opencode" not in argv:
+                continue
+            env = dict(line.partition(b"=")[::2] for line in (proc / "environ").read_bytes().split(b"\0") if line)
+            pane = env.get(b"TMUX_PANE", b"").decode()
+            if pane and pane not in panes:
+                os.kill(int(proc.name), signal.SIGTERM)   # the watcher stops its server and page (watch's end)
+                (spares() / f"{pane.lstrip('%')}.json").unlink(missing_ok=True)
+                ended += 1
+        except (OSError, ValueError):
+            continue
+    return ended
+
+
 def keep() -> int:
     """`agent-tower opencode --tower-keep`: start a spare, unless there is one, or one is starting."""
+    try:
+        if live := set(tmux("list-panes", "-a", "-F", "#{pane_id}").split()):
+            sweep_spares(live)
+    except (subprocess.SubprocessError, OSError):
+        pass
     if not binary() or os.environ.get("AGENT_TOWER_OPENCODE_SPARE") == "0" or not wanted():
         return 0
     try:
