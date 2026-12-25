@@ -9,7 +9,8 @@
 #   TOWER_SESSION    tmux session the page opens (default main)
 #   TOWER_DAGU       on (default: Dagu starts once there is a workflow, see dagu.sh) | off
 #   TOWER_SCREEN     Chrome's screen size (default 1600x1000)
-#   TOWER_BROWSE     on (default: browse's relay listens on 19988 for the user's own Chrome) | off
+#   TOWER_BROWSE     on (default: browse's relay listens for the user's own Chrome) | off
+#   TOWER_BROWSE_PORT  the relay's port (default 19988), published on the host as the same port
 set -euo pipefail
 
 app=/opt/agent-tower/docker
@@ -115,6 +116,9 @@ rm -f "$chrome_profile"/Singleton*
 # port 19988, which the host publishes and puts on the tailnet. It listens on every address of the container, as
 # Docker's port mapping needs; a browser gets in only with a pairing code from `browse pair`. TOWER_BROWSE=off: not
 # started (OpenCode's browse tools then start a relay for this container only).
+# The port is the same outside and in: the extension's pairing proof names the port it connects to, so a relay on
+# 19988 behind a host's 19981 refuses every code as wrong. Exported, so OpenCode's browse tools find the relay.
+export OPENCODE_BROWSER_PORT="${TOWER_BROWSE_PORT:-19988}"
 if command -v browse >/dev/null && [ "${TOWER_BROWSE:-on}" != off ]; then
   python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/browse/config.json" <<'PY' || log "browse settings failed"
 import json, sys

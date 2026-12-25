@@ -57,19 +57,21 @@ extension in your Chrome connects to `browse`'s relay in the tower, and OpenCode
 opens no port; the tower publishes one, and your tailnet carries it.
 
 ```
-your Chrome ── browse extension ── ws:// over your tailnet ── host :19981 ── container :19988 ── browse relay ── OpenCode
+your Chrome ── browse extension ── ws:// over your tailnet ── host :19988 ── container :19988 ── browse relay ── OpenCode
 ```
 
 Once per tower:
 
-1. **Publish the relay's port** on the host's 127.0.0.1 (the compose files do: `127.0.0.1:19981:19988` for `work`,
-   19982 for a second tower), and recreate the container: `docker compose up -d`.
-2. **Put it on your tailnet**, on the host: `tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981`. Only your
+1. **Publish the relay's port** on the host's 127.0.0.1, **the same port outside and in** (the compose files do:
+   `127.0.0.1:19988:19988` for `work`; a second tower sets `TOWER_BROWSE_PORT=19989` and publishes `19989:19989`), and
+   recreate the container: `docker compose up -d`. The extension's pairing proof names the port it connects to: a relay
+   on 19988 behind a host's 19981 refuses every code as "wrong pairing code".
+2. **Put it on your tailnet**, on the host: `tailscale serve --bg --tcp 19988 tcp://127.0.0.1:19988`. Only your
    tailnet reaches it; WireGuard encrypts it, as browse's own connection is plain `ws://`.
 3. **Add the extension** to your Chrome from the Chrome Web Store link above.
 4. **Pair it:** in the tower's shell tab run `browse pair` (or ask an OpenCode session to). It prints a one-time code
    (10 minutes). In the extension: Extensions menu → browse → Options → *Pair with a code*, enter the code and the
-   address `<host's tailnet name>:19981`, then Connect. The panel shows that address once it's in
+   address `<host's tailnet name>:19988`, then Connect. The panel shows that address once it's in
    `~/.config/agent-tower/browse-address` (or `TOWER_BROWSE_ADDRESS` in the env file). `browse pair --list` shows paired browsers, `browse pair
    --revoke <browser>` unpairs one.
 

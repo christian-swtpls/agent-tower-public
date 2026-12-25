@@ -338,6 +338,10 @@ Setup steps: README, "Your own Chrome for OpenCode".
   the relay sends it the agents' commands (CDP through `chrome.debugger`). The address it takes is `host:port` only:
   no `wss://`, no path, so it can't go through the tower's page address and Caddy. Hence its own port, 19988 in the
   container, published by the host on 127.0.0.1 and put on the tailnet with `tailscale serve --tcp` (checked on 0.5.2).
+- **The same port outside and in** (`TOWER_BROWSE_PORT`, exported as `OPENCODE_BROWSER_PORT`): the code proof is keyed
+  on `127.0.0.1:<the port the extension connected to>` (`opencode-browser-pairing-v3|session|…`), which the relay
+  computes with its own port. Behind a different outside port every code is refused as "wrong pairing code"
+  (relay.log: `extension.rejected reason="wrong pairing code"`), found on a host forwarding 19981 to 19988.
 - **Pairing:** the relay listens on every address of the container (`hostname: 0.0.0.0` in `~/.config/browse/
   config.json`, which entrypoint.sh sets; Docker's port mapping arrives from the bridge, not 127.0.0.1). A browser gets
   in only with a one-time code from `browse pair`; it keeps a credential after that. Too many wrong codes lock pairing.
