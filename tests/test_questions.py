@@ -91,14 +91,16 @@ def test_bad_questions_are_refused_and_leave_nothing_behind(conn, bad):
 
 def test_answers_are_taken_once_and_typed_as_one_line(conn, spawned):
     calls, spawn = spawned
-    set_id = questions.ask(conn, "s1", [DEPLOY, CHECKS, ALERT, {"question": "Anything else?"}])["id"]
-    answers = [{"picked": [0], "text": "before 18:00"}, {"picked": [1, 0]}, {"choice": "you"}, {"choice": "skip"}]
+    set_id = questions.ask(conn, "s1", [DEPLOY, CHECKS, ALERT, {"question": "Anything else?"}, {"question": "Why?"},
+                                        {"question": "How?"}])["id"]
+    answers = [{"picked": [0], "text": "before 18:00"}, {"picked": [1, 0]}, {"choice": "you"}, {"choice": "skip"},
+               {"choice": "more", "text": "which tables?", "picked": [0]}, {"choice": "more"}]
     assert questions.send(conn, set_id, answers, spawn=spawn)["ok"]
     assert questions.send(conn, set_id, answers, spawn=spawn)["gone"]
     assert calls == [("deliver", str(set_id))] and open_notes(conn) == []
     assert questions.message(questions.load(conn, set_id)) == (
         f"[answers #{set_id}] 1. Deploy: Today + before 18:00 · 2. Checks: Parity + Latency · 3. Alert: you decide"
-        " · 4. Anything else?: skipped")
+        " · 4. Anything else?: skipped · 5. Why?: more context please: which tables? · 6. How?: more context please")
 
 
 @pytest.mark.parametrize("answers", [
