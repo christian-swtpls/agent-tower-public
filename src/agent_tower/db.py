@@ -353,6 +353,11 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS session_messages_to ON session_messages(to_key, state);
     """,
+    # planning per session: 'on' or 'off' from the Plan panel's button; NULL follows config.planning (off by default).
+    # While off the session shows no steps, and steps it sends are not kept.
+    """
+    ALTER TABLE agents ADD COLUMN planning TEXT;
+    """,
 ]
 
 

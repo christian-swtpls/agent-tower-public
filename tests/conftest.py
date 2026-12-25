@@ -20,6 +20,7 @@ def tower_paths(tmp_path, monkeypatch):
     # the Tower's default agent (opencode2.default_agent): OpenCode where OpenCode 2 is installed, as on this machine
     # perhaps; Claude here so tests don't depend on it (tests of the default unset it)
     monkeypatch.setenv("AGENT_TOWER_DEFAULT_AGENT", "claude")
+    monkeypatch.setenv("AGENT_TOWER_PLANNING", "1")   # the plan tests; planning's own tests switch it off
     # opencode's model catalog (prices.py): never the real ~/.cache/opencode/models.json
     monkeypatch.setattr(prices, "OPENCODE_MODELS", tmp_path / "opencode-models.json")
     monkeypatch.setattr(prices, "_catalog", [None, {}])

@@ -259,10 +259,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---------------------------------------------------------------- Plan
 
+  // Planning is off unless turned on here (config.planning): off, no steps are kept or shown and agents send none.
+  let pNote = ""
+  async function planning(sid, on) {
+    const answer = await act(sid, { panel: "plan", action: on ? "start" : "stop" })
+    pNote = answer.text || ""
+    changed.Fire()
+  }
   function planView(sid, e) {
     const p = e?.data?.plan
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
-    if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK)])
+    const on = e?.data?.planning
+    const toggle = ui.row(ROW, { wrap: true }, [
+      ui.button({ key: "planning", text: on ? "Stop planning" : "Start planning", variant: on ? "ghost" : "primary",
+        size: "small", help: on ? "No more step lists from this session" : "The agent sends its step list and keeps it current",
+        onPress: () => planning(sid, !on) }),
+    ])
+    const note = pNote ? ui.text(pNote, WEAK) : null
+    if (!on) return ui.col(COL, [ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
+    if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))
     return ui.col(COL, [
       p.objective ? ui.text(p.objective, H) : null,
       // "agent_status_update · 07:24" is how the plan was sent: a tool name means nothing to a reader.
@@ -277,6 +292,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ].filter(Boolean)),
         s.time ? ui.text(s.time, WEAK, { shrink: false }) : null,   // shrunk, "8m" was cut to "8r"
       ].filter(Boolean))),
+      toggle, note,
     ].filter(Boolean))
   }
 

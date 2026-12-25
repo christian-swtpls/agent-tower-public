@@ -370,3 +370,32 @@ def test_a_signins_qr_code_is_text_in_half_blocks_light_on_the_dark_panel():
             lit = c == "█" or c == ("▀" if half == 0 else "▄")
             assert lit is (not m[y][x])
     assert dock.qr_lines("x" * 4000) == []
+
+
+def test_planning_is_off_by_default_and_the_plan_panel_turns_it_on_and_off(conn, monkeypatch):
+    from agent_tower import messages
+    monkeypatch.setenv("AGENT_TOWER_PLANNING", "0")
+    delivered = []
+    monkeypatch.setattr(messages, "_spawn", delivered.append)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    assert store.register(conn, "s1", "ship it", ts=2)["planning"] is False
+    steps = [{"step": "Build it", "status": "now"}, {"step": "Ship it", "status": "todo"}]
+    answer = store.status_update(conn, "s1", plan_steps=steps, ts=3)
+    assert answer["ok"] and "Planning is off" in answer["plan"]   # the agent learns it, and stops sending
+    s = dock.state(conn, "s1")
+    assert s["planning"] is False and s["plan"] is None   # not even the list made up from status reports
+
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "start"})["ok"]
+    assert delivered == ["s1"]   # the agent is told to send its steps
+    text = conn.execute("SELECT text FROM session_messages WHERE to_key='s1'").fetchone()["text"]
+    assert "agent_status_update(plan=" in text
+    assert "plan" not in store.status_update(conn, "s1", plan_steps=steps, ts=4)
+    s = dock.state(conn, "s1")
+    assert s["planning"] is True and [x["title"] for x in s["plan"]["steps"]] == ["Build it", "Ship it"]
+
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "stop"})["ok"]
+    assert dock.state(conn, "s1")["plan"] is None
+    assert conn.execute("SELECT count(*) FROM plans WHERE agent_key='s1'").fetchone()[0] == 0
+    monkeypatch.setenv("AGENT_TOWER_PLANNING", "1")   # the tower's default on: a session switched off stays off
+    assert dock.state(conn, "s1")["planning"] is False
+    assert not dock.act(conn, "s1", {"panel": "plan", "action": "pause"})["ok"]

@@ -272,7 +272,7 @@ def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     asking, signins, mirrors = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
-           "plan": _plan(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
+           "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
            "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors}
     # The page redraws only when this changes.
     out["version"] = hashlib.sha1(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()[:12]
@@ -287,6 +287,8 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: P
         return signin_act(conn, key, action)
     if panel == "dagu":
         return dagu_act(conn, home, key, action) if home else {"ok": False, "text": "Unknown action."}
+    if panel == "plan":
+        return plan_act(conn, key, what)
     if type(item) is not int or item < 1:
         return {"ok": False, "text": "Unknown item."}
     if panel == "questions":
@@ -332,6 +334,28 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     tabs.tmux("send-keys", "-t", pane, "-l", code)
     tabs.tmux("send-keys", "-t", pane, "Enter")
     return {"ok": True, "text": "Code sent, checking…"}
+
+
+PLANNING_ON = ("The user turned planning on for this session in its Plan panel: send your whole step list now with "
+               "agent_status_update(plan=[...]) and keep it current while you work.")
+
+
+def plan_act(conn: sqlite3.Connection, key: str, what) -> dict:
+    """The Plan panel's Start planning / Stop planning. Starting tells the agent (a Tower message, delivered once it is
+    idle) to send its steps; stopping drops the list it had, and the agent learns at its next plan that it was not kept."""
+    from . import messages
+    if what not in ("start", "stop"):
+        return {"ok": False, "text": "Unknown action."}
+    if not conn.execute("SELECT 1 FROM agents WHERE key=?", (key,)).fetchone():
+        return {"ok": False, "text": "Unknown session."}
+    on = what == "start"
+    plan.set_planning(conn, key, on)
+    if not on:
+        conn.execute("DELETE FROM plans WHERE agent_key=?", (key,))
+        return {"ok": True, "text": "Planning is off for this session."}
+    messages._add(conn, None, "Plan panel", None, key, key, PLANNING_ON, time.time())
+    messages._spawn(key)
+    return {"ok": True, "text": "Planning is on: the agent sends its steps once it is idle."}
 
 
 def dagu_act(conn: sqlite3.Connection, home: Path, key: str, action: dict) -> dict:

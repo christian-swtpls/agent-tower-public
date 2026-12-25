@@ -297,7 +297,7 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
             steps = plan.from_tool(p.get("tool_name"), p.get("tool_input"))
             if steps is None:   # an approved plan from plan mode: its steps, to do, until a TodoWrite takes over
                 steps = plan.from_exit_plan(p.get("tool_name"), p.get("tool_input"), p.get("tool_response"))
-            if steps is not None:
+            if steps is not None and plan.planning_on(conn, key):
                 try:
                     plan.set_plan(conn, key, steps, p.get("tool_name"), ts)
                     if p.get("tool_name") == plan.EXIT_PLAN_TOOL and ctx is not None and steps:
@@ -464,7 +464,8 @@ def register(conn, key: str, objective: str, success_criteria: str | None = None
                              (clip(success_criteria), ts, key))
             _mcp_event(conn, key, "agent_register", "re-register (original kept)", {"objective": objective}, ts)
             return {"registered": False, "original_objective": existing["original"],
-                    "note": "original objective already registered and is immutable"}
+                    "note": "original objective already registered and is immutable",
+                    "planning": plan.planning_on(conn, key)}
         conn.execute(
             "INSERT INTO objectives(agent_key, original, current, success_criteria, parent_agent_key, created_at, updated_at)"
             " VALUES (?,?,?,?,?,?,?)",
@@ -473,7 +474,8 @@ def register(conn, key: str, objective: str, success_criteria: str | None = None
                      (key, objective, "original", ts))
         _mcp_event(conn, key, "agent_register", f"objective: {objective}",
                    {"objective": objective, "success_criteria": success_criteria, "parent": parent_key}, ts)
-    return {"registered": True, "original_objective": objective}
+        planning = plan.planning_on(conn, key)
+    return {"registered": True, "original_objective": objective, "planning": planning}
 
 
 def _valid_parent(conn, key: str, parent_key: str) -> bool:
@@ -538,16 +540,19 @@ def status_update(conn, key: str, *, status: str | None = None, current_task: st
                 conn.execute(
                     "INSERT INTO objectives(agent_key, original, current, created_at, updated_at) VALUES (?,?,?,?,?)",
                     (key, clip(objective_change), clip(objective_change), ts, ts))
-        if plan_steps is not None:
+        planning = plan_steps is None or plan.planning_on(conn, key)
+        if plan_steps is not None and planning:
             steps = plan.set_plan(conn, key, plan_steps, "agent_status_update", ts)
             parts.append(f"plan={sum(s['status'] == 'done' for s in steps)}/"
                          f"{sum(s['status'] != 'dropped' for s in steps)}")
+        elif plan_steps is not None:
+            parts.append("plan not kept (planning off)")
         _mcp_event(conn, key, "agent_status_update", "; ".join(parts),
                    {k: v for k, v in dict(status=status, current_task=current_task, next_action=next_action,
                                           waiting_for=waiting_for, progress_summary=progress_summary,
                                           objective_change=objective_change, plan=plan_steps).items()
                     if v is not None}, ts)
-    return {"ok": True}
+    return {"ok": True} if planning else {"ok": True, "plan": plan.OFF_NOTE}
 
 
 def task_complete(conn, key: str, task: str, outcome: str | None = None, success: bool = True,
