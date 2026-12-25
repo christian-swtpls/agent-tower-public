@@ -239,6 +239,29 @@ def one_per_url(signins: list[dict]) -> list[dict]:
     return list(kept.values())
 
 
+SCORE_TICKS = 96   # the dock's chart draws evenly spaced values: the step line, read every 15 min of 24 h
+SCORE_ROUND_S = 300
+
+
+def _score_line(series: list, hours: float, now: float | None = None) -> dict | None:
+    """The score's step line (score_state.series: [ts, total] at each change, a total holds until the next) read at
+    even ticks up to now. The end is rounded to 5 minutes, so the dock's state changes only when the line can."""
+    points = sorted((float(ts), v) for ts, v in series if isinstance(v, (int, float)))
+    if not points:
+        return None
+    to = (time.time() if now is None else now) // SCORE_ROUND_S * SCORE_ROUND_S
+    start = to - hours * 3600
+    values, i, held = [], 0, points[0][1]
+    for n in range(SCORE_TICKS + 1):
+        at = start + (to - start) * n / SCORE_TICKS
+        while i < len(points) and points[i][0] <= at:
+            held = points[i][1]
+            i += 1
+        values.append(held)
+    values[-1] = points[-1][1]   # now: also a change in the last 5 minutes
+    return {"from": int(start), "to": int(to), "values": values}
+
+
 def _score(key: str) -> dict | None:
     """The session score (browser/score_state.py), when its project writes one; none without the browser's files."""
     browser = Path(__file__).resolve().parents[2] / "browser"
@@ -255,6 +278,7 @@ def _score(key: str) -> dict | None:
     if not data:
         return None
     return {"total": data["total"], "delta24h": data["delta24h"], "beat": data["beat"], "idle": data["idle"],
+            "line": _score_line(data.get("series") or [], data.get("hours") or 24),
             "groups": [{"title": g["title"], "cards": [{k: c.get(k) for k in ("name", "url", "score", "next", "hint",
                                                                                  "waiting", "low")} for c in g["cards"]]}
                        for g in data["groups"]]}

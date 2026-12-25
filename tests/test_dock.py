@@ -567,3 +567,16 @@ def test_the_same_signin_started_twice_shows_once_and_cancel_ends_both(conn, mon
     assert shown["pane"] == "%12" and shown["also"] == ["%11"]   # the newest, the older one behind it
     assert dock.act(conn, "s1", {"panel": "signin", "action": "cancel", "pane": "%12"})["ok"]
     assert calls == [("send-keys", "-t", "%12", "C-c"), ("send-keys", "-t", "%11", "C-c")]
+
+
+def test_score_line_reads_the_step_line_at_even_ticks():
+    now = 100_000.0
+    to = now // dock.SCORE_ROUND_S * dock.SCORE_ROUND_S
+    start = to - 24 * 3600
+    line = dock._score_line([[start - 50, 10], [start + 12 * 3600, 40], [now - 10, 55]], 24, now=now)
+    assert line["from"] == int(start) and line["to"] == int(to)
+    v = line["values"]
+    assert len(v) == dock.SCORE_TICKS + 1
+    assert v[0] == 10 and v[dock.SCORE_TICKS // 2 - 1] == 10 and v[dock.SCORE_TICKS // 2] == 40
+    assert v[-1] == 55   # a change after the rounded end still shows as now
+    assert dock._score_line([], 24, now=now) is None

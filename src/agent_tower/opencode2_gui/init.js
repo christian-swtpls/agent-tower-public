@@ -502,6 +502,28 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------------------------------------------------------------- Score
 
   const signed = (n) => (n > 0 ? `+${n}` : `${n}`)
+  const hhmm = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  // The session's score over the last 24 h, as the browser's score panel drew it (score-panel.js chart): the line the
+  // Tower read at even ticks (dock._score_line), its highest and lowest, and the time under the pointer.
+  let scoreHover = null
+  function scoreChart(line) {
+    const v = line.values, lo = Math.min(...v), hi = Math.max(...v), pad = Math.max(1, Math.round((hi - lo) * 0.1))
+    const at = (i) => line.from + (line.to - line.from) * i / (v.length - 1)
+    const over = scoreHover != null && scoreHover < v.length ? scoreHover : null
+    return ui.col({ gap: 4, w: "full" }, [
+      ui.row({ w: "full", gap: 8 }, [
+        ui.text(over == null ? `${hi} highest · ${lo} lowest` : `${hhmm(at(over))} · ${v[over]}`,
+          { size: 11, color: over == null ? "text-weaker" : "text-base", mono: over != null }, { grow: 1 }),
+      ]),
+      ui.chart({ kind: "line", w: "full", height: 90, range: [lo - pad, hi + pad],
+        series: [{ name: "Score", values: v, color: ui.hex("#cfed94") }],
+        onHover: (ev) => { scoreHover = ev?.index ?? null; changed.Fire() } }),
+      ui.row({ w: "full", justify: "between" }, [
+        ui.text(hhmm(line.from), { size: 11, color: "text-weaker" }),
+        ui.text("now", { size: 11, color: "text-weaker" }),
+      ]),
+    ])
+  }
   function scoreView(sid, e) {
     const sc = e?.data?.score
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
@@ -513,6 +535,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
       !sc.beat ? ui.text("No current beat: −10 until there is one.", WEAK, { color: "status-danger" }) : null,
       sc.idle ? ui.text(`${sc.idle} idle steps`, WEAK) : null,
+      sc.line?.values?.length > 1 ? scoreChart(sc.line) : null,
       ...sc.groups.map((g, gi) => ui.col({ gap: 6, w: "full" }, { key: `g${gi}` }, [
         ui.text(g.title, { size: 12, weight: "semibold", color: "text-weak" }),
         ...g.cards.map((c, ci) => ui.col(CARD, { key: `c${gi}-${ci}` }, [
