@@ -414,8 +414,25 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
                                  "redraft"}
 
 
+def claude_artifacts(tool: str, arguments: dict | None = None) -> dict:
+    """Claude's artifacts for this tab: live pages at claude.ai/artifact/…, private to the user until they share them
+    (the `artifact` skill's "artifact tools"). Calls one tool of Claude Code's `claude-artifacts` server through a
+    headless `claude -p` (a few seconds) and returns that tool's result as is.
+    tool: its name without prefix: publish_files, get_artifact, list_files, read_file, read_artifact, list_artifacts,
+    delete_artifact, read_comments, reply_comment, guide, … Call guide {"topic": "pages"} once first for the rules.
+    New page from files on disk: publish_files {"title": "2-5 words", "icon": "book", "files": [{"as": "index.html",
+    "path": "/abs/path/index.html"}]}. Change it later: same call plus "slug" and "base_version" (the version that
+    get_artifact gives), keeping the served names; never make a second artifact for the same page.
+    Pass page content as absolute file paths, not inline text. When you tell the user, say you created or updated
+    the artifact, not that you published it (they read that as shared)."""
+    from . import artifacts
+    return artifacts.call(tool, arguments)
+
+
 def main(*, codex: bool = False) -> None:
     global _PID
     if codex:
         _PID = None
+    if claude_pid() is None:        # Claude Code has the artifacts tools itself; opencode and Codex get the bridge
+        mcp.add_tool(claude_artifacts)
     mcp.run()

@@ -35,6 +35,8 @@ NOTE = """\
 - The skills and guides here were written for Claude Code and apply to you: where they say Claude, read yourself. \
 Tools they call `mcp__<server>__<tool>` are named `<server>_<tool>` here (`chrome-devtools_new_page`, \
 `agent-tower_agent_set_tab`). Ignore steps that need a tool you don't have, and say so when it matters.
+- Claude's artifacts (claude.ai/artifact pages; "the artifact tools", `mcp__claude-artifacts__<tool>`): call \
+`agent-tower_claude_artifacts` with `tool` and `arguments`; it makes that call through Claude Code for you.
 - Dagu (workflows): the Tower runs its own server; never start another. "Open a dagu" means show a workflow's panel: \
 `agent-tower dagu open <name>` (`--start` also runs it, only when asked). `ls ~/.config/agent-tower/workflows` lists them.
 - Your shell call blocks the chat until it ends: start what may take longer than 20 s in the background. Search with \
