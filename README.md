@@ -255,6 +255,12 @@ sessions | send TO | show ID` in a shell). It arrives once the receiver is idle,
 delivered (tab closed, or not idle for 4 h) the sender is told. Two sessions can exchange 30 messages an hour. Not covered:
 reaching an agent in the middle of its turn. Claude Code's own SendMessage keeps working between Claude sessions.
 
+**Claude's artifacts in OpenCode and Codex.** Claude Code makes artifacts (live pages at claude.ai/artifact/…) with its
+own `claude-artifacts` tools; other agents don't have them. Their Tower MCP server adds `claude_artifacts(tool,
+arguments)`, which makes that one call through a headless `claude -p` on the user's claude.ai login and returns the raw
+result: `publish_files` to create or update a page from files, `get_artifact`, `list_files`, `read_file`, `guide`, …
+(`artifacts.py`; details in `docs/opencode.md`).
+
 ### Signals (⚑)
 
 These are hints that a session needs a look. They are heuristics, not judgements. They appear in the `attention` column and the detail panel, and the `attention` filter shows only flagged sessions.
