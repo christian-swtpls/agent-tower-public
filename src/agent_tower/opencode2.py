@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import logging
 import os
 import re
 import secrets
@@ -265,6 +266,19 @@ class Api:
         return json.loads(text) if text else None
 
 
+def warn(message: str, *args) -> None:
+    """Into the Tower's log (tower.log): `agent-tower opencode` runs without the CLI's logging set up."""
+    log = logging.getLogger(__name__)
+    try:
+        if not logging.getLogger("agent_tower").handlers:
+            from .config import load_config, setup_logging
+            setup_logging(load_config())
+        log.warning(message, *args)
+    except Exception:   # noqa: BLE001  a log line must never stop a tab
+        pass
+
+
+START_TRIES = 2   # a new server, once more, when the first never answered (watch)
 FAILURES = (OSError, ValueError, KeyError, TypeError)   # URLError and timeouts are OSErrors
 
 
@@ -481,10 +495,22 @@ def watch(client: int, tell: int, folder: str, env: dict[str, str], log: Path, p
 
     signal.signal(signal.SIGTERM, end)
     try:
-        server, page, about = start(folder, env, log)
-        api = Api(about["url"], about["password"])
-        connect_claude(api, folder)
-        answer = ready(api, about)
+        for attempt in range(START_TRIES):
+            server, page, about = start(folder, env, log)
+            api = Api(about["url"], about["password"])
+            connect_claude(api, folder)
+            try:
+                answer = ready(api, about)
+                break
+            except FAILURES as e:
+                # A fresh server sometimes never answers its first requests for a folder (seen while other tabs
+                # start: nothing in its log), and a new one does: once more with a new server, the prompt kept.
+                warn("opencode: new server did not answer (%s), attempt %d of %d",
+                                                    e, attempt + 1, START_TRIES)
+                stop(server, page)
+                server = page = None
+                if attempt + 1 == START_TRIES:
+                    raise
         if answer is None:   # a spare nobody needs any more
             end()
         os.write(tell, json.dumps({**about, **answer}).encode())
@@ -493,6 +519,9 @@ def watch(client: int, tell: int, folder: str, env: dict[str, str], log: Path, p
         try:
             if prompt:
                 send_prompt(api, answer["session"], answer["folder"], prompt)
+        except FAILURES as e:   # the tab is there, without its first prompt: say so in the log, never silently
+            warn("opencode: first prompt not sent to %s: %s", answer["session"], e)
+        try:
             models_loaded(api, answer["folder"])
             save_models(api, answer["folder"])
         except FAILURES:
