@@ -210,10 +210,12 @@ def _chrome_snippet() -> str:
     return body[:body.index("\nPY\n")]
 
 
-def _run_snippet(home):
+def _run_snippet(home, path="/usr/bin:/bin"):
     import subprocess
     import sys
-    return subprocess.run([sys.executable, "-", str(home)], input=_chrome_snippet(), capture_output=True, text=True)
+    # PATH without browse unless a test puts one there: the machine's own must not decide the result
+    return subprocess.run([sys.executable, "-", str(home)], input=_chrome_snippet(), capture_output=True, text=True,
+                          env={"PATH": path})
 
 
 def test_entrypoint_adds_the_chrome_mcp_to_opencode_json_with_a_backup(tmp_path):
@@ -228,6 +230,17 @@ def test_entrypoint_adds_the_chrome_mcp_to_opencode_json_with_a_backup(tmp_path)
     assert len(list(home.glob("opencode.json.bak-agent-tower-*"))) == 1
     assert _run_snippet(home).returncode == 0 and len(list(home.glob("opencode.json.bak-*"))) == 1   # no change
     assert not list(home.glob("*.tmp-agent-tower"))
+
+
+def test_entrypoint_adds_the_browse_mcp_when_browse_is_installed(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "browse").write_text("#!/bin/sh\n")
+    (bin_dir / "browse").chmod(0o755)
+    home = tmp_path / "opencode"
+    assert _run_snippet(home, f"{bin_dir}:/usr/bin:/bin").returncode == 0
+    data = json.loads((home / "opencode.json").read_text())
+    assert data["mcp"]["browse"]["command"] == ["browse", "mcp"] and "chrome-devtools" in data["mcp"]
 
 
 def test_entrypoint_leaves_an_opencode_jsonc_alone(tmp_path):
