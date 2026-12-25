@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import sqlite3
+import os
 import subprocess
 import sys
 import time
@@ -392,3 +393,33 @@ def test_the_first_prompt_waits_until_the_page_listens_but_not_forever():
     assert time.monotonic() - t0 < 2
     assert not o.wait_for_page(page("pass"), 5)   # the page ended
     assert not o.wait_for_page(None)
+
+
+def test_a_spare_whose_pane_is_gone_ends_instead_of_waiting_forever(tmp_path):
+    offer, go = tmp_path / "7.json", tmp_path / "7.go"
+    dead = subprocess.Popen(["true"]); dead.wait()
+    offer.write_text("{}")
+    assert opencode2.wait_to_be_taken(offer, go, dead.pid) is None and not offer.exists()
+    # Its offer already dropped by a take() that found it from before an update: the same.
+    assert opencode2.wait_to_be_taken(offer, go, dead.pid) is None
+
+
+def test_a_spare_still_goes_to_the_tab_that_takes_it(tmp_path):
+    offer, go = tmp_path / "7.json", tmp_path / "7.go"
+    go.write_text(json.dumps({"session": "ses_n"}))
+    assert opencode2.wait_to_be_taken(offer, go, os.getpid()) == {"session": "ses_n"} and not go.exists()
+
+
+def test_the_sweep_ends_spares_whose_pane_is_gone_and_only_those():
+    code = "import time; time.sleep(30)"
+    lost = subprocess.Popen([sys.executable, "-c", code, "opencode", "--tower-spare"], env={"TMUX_PANE": "%9991"})
+    kept = subprocess.Popen([sys.executable, "-c", code, "opencode", "--tower-spare"], env={"TMUX_PANE": "%9992"})
+    other = subprocess.Popen([sys.executable, "-c", code, "opencode"], env={"TMUX_PANE": "%9993"})
+    try:
+        time.sleep(0.2)
+        mine = {lost.pid, kept.pid, other.pid}   # never the machine's own spares
+        assert opencode2.sweep_spares({"%9992"}, only=mine) == 1
+        assert lost.wait(5) == -15 and kept.poll() is None and other.poll() is None
+    finally:
+        for p in (lost, kept, other):
+            p.kill()
