@@ -37,7 +37,7 @@ MARKER = "reopened.json"
 IMAGE_ROOT = Path("/opt/agent-tower/docker")   # present only inside the Docker image
 # Claude and Codex use UUIDs, opencode ses_<letters and digits>
 SESSION_ID = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ses_[0-9A-Za-z]{1,64})$")
-AGENT_COMMS = ("claude", "codex", "opencode")
+AGENT_COMMS = ("claude", "codex", "opencode", "opencode.exe")   # npm's opencode binary is opencode.exe
 FIELDS = ("session_id", "title", "first_prompt", "project_path", "transcript_path")
 
 Tmux = Callable[..., str]
@@ -75,12 +75,27 @@ def resume_command(tab) -> str:
         tool_of(tab), "claude --resume") + f" {sid}"
 
 
-def open_now(conn) -> list[dict]:
-    """Top-level sessions alive in a tmux pane right now (same PID namespace, so the pid check holds)."""
-    rows = conn.execute("SELECT * FROM agents WHERE kind='session' AND ended_at IS NULL AND tmux_pane IS NOT NULL"
-                        " ORDER BY started_at").fetchall()
+def shown_sessions(tmux: Tmux = run_tmux) -> set[str]:
+    """OpenCode sessions a live pane shows (@opencode_session, set when its tab opened it). The Tower's record of a
+    session's pane can be cleared by another tab's server running its turn; the pane option is not."""
+    try:
+        out = tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@opencode_session}")
+    except (subprocess.SubprocessError, OSError):
+        return set()
+    return {sid.strip() for _, _, sid in (line.partition("\t") for line in (out or "").splitlines())
+            if sid.strip().startswith("ses_") and SESSION_ID.match(sid.strip())}
+
+
+def open_now(conn, shown: set[str] | frozenset = frozenset()) -> list[dict]:
+    """Top-level sessions alive in a tmux pane right now (same PID namespace, so the pid check holds), and OpenCode
+    sessions a live pane shows (`shown`), whatever their record says."""
+    shown = set(shown)
+    marks = ",".join("?" * len(shown))
+    rows = conn.execute("SELECT * FROM agents WHERE kind='session' AND ((ended_at IS NULL AND tmux_pane IS NOT NULL)"
+                        + (f" OR session_id IN ({marks})" if shown else "") + ") ORDER BY started_at",
+                        tuple(shown)).fetchall()
     return [{f: r[f] for f in FIELDS} for r in rows
-            if SESSION_ID.match(r["session_id"] or "") and pid_alive(r["pid"])]
+            if SESSION_ID.match(r["session_id"] or "") and (r["session_id"] in shown or pid_alive(r["pid"]))]
 
 
 def _write(path: Path, data) -> None:
@@ -106,7 +121,7 @@ def snapshot(conn, cfg: Config, tmux: Tmux = run_tmux, now: float | None = None)
         last = _read(path)
         if last.get("tmux_start") not in (None, start):
             _write(Path(cfg.home) / PREVIOUS, last)   # keep what the old server had open, for reopen
-        _write(path, {"tmux_start": start, "at": time.time() if now is None else now, "tabs": open_now(conn)})
+        _write(path, {"tmux_start": start, "at": time.time() if now is None else now, "tabs": open_now(conn, shown_sessions(tmux))})
     except Exception as e:   # noqa: BLE001
         log.debug("reopen snapshot failed: %s", e)
 
@@ -172,7 +187,10 @@ def folder_of(tab) -> str:
 def open_tabs(tabs, tmux_session: str, tmux: Tmux = run_tmux) -> list[dict]:
     """One tab per session at the end of `tmux_session`, without switching to it. Returns the tabs opened."""
     opened = []
+    shown = shown_sessions(tmux)   # a pane shows it already (restore/, or opened by hand): not a second tab
     for tab in tabs:
+        if tab["session_id"] in shown:
+            continue
         folder = folder_of(tab)
         name = tab_name(tab)
         try:

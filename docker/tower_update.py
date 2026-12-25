@@ -234,6 +234,31 @@ def services_to_restart(old: Path, new: Path) -> list[str]:
     return services
 
 
+OPENCODE_PLUGIN_FILES = ("opencode_plugin.js", "opencode2_plugin.js")
+
+
+def plugin_changed(old: Path, new: Path) -> bool:
+    """The Tower's OpenCode plugin changed: every running `opencode serve` keeps the old one until it restarts."""
+    return any(changed(old, new, f"src/agent_tower/{name}") for name in OPENCODE_PLUGIN_FILES)
+
+
+def opencode_servers(proc: str = "/proc") -> list[tuple[int, str]]:
+    """(pid, tmux pane) of every running `opencode serve`, oldest first."""
+    found = []
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+            if b"serve" not in argv or not Path(argv[0].decode(errors="replace")).name.startswith("opencode"):
+                continue
+            env = dict(x.partition(b"=")[::2] for x in (entry / "environ").read_bytes().split(b"\0") if x)
+        except OSError:
+            continue
+        found.append((int(entry.name), env.get(b"TMUX_PANE", b"").decode() or "no pane"))
+    return sorted(found)
+
+
 def restart(service: str) -> None:
     if service == "tower":
         subprocess.run(("agent-tower", "install"), capture_output=True)
@@ -264,6 +289,7 @@ def switch(ref: str) -> int:
     build(staging)
     old = current_tree()
     services = services_to_restart(old, staging)
+    plugin = plugin_changed(old, staging)
     if LIVE.exists():
         shutil.rmtree(LIVE)
     staging.rename(LIVE)
@@ -275,6 +301,11 @@ def switch(ref: str) -> int:
     log(f"now on {ref}{f' = {shown}' if shown else ''} ({commit}); "
         f"restarted: {', '.join(services) or 'nothing (no changes)'}"
         + (f". Comes with the next image: {', '.join(deferred)}" if deferred else ""))
+    if plugin and (servers := opencode_servers()):
+        # OpenCode loads the plugin once per server: hooks and the MCP server are new now, the plugin is not.
+        log("the OpenCode plugin changed; these OpenCode tabs still run the old one until their OpenCode restarts "
+            "(close the tab and Resume it, the tab itself last): "
+            + ", ".join(f"pane {pane} (server pid {pid})" for pid, pane in servers))
     return 0
 
 

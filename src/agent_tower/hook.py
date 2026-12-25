@@ -39,6 +39,93 @@ def agent_pid(*, codex: bool = False, opencode: bool = False) -> int | None:
     return None
 
 
+SESSION_OPTION = "@opencode_session"   # the session a tab shows (opencode2.tell_plugin sets it on the tab's pane)
+
+
+def opencode_panes() -> dict[str, tuple[int, str]] | None:
+    """pane -> (pane_pid, the OpenCode session it shows) for every live tmux pane; None when tmux can't be asked."""
+    try:
+        r = subprocess.run(["tmux", "list-panes", "-a", "-F", f"#{{pane_id}}\t#{{pane_pid}}\t#{{{SESSION_OPTION}}}"],
+                           capture_output=True, text=True, timeout=1)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[1].isdigit():
+            out[parts[0]] = (int(parts[1]), parts[2].strip())
+    return out
+
+
+def _proc_table() -> dict[int, tuple[int, str]]:
+    """pid -> (ppid, comm) of every process this one can see."""
+    table = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                s = f.read()
+        except OSError:
+            continue
+        comm = s[s.index("(") + 1 : s.rindex(")")]
+        table[int(name)] = (int(s[s.rindex(")") + 2 :].split()[1]), comm)
+    return table
+
+
+def _argv(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().decode("utf-8", "replace").split("\0")
+    except OSError:
+        return []
+
+
+def pane_server(pane_pid: int, table: dict[int, tuple[int, str]] | None = None) -> int | None:
+    """The `opencode serve` that runs a tab's sessions: a descendant of the pane's process (opencode2.py: client ->
+    watcher -> serve). Else the pane's own opencode process (1.x: one process does both), else None."""
+    table = _proc_table() if table is None else table
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    todo, seen = [pane_pid], set()
+    while todo:
+        pid = todo.pop(0)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if pid != pane_pid and table.get(pid, (0, ""))[1] in OPENCODE_NAMES and "serve" in _argv(pid):
+            return pid
+        todo.extend(children.get(pid, ()))
+    return pane_pid if table.get(pane_pid, (0, ""))[1] in OPENCODE_NAMES else None
+
+
+def opencode_claims(session_id: str | None, own_pane: str | None) -> tuple[dict[str, int | None] | None, str | None]:
+    """(pane -> its server's pid, for every live pane that shows `session_id`; the session `own_pane` shows).
+    (None, None) when tmux can't be asked. The server is looked up only for other panes: the hook's own is known."""
+    panes = opencode_panes()
+    if panes is None or not session_id:
+        return None, None
+    claims: dict[str, int | None] = {}
+    table = None
+    for pane, (pane_pid, sid) in panes.items():
+        if sid != session_id:
+            continue
+        if pane == own_pane:
+            claims[pane] = None
+            continue
+        table = _proc_table() if table is None else table
+        claims[pane] = pane_server(pane_pid, table)
+    shows = panes.get(own_pane, (0, ""))[1] if own_pane else None
+    return claims, shows or None
+
+
 def claude_pid() -> int | None:
     return agent_pid()
 
@@ -89,9 +176,18 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
         pid = agent_pid(codex=codex, opencode=opencode)
         ctx = {"pid": pid, "tmux_pane": os.environ.get("TMUX_PANE") if pid or not (codex or opencode) else None,
                "codex": codex, "opencode": opencode}
-        if opencode and payload.get("opencode_elsewhere"):
-            # Another tab's session, run on this tab's server (prompted from here): this process and pane are not its.
-            ctx.update(pid=None, tmux_pane=None, elsewhere=True)
+        # Who fired this event, kept in its stored payload (store._fired_by): attribution stays provable later, and
+        # the MCP server finds its OpenCode caller by it (mcp_server._opencode_caller).
+        ctx["fired_by"] = {"pid": os.getppid(), "agent_pid": pid, "pane": os.environ.get("TMUX_PANE")}
+        if opencode:
+            # In OpenCode 2 any tab's server can run any session's turn (one shared database): the session belongs to
+            # the tab whose pane shows it (@opencode_session), not to the server that fired (store.opencode_owner).
+            if payload.get("opencode_elsewhere"):
+                ctx["elsewhere"] = True   # the plugin's view; only used when tmux can't be asked
+            if not payload.get("agent_id"):
+                claims, shows = opencode_claims(payload.get("session_id"), ctx["tmux_pane"])
+                if claims is not None:
+                    ctx.update(claims=claims, pane_shows=shows)
         if not codex and os.environ.get("AGENT_TOWER_PARENT"):
             ctx["delegated_by"] = os.environ["AGENT_TOWER_PARENT"]   # started by /delegate from that session
         if ev in ("SessionStart", "UserPromptSubmit"):
@@ -118,7 +214,7 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
         if opencode and ev == "SessionStart":
             from . import opencode_context
             try:
-                about = opencode_context.build(payload.get("cwd"), ctx["tmux_pane"])
+                about = opencode_context.build(payload.get("cwd"), ctx.get("owner_pane", ctx["tmux_pane"]))
                 text = f"{about}\n\n{text}" if text else about
             except Exception:
                 log.exception("opencode session context failed")

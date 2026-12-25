@@ -197,6 +197,46 @@ def tool_detail(tool_name: str | None, tool_input: Any) -> str | None:
     return one_line(json.dumps(tool_input, default=str), 200)
 
 
+def opencode_owner(ctx: dict) -> tuple[str, int | None, str | None]:
+    """Whose OpenCode event this is: (how, pid, pane).
+
+    In OpenCode 2 any tab's server can run any session's turn (one shared database: a session prompted from another
+    tab, an automation, a post to the local API), and the hook only knows the server that fired. The tab that owns a
+    session is the one whose pane shows it (@opencode_session, `ctx["claims"]`: pane -> that pane's server pid, read
+    live by hook.opencode_claims). how:
+      own       the firing server's pane shows it, or nobody's does and the firing pane shows no other session
+                (OpenCode 1.x, or a session not opened through the Tower): the firing pid and pane, as before
+      adopted   nobody's pane shows it, but the firing pane shows another session: still the firing tab's (a /new in
+                its TUI looks the same as an automation), but it must not take the pane from the session shown there
+      resolved  exactly one other pane shows it: that pane and its server
+      foreign   two or more other panes show it (or tmux could not be asked and the plugin said so): touch nothing
+    """
+    pid, pane, claims = ctx.get("pid"), ctx.get("tmux_pane"), ctx.get("claims")
+    if claims is None:   # tmux could not be asked: the plugin's word (opencode_elsewhere), else the firing process
+        return ("foreign", None, None) if ctx.get("elsewhere") else ("own", pid, pane)
+    if pane and pane in claims:
+        return "own", pid, pane
+    if not claims:
+        return ("adopted" if ctx.get("pane_shows") else "own"), pid, pane
+    if len(claims) == 1:
+        (only, server), = claims.items()
+        return "resolved", server, only
+    return "foreign", None, None
+
+
+def _ends_here(row, how: str, ctx: dict, p: dict) -> bool:
+    """Whether an OpenCode SessionEnd may end (or, "unloaded", idle) the session: only from its own tab's server.
+    "deleted" counts from anywhere: the session is gone from the shared database, whoever saw it go."""
+    if p.get("reason") == "deleted":
+        return True
+    if how in ("resolved", "foreign"):
+        return False   # another tab shows it: it ends with that tab
+    if how == "own" and ctx.get("claims"):
+        return True    # the firing pane shows it
+    # Nobody's pane shows it: only the server in the pane the record holds may end it (or any, without a pane).
+    return row is None or not row["tmux_pane"] or row["tmux_pane"] == ctx.get("tmux_pane")
+
+
 def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: float | None = None) -> str | None:
     """Apply one agent hook payload. Returns the agent key touched (or None).
 
@@ -220,8 +260,11 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
     parent = sid if aid else None
 
     with tx(conn):
+        # The process that fired it rides along in the stored payload (not in the dedupe key): who said what stays
+        # provable later, and the MCP server finds its OpenCode caller by it (find_running_call).
+        stored = {**p, "_fired_by": ctx["fired_by"]} if ctx.get("fired_by") else p
         if not insert_event(conn, ts=ts, agent=key, session_id=sid, event_type=ev, source="hook",
-                            summary=_summarize(ev, p), payload=p, dedupe=dedupe_key("hook", ev, p, ts),
+                            summary=_summarize(ev, p), payload=stored, dedupe=dedupe_key("hook", ev, p, ts),
                             tool_use_id=p.get("tool_use_id")):
             return key  # duplicate
         ensure_agent(conn, sid, sid, ts, project_path=p.get("cwd"))
@@ -242,16 +285,34 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
         # would show it gone, so there it ends.
         unloaded = (ev == "SessionEnd" and bool(ctx.get("opencode")) and p.get("reason") == "unloaded" and not aid
                     and bool((get_agent(conn, key) or {"pid": None})["pid"]))
-        if ctx.get("elsewhere") and ev == "SessionEnd":
-            return key   # another tab's session, seen from this server: it ends with its own tab
+        how = opid = opane = None
+        if ctx.get("opencode") and not ctx.get("codex") and not aid:
+            how, opid, opane = opencode_owner(ctx)
+            if ev == "SessionEnd" and not _ends_here(get_agent(conn, key), how, ctx, p):
+                return key   # another tab's session, seen from this server: it ends with its own tab
+            if how in ("resolved", "foreign"):
+                ctx["owner_pane"] = opane   # hook.py builds OpenCode's session context for the owner's pane
         if not aid and not unloaded:
-            if ctx.get("elsewhere"):
-                pass     # another tab's session run on this server (opencode_plugin.js): its own pid and pane stay
+            if how == "foreign":
+                # shown by several other tabs, or tmux unknown and the plugin said "elsewhere": all stays, unless the
+                # session was deleted (_ends_here)
+                if ev == "SessionEnd":
+                    common.update(pid=None, tmux_pane=None)
+            elif how == "resolved":
+                # Another tab's session, run on this server: it keeps (or gets) the pane that shows it. No eviction:
+                # that pane's own events do that.
+                if ev == "SessionEnd":   # only "deleted" gets here (_ends_here): gone, it lets go of its pane
+                    common.update(pid=None, tmux_pane=None)
+                else:
+                    row0 = get_agent(conn, key)
+                    keep = row0["pid"] if row0 and row0["tmux_pane"] == opane else None
+                    common.update(pid=opid or keep, tmux_pane=opane)
             elif ctx.get("codex") or ctx.get("opencode"):
                 pid = ctx.get("pid") if ev != "SessionEnd" else None
-                if pid:
+                if pid and how != "adopted":
                     # A terminal can be reused for a new thread (opencode: /new, or picking another session).
-                    # Keep controls on its latest one.
+                    # Keep controls on its latest one. OpenCode: only from the pane that shows this session (or
+                    # none at all): an "adopted" one must not take the pane from the session shown there.
                     conn.execute("UPDATE agents SET pid=NULL, tmux_pane=NULL WHERE pid=? AND key!=?", (pid, sid))
                 if pid or not ctx.get("opencode") or ev == "SessionEnd":
                     common.update(pid=pid, tmux_pane=ctx.get("tmux_pane") if pid else None)
@@ -652,6 +713,30 @@ def adopt_process(conn, key: str, pid: int | None, tmux_pane: str | None) -> boo
     with tx(conn):
         update_agent(conn, key, pid=pid, **({"tmux_pane": tmux_pane} if tmux_pane and not a["tmux_pane"] else {}))
     return True
+
+
+RUNNING_CALL_S = 120   # how far back an OpenCode MCP caller's PreToolUse may be
+
+
+def find_running_call(conn, server_pid: int, tool_name: str | None, now: float | None = None) -> str | None:
+    """The agent (session or subagent) whose call of one of the Tower's MCP tools runs right now on the OpenCode
+    server `server_pid`: its PreToolUse was fired by that server (`_fired_by`, ingest_hook) and has no PostToolUse yet.
+    `tool_name` (Claude's name, mcp__agent-tower__<tool>) narrows it when known. Newest first. OpenCode sends no call
+    id to MCP servers, so two sessions on one server calling the same Tower tool at the same moment stay ambiguous."""
+    now = time.time() if now is None else now
+    rows = conn.execute(
+        "SELECT agent_key, tool_use_id FROM events WHERE ts>=? AND event_type='PreToolUse'"
+        " AND json_extract(payload, '$._fired_by.pid')=?"
+        " AND json_extract(payload, '$.tool_name') LIKE 'mcp\\_\\_agent-tower\\_\\_%' ESCAPE '\\'"
+        " AND (? IS NULL OR json_extract(payload, '$.tool_name')=?) ORDER BY id DESC LIMIT 20",
+        (now - RUNNING_CALL_S, server_pid, tool_name, tool_name)).fetchall()
+    for r in rows:
+        if r["tool_use_id"] and conn.execute(
+                "SELECT 1 FROM events WHERE tool_use_id=? AND event_type IN ('PostToolUse','PostToolUseFailure')"
+                " LIMIT 1", (r["tool_use_id"],)).fetchone():
+            continue   # that call is over
+        return r["agent_key"]
+    return None
 
 
 def find_session_by_pid(conn, pid: int) -> str | None:

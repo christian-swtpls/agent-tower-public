@@ -5,8 +5,11 @@ process, and hooks record that pid, so the default `agent_key` is the most
 recent session seen with our parent pid. Subagents share the process, so they
 must pass the `agent_key` given to them in their injected context.
 Codex callers pass their hook-provided `agent_key` to identify the thread.
-opencode starts this server from its own process too, and the Tower's opencode plugin records that pid, so the
-same default applies to opencode sessions.
+opencode starts this server from its own process too (in OpenCode 2: the tab's `opencode serve`). That server can
+run other tabs' sessions as well (one shared database), so "the latest session with our pid" is not the caller there:
+the caller is the session whose PreToolUse for this very tool was fired by our server and has not finished
+(store.find_running_call). OpenCode passes MCP servers no call or session id, so that is the identity; the latest
+session with our pid stays the fallback.
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from . import db, push, runs, store
 from .config import load_config, setup_logging
-from .hook import claude_pid
+from .hook import OPENCODE_NAMES, claude_pid
 
 cfg = load_config()
 setup_logging(cfg)
@@ -31,6 +34,17 @@ mcp = MCPServer("agent-tower", instructions=(
 ))
 
 _PID: int | None = claude_pid() or os.getppid()
+
+
+def _comm(pid: int | None) -> str:
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except (OSError, TypeError):
+        return ""
+
+
+_OPENCODE = _comm(_PID) in OPENCODE_NAMES   # our parent is an opencode server (or 1.x's one process)
 log = logging.getLogger("agent_tower.mcp")
 
 
@@ -49,8 +63,9 @@ def _tool_use_id(ctx: Context | None) -> str | None:
 def _key(conn, agent_key: str | None, ctx: Context | None = None) -> str:
     """Caller identity, most reliable first:
     1. the PreToolUse hook event with the same tool_use_id (exact: session or subagent)
-    2. agent_key passed by the agent
-    3. the latest session seen with our parent claude pid
+    2. OpenCode: the session whose call of this tool, fired by our server, is still open (_opencode_caller)
+    3. agent_key passed by the agent
+    4. the latest session seen with our parent claude pid (or opencode server)
     """
     tuid = _tool_use_id(ctx) if _PID is not None else None
     if tuid:
@@ -61,12 +76,41 @@ def _key(conn, agent_key: str | None, ctx: Context | None = None) -> str:
                     log.info("caller %s claimed agent_key %s; using hook identity", k, agent_key)
                 return k
             time.sleep(0.1)
+    if _OPENCODE and _PID is not None:
+        k = _opencode_caller(conn, ctx)
+        if k:
+            if agent_key and agent_key != k:
+                log.info("opencode caller %s claimed agent_key %s; using hook identity", k, agent_key)
+            return k
     if agent_key:
         return agent_key
     k = store.find_session_by_pid(conn, _PID) if _PID is not None else None
     if not k:
         raise ValueError("Pass the agent_key from your [agent-tower] hook context or your session ID.")
     return k
+
+
+def _tool_name(ctx: Context | None) -> str | None:
+    """Claude's name of the tool being called (mcp__agent-tower__<tool>), as the plugin reports it in PreToolUse."""
+    try:
+        params = ctx.request_context.params or {}
+        name = params.get("name") if isinstance(params, dict) else getattr(params, "name", None)
+    except Exception:
+        return None
+    return f"mcp__agent-tower__{name}" if name else None
+
+
+def _opencode_caller(conn, ctx: Context | None, tries: int = 15) -> str | None:
+    """The OpenCode session (or subagent) whose call this is: its PreToolUse came from our server and is still open.
+    The plugin waits for that hook before it calls us; an older plugin does not, hence the short wait."""
+    name = _tool_name(ctx)
+    for i in range(tries):
+        k = store.find_running_call(conn, _PID, name)
+        if k:
+            return k
+        if i < tries - 1:
+            time.sleep(0.1)
+    return None
 
 
 def _adopt(conn, k: str) -> None:
