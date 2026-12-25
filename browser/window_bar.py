@@ -289,6 +289,19 @@ SIGNIN_SESSION = "_signins"   # where a sign-in may run out of sight while its p
 SIGNIN_TEXT = {"caption": 300, "code": 64, "hint": 300}
 
 
+def one_per_url(panels):
+    """One panel per sign-in page: the same sign-in started again (an earlier try still waiting) shows once, the newest,
+    with the older panes in "also" (Cancel ends them all)."""
+    kept = {}
+    for panel in sorted(panels, key=lambda p: p["since"], reverse=True):
+        first = kept.get(panel["url"])
+        if first is None:
+            kept[panel["url"]] = {**panel, "also": []}
+        elif panel["pane"] != first["pane"] and panel["pane"] not in first["also"]:
+            first["also"].append(panel["pane"])
+    return list(kept.values())
+
+
 def signin_panel(pane, window, raw):
     """One pane's @signin as the page gets it, or None: unreadable, or its process is gone (killed before it could
     take the option back)."""
@@ -338,7 +351,7 @@ def panes_asking():
         panel = signin_panel(pane, window, raw)
         if panel:
             signins.setdefault(panel["window"], []).append(panel)
-    _signins = signins
+    _signins = {window: one_per_url(panels) for window, panels in signins.items()}
     now = time.time()
     for pane in [p for p in _asking_since if p not in asking]:
         del _asking_since[pane]
@@ -1014,7 +1027,8 @@ def signin_act(action, pane, text=None):
         return HTTPStatus.GONE, {"text": "This sign-in has ended."}
     try:
         if action == "cancel":
-            run_tmux("send-keys", "-t", pane, "C-c")
+            for each in [pane, *panel.get("also", [])]:
+                run_tmux("send-keys", "-t", each, "C-c")
             return HTTPStatus.OK, {"text": "Sign-in cancelled."}
         # A code has no spaces: whitespace is from the copy (a long AWS code wraps over lines on its page).
         code = "".join(text.split()) if isinstance(text, str) else ""

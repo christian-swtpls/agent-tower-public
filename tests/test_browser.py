@@ -690,8 +690,25 @@ def test_a_signin_shows_its_panel_in_the_tab_it_names(monkeypatch):
     tab = window_bar.tab_state("s", "@2")
     assert tab["state"] == "needs_you" and tab["line"] == "⏳ Google sign-in"
     assert tab["signin"] == [{"pane": "%7", "window": "@2", "url": "https://accounts.google.com/o/oauth2/auth?x=1",
-                              "paste": True, "since": 100, "caption": "Google sign-in", "code": "AB-12", "hint": "x y"}]
+                              "paste": True, "since": 100, "caption": "Google sign-in", "code": "AB-12", "hint": "x y",
+                              "also": []}]
     assert window_bar.tab_state("s", "@1")["signin"] is None
+
+
+def test_the_same_signin_started_twice_shows_one_panel_and_cancel_ends_both():
+    a = {"pane": "%7", "url": "https://x.example/device", "since": 100}
+    b = {"pane": "%8", "url": "https://x.example/device", "since": 200}
+    c = {"pane": "%9", "url": "https://y.example/", "since": 150}
+    panels = window_bar.one_per_url([a, c, b, b])   # b twice: a window listed once per grouped session
+    assert [(p["pane"], p["also"]) for p in panels] == [("%8", ["%7"]), ("%9", [])]
+
+
+def test_cancel_ends_every_pane_of_a_doubled_signin(monkeypatch):
+    calls = []
+    monkeypatch.setattr(window_bar, "signin_of", lambda pane: {"pane": "%8", "paste": False, "also": ["%7"]})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: calls.append(args) or "")
+    assert window_bar.signin_act("cancel", "%8")[0] == HTTPStatus.OK
+    assert calls == [("send-keys", "-t", "%8", "C-c"), ("send-keys", "-t", "%7", "C-c")]
 
 
 def test_signin_attention_goes_to_the_agents_tab_not_the_hidden_session(monkeypatch):

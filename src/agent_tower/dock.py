@@ -122,7 +122,8 @@ def _signin(pane: str, raw: str) -> dict | None:
     pid = data.get("pid")
     if isinstance(pid, int) and pid > 0 and not Path(f"/proc/{pid}").exists():
         return None
-    out = {"pane": pane, "url": data["url"][:4096], "paste": data.get("paste") is True}
+    out = {"pane": pane, "url": data["url"][:4096], "paste": data.get("paste") is True,
+           "since": data["since"] if isinstance(data.get("since"), (int, float)) else 0}
     for k, limit in SIGNIN_TEXT.items():
         if isinstance(data.get(k), str) and data[k].strip():
             out[k] = " ".join(data[k].split())[:limit]
@@ -223,7 +224,19 @@ def _tab(pane: str | None) -> tuple[dict, list, list]:
             found = _signin(p, raw)
             if found:
                 signins.append(found)
-    return asking, signins, mirrors
+    return asking, one_per_url(signins), mirrors
+
+
+def one_per_url(signins: list[dict]) -> list[dict]:
+    """One sign-in per page: the same one started again (an earlier try still waiting) shows once, the newest, with the
+    older panes in "also" (Cancel ends them all); as window_bar.one_per_url."""
+    kept: dict[str, dict] = {}
+    for s in sorted(signins, key=lambda s: s["since"], reverse=True):
+        if s["url"] not in kept:
+            kept[s["url"]] = {**s, "also": []}
+        elif s["pane"] not in kept[s["url"]]["also"]:
+            kept[s["url"]]["also"].append(s["pane"])
+    return list(kept.values())
 
 
 def _score(key: str) -> dict | None:
@@ -539,7 +552,8 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     if not found:
         return {"ok": False, "gone": True, "text": "This sign-in has ended."}
     if action.get("action") == "cancel":
-        tabs.tmux("send-keys", "-t", pane, "C-c")
+        for each in [pane, *found.get("also", [])]:
+            tabs.tmux("send-keys", "-t", each, "C-c")
         return {"ok": True, "text": "Sign-in cancelled."}
     if action.get("action") != "paste":
         return {"ok": False, "text": "Unknown action."}
