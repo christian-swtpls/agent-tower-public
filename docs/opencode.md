@@ -193,7 +193,7 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 
 | Panel | What | Offered | Pill above the message box |
 |---|---|---|---|
-| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss | always | "3 questions for you" (red: not delivered) |
+| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss. The tab closes itself once the open set is answered or dismissed, wherever (`Layout.ClosePanel`; not after a failed delivery) | always | "3 questions for you" (red: not delivered) |
 | Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
 | Plan | the side-plan steps | always | "Plan 1/5" (red: a step blocked), or the "Needs you" pill opens it |
 | Sign-in | `agent-tower qr`'s @signin: the page, its QR code for a phone (text in half blocks, light on the dark panel: OpenCode's dock shows no images; `dock.qr_lines`, left out where the panel is too narrow to scan), its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |

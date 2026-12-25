@@ -46,6 +46,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const data = res.ok ? (res.json?.output ?? res.json) : null
       const error = res.ok ? "" : (res.error || "The Tower is not reachable from this OpenCode.")
       if ((data?.version ?? "") !== (e.data?.version ?? "") || error !== e.error) {
+        if (data && answered(e.data, data) && sid === shown) closeQuestions()
         e.data = data
         e.error = error
         changed.Fire()
@@ -55,6 +56,16 @@ module.exports = plugin.defineWindow((ctx) => {
       e.at = Date.now()
     }
   }
+  // A question set that was open is answered (here, in the browser's panel or on the phone) or dismissed: its tab has
+  // nothing left to do, so it closes. Not one whose answers could not be delivered: that one offers Send again. Only for
+  // the session on screen: the layout is the window's.
+  let shown = ""
+  const answered = (before, now) => before?.questions?.state === "open" && !["open", "failed"].includes(now.questions?.state)
+  function closeQuestions() {
+    qNote = ""
+    try { Layout.ClosePanel("questions") } catch {}
+  }
+
   // What a render may read: the cached state, asked for again when it is old.
   const stateOf = (sid) => {
     if (!sid) return null
@@ -502,6 +513,7 @@ module.exports = plugin.defineWindow((ctx) => {
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
+      shown = props.sessionId || shown
       const e = stateOf(props.sessionId)
       const fieldsVersion = editorsOf(id).map((f) => f.Version()).join(".")
       const phone = props.placement === "mobile"
