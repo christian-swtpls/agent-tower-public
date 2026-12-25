@@ -113,7 +113,11 @@ async function guiHash(ask) {
 }
 
 // startPage({ target, password, secret }) -> { port, path, close }
-export async function startPage({ target, password, secret, assetsPort = ASSETS_PORT }) {
+// onListening: called once, when the page first opens OpenCode's event stream. From then on it sees every turn as it
+// happens; a turn before that (the tab's first prompt, sent while the page loads) can fall between the history it read
+// and the stream, and show only after a reload. The tab's process waits for it before sending the first prompt.
+export async function startPage({ target, password, secret, assetsPort = ASSETS_PORT, onListening = () => {} }) {
+  let listening = false
   const token = randomBytes(16).toString("hex")
   const auth = "Basic " + Buffer.from(`opencode:${password}`).toString("base64")
   const upstream = new URL(target)
@@ -219,6 +223,10 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
       if (String(out["content-type"] ?? "").startsWith("text/html")) out["cache-control"] = "no-store"
       res.writeHead(answer.statusCode, out)
       res.flushHeaders()
+      if (!listening && answer.statusCode === 200 && /^\/api\/event(\?|$)/.test(path)) {
+        listening = true
+        onListening()
+      }
       answer.on("error", () => res.destroy())
       answer.pipe(res)
     })
@@ -256,6 +264,9 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const lines = createInterface({ input: process.stdin })
-  lines.once("line", async (line) => { process.stdout.write((await startPage(JSON.parse(line))).path + "\n") })
+  // stdout: the page's address, then "listening" once its page reads OpenCode's events (opencode2.wait_for_page)
+  lines.once("line", async (line) => {
+    process.stdout.write((await startPage({ ...JSON.parse(line), onListening: () => process.stdout.write("listening\n") })).path + "\n")
+  })
   lines.on("close", () => process.exit())
 }
