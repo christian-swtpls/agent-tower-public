@@ -290,13 +290,26 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
-  function signinView(sid, e) {
+  // The sign-in page's QR code, for a phone: text in half blocks (dock.qr_lines), light on the dark panel. As large as
+  // the panel allows; none when it would be too small to scan (a phone shows the link anyway).
+  const MONO_W = 0.6   // a monospace character's width, in font sizes
+  function qrView(s, width) {
+    const cols = s.qr?.[0]?.length ?? 0
+    if (!cols) return null
+    const size = Math.min(10, Math.floor(((width || 360) - 64) / (cols * MONO_W)))
+    if (size < 4) return null
+    return ui.col({ gap: 0 }, { key: `qr${s.pane}` }, s.qr.map((line, n) =>
+      ui.text(line, { size, mono: true, wrap: false, color: "text-strong", key: `q${n}` })))
+  }
+
+  function signinView(sid, e, props) {
     const list = e?.data?.signins ?? []
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!list.length) return ui.col(COL, [ui.text("No sign-in waiting in this session.", WEAK)])
     return ui.col(COL, list.map((s) => ui.col(CARD, { key: `si${s.pane}` }, [
       ui.text(s.caption || "Sign in", H),
       ui.markdown({ source: `[Open the sign-in page](${s.url})`, size: "small" }),
+      qrView(s, props?.width),
       s.code ? ui.text(`Code: ${s.code}`, { size: 16, weight: "semibold", selectable: true }) : null,
       s.hint ? ui.text(s.hint, WEAK) : null,
       s.paste ? ui.field({ key: `code${s.pane}`, w: "full", editor: codeField(s.pane), placeholder: "Paste the code from the page…" })
