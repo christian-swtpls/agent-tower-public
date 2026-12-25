@@ -121,3 +121,17 @@ def test_bridge_only_outside_claude(monkeypatch):
     monkeypatch.setattr(m, "claude_pid", lambda: None)
     m.main()
     assert added == [m.claude_artifacts]
+
+
+def test_a_new_page_opens_in_the_towers_chrome_and_an_update_does_not():
+    ran = []
+    popen = lambda cmd, **kw: ran.append(cmd)
+    url = "https://claude.ai/artifact/XJr7fAH1ptTPazzuL4aceE"
+    made = {"ok": True, "result": {"slug": SLUG, "version": "v1", "url": url}}
+    assert a.open_new("publish_files", {"title": "T"}, made, link="/bin/tower-link", popen=popen) == url
+    assert ran == [["/bin/tower-link", url]]
+    assert a.open_new("publish_files", {"slug": SLUG}, made, link="/bin/tower-link", popen=popen) is None   # update
+    assert a.open_new("get_artifact", {}, made, link="/bin/tower-link", popen=popen) is None
+    assert a.open_new("publish_files", {}, {"ok": False, "error": "x"}, link="/bin/tower-link", popen=popen) is None
+    bad = {"ok": True, "result": {"url": "https://evil.example/x"}}
+    assert a.open_new("publish_files", {}, bad, link="/bin/tower-link", popen=popen) is None and len(ran) == 1

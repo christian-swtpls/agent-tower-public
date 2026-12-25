@@ -165,6 +165,24 @@ def call(tool: str, arguments: dict | None = None, *, run=subprocess.run, timeou
     return out
 
 
+def open_new(tool: str, arguments: dict | None, out: dict, *, link: str | None = None, popen=subprocess.Popen) -> str | None:
+    """A page just created (publish_files without a slug) opens in the tower's Chrome (`tower-link`), as Claude Code
+    opens a new artifact in the browser. Updates don't: the page is open already. Returns the URL it opened."""
+    result = out.get("result") if out.get("ok") else None
+    if (tool or "").removeprefix(PREFIX) != "publish_files" or (arguments or {}).get("slug") or not isinstance(result, dict):
+        return None
+    url = str(result.get("url") or "")
+    link = link or shutil.which("tower-link")
+    if not url.startswith("https://claude.ai/") or not link:
+        return None
+    try:
+        popen([link, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+              start_new_session=True)
+    except OSError:
+        return None
+    return url
+
+
 def guard(expected_file: str, stdin=sys.stdin) -> int:
     """PreToolUse hook of the helper: allow only the one tool with exactly the expected arguments (exit 2 blocks)."""
     with open(expected_file) as f:

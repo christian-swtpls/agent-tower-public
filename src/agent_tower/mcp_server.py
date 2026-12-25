@@ -426,9 +426,14 @@ def claude_artifacts(tool: str, arguments: dict | None = None) -> dict:
     Pass page content as absolute file paths, not inline text. What Claude Code would ask the user about first is
     refused here (delete_artifact, changing a publicly shared page, declaring capabilities): the user does that on
     the page at claude.ai or in a Claude tab. When you tell the user, say you created or updated
-    the artifact, not that you published it (they read that as shared)."""
+    the artifact, not that you published it (they read that as shared). A new page opens in the 🌐 Chrome tab by
+    itself."""
     from . import artifacts
-    return artifacts.call(tool, arguments)
+    out = artifacts.call(tool, arguments)
+    url = artifacts.open_new(tool, arguments, out)
+    if url:
+        out["opened"] = f"Opened in the user's 🌐 Chrome tab: {url}"
+    return out
 
 
 def main(*, codex: bool = False) -> None:
