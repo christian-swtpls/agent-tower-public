@@ -349,7 +349,7 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
               notes: str | None = None, model: str | None = None, summary: str | None = None,
               focusons: list[dict] | None = None, actions: list[dict] | None = None, url: str | None = None,
               preview: str | None = None, decision: int | None = None, items: list[dict] | None = None,
-              digest: str | None = None,
+              digest: str | None = None, agent: str | None = None,
               agent_key: str | None = None) -> dict:
     """Patrols (scheduled jobs) of this tower, shown in Tower control: a patrol watches something for the user and
     raises focusons, the units of their attention (docs/cron-focusons.md). Only add patrols the user asked for: every
@@ -375,7 +375,8 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
     actions=[{"focuson": "<its id>", "id": "<the action's id>", "draft": "<the whole new text>"}]; stage nothing.
     notes: set a patrol's handover notes by hand (notes="" clears them).
     add: name, when (cron in local time: "minute hour day-of-month month day-of-week", e.g. "0 8 * * 1-5"), prompt
-    (the task only), optional model, mode="open" (default: a fresh session per run in `folder`) or "resume" with
+    (the task only), optional model, agent ("claude", the default, or "opencode": each run an OpenCode 2 tab; a bare
+    model such as "sonnet" is Claude Code's through it), mode="open" (default: a fresh session per run in `folder`) or "resume" with
     session="this" or an id; actions=[action types: {"type", "label", "kind", "scope"?: focuson | job, "when"?,
     "instruction"?, "yields"?, "draft"?: true, "url"?}]. Adding an existing name replaces it. A run is skipped while
     the previous one still works. items= and digest= are older ways to report and still work."""
@@ -392,7 +393,7 @@ def cron_jobs(ctx: Context, action: str = "list", name: str | None = None, when:
                 return {"ok": False, "error": "the Tower does not know this session yet; pass its session id"}
             session = row["session_id"]
         return cron.add_job(name, when or "", prompt or "", mode=mode, folder=folder, session=session, model=model,
-                            actions=actions or None)   # with add: the job's action types
+                            actions=actions or None, agent=agent)   # with add: the job's action types
     if action == "remove":
         return cron.remove_job(name, home=cfg.home)
     if action in ("pause", "unpause"):

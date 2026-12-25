@@ -238,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="claude --model for every run: opus, sonnet, haiku, fable or a model id "
                                    "(default: the user's default model)")
     p.add_argument("--paused", action="store_true", help="add it paused")
+    p.add_argument("--agent", choices=("claude", "opencode"), help="what every run starts: claude (default) or "
+                   "opencode (an OpenCode 2 tab; a bare --model such as sonnet is Claude Code's through it)")
     p = sub.add_parser("confirm", help="a yes only the user can give, with a passkey on their phone: ask TEXT --key KEY; add NAME "
                        "sets a phone up; keys lists them (docs/confirm.md)")
     p.add_argument("action", choices=("ask", "add", "keys", "show", "answer"))
