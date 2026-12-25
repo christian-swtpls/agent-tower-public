@@ -297,3 +297,71 @@ def test_the_page_lets_its_tab_in_and_shares_the_big_files():
     # The Tower's dock plugin is trusted for this page's address and these files, without OpenCode's dialog.
     want = hashlib.sha256(b"init.js\0x\0plugin.toml\0y\0").hexdigest()
     assert f'location.origin + "/apps/{out["port"]}/agent-tower-dock", "{want}")' in out["darkJs"]
+
+
+def test_a_new_tab_tries_a_fresh_server_when_the_first_never_answers(monkeypatch, tmp_path):
+    import os as _os
+    import signal as _signal
+    from agent_tower import opencode2 as o
+
+    class Proc:
+        def poll(self):
+            return None
+
+    starts, sent, stopped, readies = [], [], [], []
+    monkeypatch.setattr(o, "start", lambda folder, env, log: (starts.append(1), Proc(), None,
+                                                             {"url": "u", "password": "p", "page": None})[1:])
+    monkeypatch.setattr(o, "connect_claude", lambda api, folder: None)
+    monkeypatch.setattr(o, "stop", lambda *procs: stopped.append(procs))
+    monkeypatch.setattr(o, "hide_page", lambda *a: None)
+    monkeypatch.setattr(o, "models_loaded", lambda *a: True)
+    monkeypatch.setattr(o, "save_models", lambda *a: None)
+    monkeypatch.setattr(o, "gone", lambda *a: True)
+    monkeypatch.setattr(o, "warn", lambda *a: None)
+    monkeypatch.setattr(o, "send_prompt", lambda api, session, folder, prompt: sent.append((session, folder, prompt)))
+    monkeypatch.setattr(_signal, "signal", lambda *a: None)
+
+    def exit_(code):
+        raise SystemExit(code)
+    monkeypatch.setattr(o.os, "_exit", exit_)
+
+    def ready(api, about):
+        readies.append(1)
+        if len(readies) == 1:
+            raise TimeoutError("timed out")   # the first server's first request never came back
+        return {"session": "ses_x", "folder": "/f"}
+
+    r, w = _os.pipe()
+    with pytest.raises(SystemExit):
+        o.watch(1, w, "/f", {}, tmp_path / "log", "say hi", ready)
+    told = json.loads(_os.read(r, 4096))
+    assert len(starts) == 2 and told["session"] == "ses_x" and sent == [("ses_x", "/f", "say hi")]
+    assert len(stopped) >= 1   # the stuck server was stopped
+
+
+def test_a_new_tab_gives_up_after_two_servers_that_never_answer(monkeypatch, tmp_path):
+    import os as _os
+    import signal as _signal
+    from agent_tower import opencode2 as o
+
+    class Proc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(o, "start", lambda folder, env, log: (Proc(), None, {"url": "u", "password": "p", "page": None}))
+    for name in ("connect_claude", "hide_page", "warn"):
+        monkeypatch.setattr(o, name, lambda *a: None)
+    monkeypatch.setattr(o, "stop", lambda *procs: None)
+    monkeypatch.setattr(_signal, "signal", lambda *a: None)
+
+    def exit_(code):
+        raise SystemExit(code)
+    monkeypatch.setattr(o.os, "_exit", exit_)
+
+    def ready(api, about):
+        raise TimeoutError("timed out")
+
+    r, w = _os.pipe()
+    with pytest.raises(SystemExit):
+        o.watch(1, w, "/f", {}, tmp_path / "log", None, ready)
+    assert "timed out" in json.loads(_os.read(r, 4096))["error"]

@@ -14,8 +14,8 @@ class Tmux:
     def __init__(self):
         self.panes, self.killed = {}, []
 
-    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand=""):
-        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{name}", screen]
+    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand="", session=""):
+        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{session}\t{name}", screen]
 
     def __call__(self, *args):
         if args[0] == "list-panes":
@@ -75,7 +75,7 @@ def test_a_fresh_session_run_closes_once_it_reported_ok(cfg, conn, tmux):
 
 def test_a_tab_you_reopened_from_tower_control_is_never_closed(cfg, conn, tmux):
     run(cfg, conn, tmux, 1, mode="open")
-    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t⏰", "\t1\t⏰")   # @cron_by_hand
+    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t\t⏰", "\t1\t\t⏰")   # @cron_by_hand
     assert tidy(cfg, tmux, T0 + 61) == [] and tidy(cfg, tmux, T0 + 2 * 86400) == []
 
 
@@ -198,3 +198,22 @@ def test_the_scheduler_tidies_and_survives_a_failure(cfg, conn, tmux, monkeypatc
     scheduler.tick(T0 + 15)   # same minute
     scheduler.tick(T0 + 60)
     assert len(calls) == 2
+
+
+def test_an_opencode_run_whose_record_lost_its_pane_closes_by_the_session_its_pane_shows(cfg, conn, tmux):
+    # A patrol tab from a spare, or one whose record ended when OpenCode's server unloaded the plugin: no pane on record
+    sid, pane = run(cfg, conn, tmux, 1, mode="open")
+    store.ingest_hook(conn, {"session_id": sid, "hook_event_name": "SessionEnd", "cwd": "/w", "reason": "exit"},
+                      {"pid": 1, "tmux_pane": pane, "opencode": True}, T0 + 70)
+    assert conn.execute("SELECT tmux_pane FROM agents WHERE key=?", (sid,)).fetchone()[0] is None
+    assert tidy(cfg, tmux, T0 + 80, in_pane=lambda *a: False) == []          # nothing ties the record to the pane
+    tmux.add(pane, session=sid)                                               # the pane's @opencode_session
+    assert tidy(cfg, tmux, T0 + 80, in_pane=lambda *a: False) == ["%1"]
+
+
+def test_a_pane_showing_a_working_opencode_session_stays(cfg, conn, tmux):
+    sid, pane = run(cfg, conn, tmux, 1, mode="open")
+    conn.execute("UPDATE agents SET tmux_pane=NULL, status='working' WHERE key=?", (sid,))
+    conn.commit()
+    tmux.add(pane, session=sid)
+    assert tidy(cfg, tmux, T0 + 80) == []
