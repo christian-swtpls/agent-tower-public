@@ -45,7 +45,28 @@
     const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
     bar.style.visibility = !narrow.matches || (row && !away) || on ? "visible" : "hidden"
+    besideSend(narrow.matches ? [] : buttons)
   }, 300)
+
+  // On a wide page the buttons go into OpenCode's message row, left of Send, so they never sit on a dock panel beside
+  // the chat (the Questions' Send answers row): OpenCode's buttons are canvas-drawn, but their accessible elements have
+  // its real positions. Without room there (a long model name), just above the message box's right corner. Without a
+  // message box, the page's corner (the CSS).
+  const GAP = 6
+  function besideSend(buttons) {
+    const send = buttons.find((b) => /^(Send|Stop)$/.test(name(b)))?.getBoundingClientRect()
+    if (!send?.width) { bar.style.left = bar.style.top = bar.style.right = bar.style.bottom = ""; return }
+    const frame = f.getBoundingClientRect(), width = bar.offsetWidth || 88, height = bar.offsetHeight || 44
+    const model = buttons.find((b) => /^Choose model/.test(name(b)))?.getBoundingClientRect()
+    let left = send.left - GAP - width, top = send.top + send.height / 2 - height / 2
+    if (model?.width && model.right + GAP > left) {
+      const box = f.contentDocument.querySelector('form[aria-label="Prompt"]')?.getBoundingClientRect()
+      left = send.right - width
+      top = (box?.height ? box.top : send.top - 40) - GAP - height
+    }
+    Object.assign(bar.style, { left: `${Math.round(frame.left + left)}px`, top: `${Math.round(frame.top + top)}px`,
+      right: "auto", bottom: "auto" })
+  }
 
   // An iPhone's HEIC, or a very large photo, is drawn again as a JPEG.
   async function usable(file) {
