@@ -1,7 +1,7 @@
 #:schema https://raw.githubusercontent.com/anomalyco/opencode/v2.6.6/packages/desktop/plugins/plugin.schema.json
 # The Tower's side panels in OpenCode 2's own dock (docs/opencode.md, "The Tower's panels in OpenCode's dock").
-# Installed by opencode2.py as an entry of the Tower's OpenCode config. OpenCode asks once to enable it, and again
-# after a Tower update changes these files.
+# Installed by opencode2.py as an entry of the Tower's OpenCode config. The Tower's page trusts it in the browser for
+# OpenCode, so its "Enable plugin?" dialog doesn't show (opencode2_page.js).
 id = "agent-tower-dock"
 name = "Agent Tower"
 version = "1.0.0"

@@ -1,4 +1,5 @@
 """OpenCode 2 in a tab (opencode2.py) and its page (opencode2_page.js), against stand-ins for OpenCode and tmux."""
+import hashlib
 import json
 import re
 import shutil
@@ -232,6 +233,8 @@ const seen = []
 const up = createServer((req, res) => {
   seen.push([req.method, req.url, req.headers.authorization, req.headers.cookie ?? null])
   if (/^\/(\?|$)/.test(req.url)) return res.writeHead(200, { "content-type": "text/html" }).end('<meta charset="utf-8"><script src="app.js?v=abc"></script>')
+  if (req.url === "/api/plugin/gui?id=opencode2_gui&include=files") return res.end(JSON.stringify({ data: { files: [
+    { path: "init.js", content: "x" }, { path: "plugin.toml", content: "y" }] } }))
   if (req.url.startsWith("/api/session/")) return res.end(JSON.stringify({ data: [{ type: "user", text: "hi" }] }))
   res.writeHead(200, { "content-type": "application/wasm" }).end("bytes")
 })
@@ -260,7 +263,8 @@ out.preview = await (await at(page, "/__tower/preview?session=ses_1", cookie)).j
 out.badPreview = (await at(page, "/__tower/preview?session=../x", cookie)).status
 out.tools = (await (await at(page, "/__tower/tools.js", cookie)).text()).includes("SpeechRecognition")
 out.inner = await (await at(page, "/?session=ses_1&inner=1", cookie)).text()
-out.dark = (await (await at(page, "/__tower/dark.js", cookie)).text()).includes("prefers-color-scheme")
+out.darkJs = await (await at(page, "/__tower/dark.js", cookie)).text()
+out.dark = out.darkJs.includes("prefers-color-scheme"); out.port = page.port
 console.log(JSON.stringify(out)); process.exit()
 """
 
@@ -283,3 +287,6 @@ def test_the_page_lets_its_tab_in_and_shares_the_big_files():
     # Always dark: its own page loads dark.js before anything of OpenCode's.
     assert out["inner"] == '<meta charset="utf-8"><script src="__tower/dark.js"></script><script src="app.js?v=abc"></script>'
     assert out["dark"]
+    # The Tower's dock plugin is trusted for this page's address and these files, without OpenCode's dialog.
+    want = hashlib.sha256(b"init.js\0x\0plugin.toml\0y\0").hexdigest()
+    assert f'location.origin + "/apps/{out["port"]}/agent-tower-dock", "{want}")' in out["darkJs"]
