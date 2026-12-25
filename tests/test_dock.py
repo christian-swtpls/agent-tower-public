@@ -493,6 +493,7 @@ def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_han
     assert "Pair my Chrome" in out["setup"]["panels"]["browse"]["body"] and "tailscale serve" in out["setup"]["panels"]["browse"]["body"]
     assert out["setup"]["enabled"]["browse"] is True and out["setup"]["pills"]["browse"] is None
     assert all(w in out["pairing"]["panels"]["browse"]["body"] for w in ("AB12-CD34", "devbox:19981", "valid for 7 more min"))
+    assert out["pairing"]["panels"]["browse"]["body"].count('"icon":"copy"') == 2   # the code and the address
     body = out["connected"]["panels"]["browse"]["body"]
     assert all(w in body for w in ("Chrome 159", "Unpair", "waiting for you", "Show", "Take back", "Close all"))
     assert out["connected"]["pills"]["browse"]["label"] == "Your Chrome waits for you"

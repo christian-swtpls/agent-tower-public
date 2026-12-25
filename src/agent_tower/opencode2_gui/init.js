@@ -531,6 +531,17 @@ module.exports = plugin.defineWindow((ctx) => {
     : b.pairing ? ["waiting for your Chrome", "status-warning"] : ["not connected", "status-danger"]
   const btn = (sid, key, text, action, id, variant = "outline") => ui.button({ key, text, size: "small", variant,
     loading: bBusy === `${action}:${id ?? ""}`, onPress: () => browseAct(sid, action, id) })
+  // A copy button beside a value: OpenCode's own copy icon, "Copied" for a moment after the press.
+  let copied = ""
+  const copyBtn = (key, text) => ui.button({ key: `cp${key}`, icon: "copy", size: "small", variant: "ghost", label: "Copy",
+    help: copied === key ? "Copied" : "Copy", helpOpen: copied === key || undefined, onPress: () => {
+      System.CopyText(text)
+      copied = key
+      changed.Fire()
+      task.spawn(async () => { await task.wait(1.5); if (copied === key) { copied = ""; changed.Fire() } })
+    } })
+  const valueRow = (key, text, look) => ui.row({ gap: 6, w: "full", align: "center" }, [
+    ui.text(text, { ...look, selectable: true, grow: 1, shrink: true }), copyBtn(key, text)])
   const ADDRESS_HINT = "<host's tailnet name>:<published port, 19981 for the first tower>"
 
   function browseView(sid, e) {
@@ -548,10 +559,11 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col(CARD, [
           ui.text("Enter these in the extension", H),
           ui.text("Extensions menu → browse → Options → Pair with a code", WEAK),
-          ui.text(b.pairing.code, { size: 24, weight: "semibold", mono: true, selectable: true }),
+          valueRow("code", b.pairing.code, { size: 24, weight: "semibold", mono: true }),
           ui.text(`One use, valid for ${b.pairing.minutes ?? 10} more min`, WEAK),
           ui.text("Relay address", { size: 12, weight: "semibold", color: "text-weak" }),
-          ui.text(b.address || ADDRESS_HINT, { size: 13, mono: true, selectable: true, wrap: true, shrink: true }),
+          b.address ? valueRow("address", b.address, { size: 13, mono: true, wrap: true })
+            : ui.text(ADDRESS_HINT, { size: 13, mono: true, selectable: true, wrap: true, shrink: true }),
           b.address ? null : ui.text("Set it in ~/.config/agent-tower/browse-address (or TOWER_BROWSE_ADDRESS) to show it here.", WEAK),
         ].filter(Boolean)),
         ui.row(ROW, [btn(sid, "bnew", "New code", "pair"), btn(sid, "bcancel", "Cancel", "cancel", undefined, "ghost")]),
@@ -568,7 +580,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col(CARD, [
           ui.text("Setup, once per tower", { size: 12, weight: "semibold", color: "text-weak" }),
           step(1, b.relay, "Relay running in the tower", [ui.text(b.relay ? "port 19988 in the container" : "start it: the tower's TOWER_BROWSE is off, or browse failed", WEAK)]),
-          step(2, false, "Reachable on your tailnet", [ui.text("on the host: tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981", { size: 12, mono: true, selectable: true, wrap: true, shrink: true, color: "text-weak" })]),
+          step(2, false, "Reachable on your tailnet", [ui.text("on the host:", WEAK), valueRow("serve", "tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981", { size: 12, mono: true, wrap: true, color: "text-weak" })]),
           step(3, false, "browse extension in your Chrome", [ui.row(ROW, [ui.button({ key: "bstore", text: "Open Chrome Web Store ↗", size: "small", variant: "outline", onPress: () => openWeb(b.store) })])]),
           step(4, false, "Pair it", [ui.row(ROW, [btn(sid, "bpair", "Pair my Chrome", "pair", undefined, "primary")])]),
         ]),
