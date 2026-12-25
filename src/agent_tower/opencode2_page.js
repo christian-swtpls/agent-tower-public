@@ -9,7 +9,7 @@
 //   - one address for the app's big files, whatever the tab (below).
 import { createServer, request } from "node:http"
 import { connect } from "node:net"
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { createInterface } from "node:readline"
 import { readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
@@ -87,6 +87,30 @@ const DARK = `(() => {
   document.documentElement.style.colorScheme = "dark"
 })()
 `
+
+// The Tower's dock plugin (opencode2_gui), enabled without OpenCode's "Enable plugin?" dialog. OpenCode keeps that yes
+// in the browser, per page address (each tab has its own port, so every new tab asked again) and per version of the
+// plugin's files: `rune.plugin_trust:srv:<origin>/apps/<port>/<manifest id>` = SHA-256 over each file as
+// `path \0 content \0`, in the order the server lists them (checked on 2.6.7). The page sets it before OpenCode's
+// scripts run, from the files this page's server serves; a different hash (other files) still asks.
+const GUI_ID = "opencode2_gui"
+const GUI_NAME = (() => {
+  try { return readFileSync(new URL("./opencode2_gui/plugin.toml", import.meta.url), "utf8").match(/^id\s*=\s*"([^"]+)"/m)?.[1] }
+  catch { return undefined }
+})()
+const trustScript = (prefix, hash) => `try { localStorage.setItem("rune.plugin_trust:srv:" + location.origin + ${JSON.stringify(`${prefix}/${GUI_NAME}`)}, ${JSON.stringify(hash)}) } catch {}\n`
+
+async function guiHash(ask) {
+  if (!GUI_NAME) return null
+  try {
+    const answer = await ask(`/api/plugin/gui?id=${GUI_ID}&include=files`)
+    const files = answer.ok ? (await answer.json())?.data?.files : null
+    if (!Array.isArray(files) || !files.length) return null
+    const hash = createHash("sha256")
+    for (const f of files) hash.update(`${f.path}\0${f.content}\0`)
+    return hash.digest("hex")
+  } catch { return null }
+}
 
 // startPage({ target, password, secret }) -> { port, path, close }
 export async function startPage({ target, password, secret, assetsPort = ASSETS_PORT }) {
@@ -184,7 +208,9 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
     }
     if (req.method === "GET" && /\.(js|css)\?v=[\w-]+$/.test(path)) return asset(req, res, path)
     if (at === "/__tower/dark.js") {
-      return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" }).end(DARK)
+      const hash = await guiHash(ask)
+      return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" })
+        .end(DARK + (hash ? trustScript(prefix, hash) : ""))
     }
     if (req.method === "GET" && at === "/") return page(path, headers, res)
     const up = request({ hostname: upstream.hostname, port: upstream.port, method: req.method, path, headers }, (answer) => {

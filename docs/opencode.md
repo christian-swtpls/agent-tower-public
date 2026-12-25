@@ -221,8 +221,12 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
   config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say
   desktop only. It runs in OpenCode's plugin VM: CommonJS, no `fetch`, no DOM; it polls every 3 s for the sessions on
   screen and redraws only when the state's `version` changes.
-- **OpenCode asks to enable it**, once, and again whenever its files change (keyed by their hash): after a Tower update
-  that touches `opencode2_gui/`, each browser asks again. "Not now" leaves the HTML panels as before.
+- **Enabled without asking.** OpenCode asks "Enable plugin?" and keeps the yes in the browser's localStorage, per page
+  address (every tab has its own `/apps/<port>`, so every new tab asked) and per version of the files:
+  `rune.plugin_trust:srv:<origin>/apps/<port>/agent-tower-dock` = SHA-256 over each file as `path\0content\0`, in the
+  order `GET /api/plugin/gui?id=opencode2_gui&include=files` lists them (checked on 2.6.7). The page's `dark.js`
+  (opencode2_page.js), which runs before OpenCode's scripts, sets that key from the files the tab's server serves. If
+  OpenCode changes the hash, the dialog simply comes back ("Not now" leaves the HTML panels as before).
 - **What OpenCode refuses, silently or loudly:** `pattern` in RPC schemas (the handler checks the session id; handlers
   must be async; over HTTP it is `POST /api/rpc/agent-tower/<method>` with `{"input": {...}}`); `size` on `ui.field`
   (an error in the panel); a pill `tone` other than success, warning, danger, accent (the pill just doesn't show);
