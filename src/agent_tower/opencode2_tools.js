@@ -37,6 +37,17 @@
   // chat the bars show ("bars" on the frame).
   const narrow = matchMedia("(max-width:767px)")
   const name = (e) => (e.getAttribute("aria-label") || e.textContent || "").trim()
+  // The Questions panel, once its open set is answered or dismissed (here, in the browser's panel, on another device),
+  // goes back to the chat: the dock closes it with Layout.ClosePanel, which on a phone closes nothing (the panel replaces
+  // the chat under More). Only after this view showed the open set: one opened empty on purpose stays. The words are
+  // init.js's questionsView.
+  let asked = false
+  function questionsDone(doc, chat, away) {
+    if (!away) return void (asked = false)
+    const text = doc.body?.innerText ?? ""
+    if (/\d+ questions? for you\n/.test(text)) asked = true
+    else if (asked && text.includes("No questions for you in this session.")) { asked = false; chat.click() }
+  }
   setInterval(() => {
     const doc = f.contentDocument
     const buttons = [...(doc?.querySelectorAll('button,[role="button"]') ?? [])]
@@ -44,6 +55,7 @@
     const chat = [...(doc?.querySelectorAll('[role="tab"]') ?? [])].find((t) => name(t) === "Session")
     const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
+    if (doc && chat) questionsDone(doc, chat, away)
     // A sheet or dialog over the chat (the narrow page's More menu, "Enable plugin?") covers Send while it keeps its size
     const covered = [...(doc?.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]') ?? [])]
       .some((d) => d.getBoundingClientRect().width > 0)
