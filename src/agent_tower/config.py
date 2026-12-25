@@ -31,6 +31,9 @@ class Config:
     # What a new tab, patrol or /delegate starts when nothing says: "" = OpenCode (web page first) when OpenCode 2 is
     # installed, else Claude (opencode2.default_agent). "claude", "codex" or "opencode" picks one.
     default_agent: str = ""
+    # Step lists (the Plan panel and pill) for a session that has not been switched by its Plan panel's button. Off: no
+    # steps shown, and agents don't send any (plan.planning_on).
+    planning: bool = False
     # Working sessions with no events for this long get a "quiet" warning.
     quiet_after_s: int = 3 * 60
     # Finished training runs older than this are hidden from the default view.

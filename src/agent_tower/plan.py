@@ -11,6 +11,7 @@ marks unfinished steps that disappeared as `dropped`, so the pane can show how t
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -225,11 +226,39 @@ def _hhmm(ts: float) -> str:
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+OFF_NOTE = ("Planning is off for this session: the step list was not kept. Don't send `plan` until the user turns "
+            "planning on in the Plan panel (you get a message then).")
+
+
+def planning_default() -> bool:
+    """config.planning, or AGENT_TOWER_PLANNING (1/0) over it."""
+    env = os.environ.get("AGENT_TOWER_PLANNING")
+    if env is not None:
+        return env.strip().lower() in ("1", "true", "on", "yes")
+    try:
+        from .config import load_config
+        return bool(load_config().planning)
+    except Exception:   # a bad config must never break a hook
+        return False
+
+
+def planning_on(conn: sqlite3.Connection, key: str, default: bool | None = None) -> bool:
+    """Whether this session keeps and shows step lists: its Plan panel's button, else config.planning (off)."""
+    row = conn.execute("SELECT planning FROM agents WHERE key=?", (key.split("/", 1)[0],)).fetchone()
+    if row and row["planning"] in ("on", "off"):
+        return row["planning"] == "on"
+    return planning_default() if default is None else default
+
+
+def set_planning(conn: sqlite3.Connection, key: str, on: bool) -> None:
+    conn.execute("UPDATE agents SET planning=? WHERE key=?", ("on" if on else "off", key))
+
+
 def view(conn: sqlite3.Connection, key: str, now: float | None = None) -> dict | None:
-    """Everything the pane draws for one agent, or None if the agent is unknown."""
+    """Everything the pane draws for one agent, or None if the agent is unknown or its planning is off."""
     now = time.time() if now is None else now
     a = conn.execute("SELECT * FROM agents WHERE key=?", (key,)).fetchone()
-    if not a:
+    if not a or not planning_on(conn, key):
         return None
     obj = conn.execute("SELECT current FROM objectives WHERE agent_key=?", (key,)).fetchone()
     row = conn.execute("SELECT * FROM plans WHERE agent_key=?", (key,)).fetchone()

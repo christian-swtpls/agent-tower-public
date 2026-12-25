@@ -1,6 +1,6 @@
 ---
 name: side-plan
-description: Show the user where this session is on its work, live, in the plan pane beside its tmux pane - send the whole step list and keep it current, and open or close the pane. Use when the user says /side-plan, "show me your plan", "plan pane", "todo list", "what are your steps", "where are you", "open the side pane", or at the start of any work with 3 or more steps, without being asked.
+description: Show the user where this session is on its work, live, in the plan pane beside its tmux pane - send the whole step list and keep it current, and open or close the pane. Use when the user says /side-plan, "show me your plan", "plan pane", "todo list", "what are your steps", "where are you", "open the side pane", or on work with 3 or more steps while planning is on for the session (off by default; the user turns it on in the Plan panel).
 ---
 
 # /side-plan [open|close|off]
@@ -13,8 +13,14 @@ Agent Tower keeps each session's latest step list and shows it in the **plan pan
 
 ## 1. Send the plan
 
-On any work with **3 or more steps**, send the **whole list** when you make it, and again whenever a step starts,
-finishes, or the list changes. One step is `now` at a time.
+Planning is **off by default**: the Tower keeps no steps for a session until the user presses **Start planning** in its
+Plan panel (or `planning = true` in `~/.config/agent-tower/config.toml` turns it on for every session). `agent_register`
+answers `"planning": true|false`; turning it on sends you a message; an `agent_status_update` answer with `"plan"` means
+it is off and the list was not kept. While off, don't send plans, even when asked for `/side-plan`: say it is off and
+where to turn it on.
+
+While it is on, on any work with **3 or more steps**, send the **whole list** when you make it, and again whenever a
+step starts, finishes, or the list changes. One step is `now` at a time.
 
 - MCP: `agent_status_update(plan=[{"step": "Write the migration", "status": "done"}, {"step": "Add the endpoint", "status": "now"}, {"step": "Tests", "status": "todo"}])`.
   Status is `done`, `now`, `todo` or `blocked`.
