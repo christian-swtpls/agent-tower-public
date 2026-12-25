@@ -9,6 +9,7 @@
 #   TOWER_SESSION    tmux session the page opens (default main)
 #   TOWER_DAGU       on (default: Dagu starts once there is a workflow, see dagu.sh) | off
 #   TOWER_SCREEN     Chrome's screen size (default 1600x1000)
+#   TOWER_BROWSE     on (default: browse's relay listens on 19988 for the user's own Chrome) | off
 set -euo pipefail
 
 app=/opt/agent-tower/docker
@@ -67,9 +68,12 @@ if (home / "opencode.jsonc").exists() and not path.exists():
 data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
 if not isinstance(data, dict) or not isinstance(data.get("mcp", {}), dict):
     sys.exit(f"{path}: expected a JSON object whose \"mcp\" is an object")
-entry = {"type": "local", "command": ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"], "enabled": True}
-if data.get("mcp", {}).get("chrome-devtools") != entry:
-    data.setdefault("mcp", {})["chrome-devtools"] = entry
+entries = {"chrome-devtools": {"type": "local", "command": ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"],
+                               "enabled": True}}
+if shutil.which("browse"):   # the user's own Chrome, through the browse extension (docs/opencode.md, "Your own Chrome")
+    entries["browse"] = {"type": "local", "command": ["browse", "mcp"], "enabled": True}
+if any(data.get("mcp", {}).get(name) != entry for name, entry in entries.items()):
+    data.setdefault("mcp", {}).update(entries)
     home.mkdir(parents=True, exist_ok=True)
     if path.exists():
         shutil.copy2(path, path.with_name(f"{path.name}.bak-agent-tower-{time.strftime('%Y%m%d-%H%M%S')}"))
@@ -106,6 +110,24 @@ rm -f "$chrome_profile"/Singleton*
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --remote-allow-origins='*' \
   --user-data-dir="$chrome_profile" --password-store=basic --no-first-run --no-default-browser-check \
   --window-position=0,0 --window-size="${screen/x/,}" --start-maximized >/dev/null 2>&1 &
+
+# browse's relay (docs/opencode.md, "Your own Chrome"): the browse extension in the user's own Chrome connects to it on
+# port 19988, which the host publishes and puts on the tailnet. It listens on every address of the container, as
+# Docker's port mapping needs; a browser gets in only with a pairing code from `browse pair`. TOWER_BROWSE=off: not
+# started (OpenCode's browse tools then start a relay for this container only).
+if command -v browse >/dev/null && [ "${TOWER_BROWSE:-on}" != off ]; then
+  python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/browse/config.json" <<'PY' || log "browse settings failed"
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
+if data.get("hostname") != "0.0.0.0":
+    data["hostname"] = "0.0.0.0"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+PY
+  "$app/run-forever.sh" browse browse serve >"$HOME/.local/share/agent-tower/browse.log" 2>&1 &
+fi
 
 # tmux: the Tower dashboard and a shell. Sessions don't survive a container restart; Resume brings them back.
 if ! tmux has-session -t "=$session" 2>/dev/null; then

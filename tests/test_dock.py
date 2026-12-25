@@ -254,7 +254,7 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score", "panes"}
+    assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score", "panes", "browse"}
     # On a phone a panel replaces the chat ("drawer" stacked a second copy over it when opened from More).
     assert all(p["mobile"]["kind"] == "menu" for p in out["panels"].values())
     assert "Deploy window" in out["panels"]["questions"]["body"] and "Tonight" in out["panels"]["questions"]["body"]
@@ -264,7 +264,7 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
-    assert out["enabled"] == {"signin": False, "dagu": False, "score": False, "panes": False}   # only with something
+    assert out["enabled"] == {"signin": False, "dagu": False, "score": False, "panes": False, "browse": False}   # only with something
     assert out["pills"]["needs"] is None and out["pills"]["score"] is None
     for icon in ("question", "draft", "plan", "key", "flow", "score", "bell", "table"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()
@@ -399,3 +399,113 @@ def test_planning_is_off_by_default_and_the_plan_panel_turns_it_on_and_off(conn,
     monkeypatch.setenv("AGENT_TOWER_PLANNING", "1")   # the tower's default on: a session switched off stays off
     assert dock.state(conn, "s1")["planning"] is False
     assert not dock.act(conn, "s1", {"panel": "plan", "action": "pause"})["ok"]
+
+
+# ---------------------------------------------------------------- My Chrome (OpenCode Browse)
+
+FAKE_BROWSE = r'''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["BROWSE_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1:3] == ["status", "--json"]:
+    print(open(os.environ["BROWSE_STATUS"]).read())
+elif sys.argv[1] == "pair" and "--revoke" not in sys.argv:
+    print("Pairing code: AB12-CD34\nOpen the Extensions menu ...")
+    sys.exit(1)   # as browse does when nobody redeemed it within --wait-seconds
+'''
+
+
+@pytest.fixture
+def browse(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "browse"
+    exe.write_text(FAKE_BROWSE)
+    exe.chmod(0o755)
+    status = tmp_path / "status.json"
+    log = tmp_path / "browse.log"
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    monkeypatch.setenv("TOWER_BROWSE", "on")
+    monkeypatch.setenv("BROWSE_STATUS", str(status))
+    monkeypatch.setenv("BROWSE_LOG", str(log))
+    monkeypatch.setenv("TOWER_BROWSE_ADDRESS", "devbox.tail.ts.net:19981")
+
+    def set_status(connected, browsers=(), tabs=()):
+        status.write_text(json.dumps({"connected": connected, "extension": {
+            "connected": connected, "pairingState": "paired" if connected else "not-seen", "browsers": list(browsers)},
+            "tabs": list(tabs)}))
+    calls = lambda: [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+    return set_status, calls
+
+
+def test_my_chrome_is_offered_only_with_browse(conn, monkeypatch):
+    assert dock.state(conn, "s1")["browse"] is None   # TOWER_BROWSE=off (conftest), or no browse on PATH
+
+
+def test_my_chrome_pairs_shows_tabs_and_acts_through_browse(conn, tmp_path, browse):
+    set_status, calls = browse
+    set_status(False)
+    b = dock.state(conn, "s1", tmp_path)["browse"]
+    assert b["relay"] and not b["connected"] and b["pairing"] is None and b["address"] == "devbox.tail.ts.net:19981"
+    r = dock.act(conn, "s1", {"panel": "browse", "action": "pair"}, home=tmp_path)
+    assert r["ok"] and r["code"] == "AB12-CD34"
+    pairing = dock.state(conn, "s1", tmp_path)["browse"]["pairing"]
+    assert pairing["code"] == "AB12-CD34" and pairing["minutes"] == 10
+    # The code is used: a browser connects, and the code is no longer shown.
+    set_status(True, browsers=[{"id": "b1", "name": "Chrome 159"}], tabs=[
+        {"tab": 12, "title": "Amplitude", "url": "https://amplitude.com", "handoff": {"message": "Sign in, then Continue"}},
+        {"tab": "work-mail", "title": "Mail", "busy": True},
+        {"tab": 30, "title": "Sheets", "lent": True}])
+    b = dock.state(conn, "s1", tmp_path)["browse"]
+    assert b["connected"] and b["pairing"] is None and b["browsers"] == [{"id": "b1", "name": "Chrome 159", "connected": True}]
+    assert [(t["id"], t["lent"], t["handoff"]) for t in b["tabs"]] == [
+        ("12", False, "Sign in, then Continue"), ("work-mail", False, None), ("30", True, None)]
+    for action, item in (("show", "12"), ("takeback", "30"), ("unpair", "b1"), ("close", "all")):
+        assert dock.act(conn, "s1", {"panel": "browse", "action": action, "id": item}, home=tmp_path)["ok"]
+    ran = [c for c in calls() if c[:2] != ["status", "--json"]]
+    assert ran == [["pair", "--wait-seconds", "0"], ["show", "12"],
+                   ["tabs", "--json", json.dumps({"action": "close", "tab": "30"})], ["pair", "--revoke", "b1"],
+                   ["tabs", "--json", json.dumps({"action": "close", "tabs": ["12", "work-mail"]})]]   # never the lent one
+    # Nothing but ids reaches browse's command line.
+    assert not dock.act(conn, "s1", {"panel": "browse", "action": "show", "id": "--help"}, home=tmp_path)["ok"]
+    assert not dock.act(conn, "s1", {"panel": "browse", "action": "unpair", "id": 5}, home=tmp_path)["ok"]
+
+
+@needs_node
+def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_handoff(conn):
+    base = dock.state(conn, "ses_abc")
+    blank = {"relay": True, "connected": False, "browsers": [], "tabs": [], "pairing": None, "address": None,
+             "store": dock.BROWSE_STORE}
+    looks = {
+        "setup": blank,
+        "pairing": {**blank, "pairing": {"code": "AB12-CD34", "expires": 1798200000, "minutes": 7}, "address": "devbox:19981"},
+        "connected": {**blank, "connected": True, "browsers": [{"id": "b1", "name": "Chrome 159", "connected": True}],
+                      "tabs": [{"id": "12", "title": "Amplitude", "url": "", "lent": False, "busy": False,
+                                "handoff": "Sign in, then Continue"},
+                               {"id": "30", "title": "Sheets", "url": "", "lent": True, "busy": False, "handoff": None}]},
+    }
+    out = {}
+    for name, b in looks.items():
+        js = GUI % {"state": json.dumps({**base, "browse": b}), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        out[name] = json.loads(r.stdout)
+    assert "Pair my Chrome" in out["setup"]["panels"]["browse"]["body"] and "tailscale serve" in out["setup"]["panels"]["browse"]["body"]
+    assert out["setup"]["enabled"]["browse"] is True and out["setup"]["pills"]["browse"] is None
+    assert all(w in out["pairing"]["panels"]["browse"]["body"] for w in ("AB12-CD34", "devbox:19981", "valid for 7 more min"))
+    assert out["pairing"]["panels"]["browse"]["body"].count('"icon":"copy"') == 2   # the code and the address
+    body = out["connected"]["panels"]["browse"]["body"]
+    assert all(w in body for w in ("Chrome 159", "Unpair", "waiting for you", "Show", "Take back", "Close all"))
+    assert out["connected"]["pills"]["browse"]["label"] == "Your Chrome waits for you"
+    assert (SRC / "opencode2_gui/icons/globe.svg").exists()
+
+
+def test_my_chrome_takes_the_address_from_a_file_when_the_env_has_none(conn, tmp_path, browse, monkeypatch):
+    set_status, _ = browse
+    set_status(False)
+    monkeypatch.delenv("TOWER_BROWSE_ADDRESS")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] is None
+    (tmp_path / ".config/agent-tower").mkdir(parents=True)
+    (tmp_path / ".config/agent-tower/browse-address").write_text("box.tail.ts.net:19981\n")
+    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] == "box.tail.ts.net:19981"

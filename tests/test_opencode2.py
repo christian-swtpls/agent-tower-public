@@ -100,6 +100,13 @@ def test_the_config_is_written_once_and_then_the_users(tmp_path, monkeypatch):
     assert str(opencode2.PLUGIN) in (tmp_path / "two/config/plugins/agent-tower.js").read_text()
 
 
+def test_browse_is_one_of_the_towers_servers_when_it_is_installed(monkeypatch):
+    monkeypatch.setattr(opencode2.shutil, "which", lambda name: f"/usr/local/bin/{name}" if name == "browse" else None)
+    assert opencode2.servers()["browse"] == {"type": "local", "command": ["browse", "mcp"]}
+    monkeypatch.setattr(opencode2.shutil, "which", lambda name: None)
+    assert "browse" not in opencode2.servers()
+
+
 def test_the_claude_only_skills_are_the_plugins():
     plugin = (ROOT / "src/agent_tower/opencode_plugin.js").read_text()
     listed = re.search(r"CLAUDE_ONLY_SKILLS = \[(.*?)\]", plugin, re.S).group(1)

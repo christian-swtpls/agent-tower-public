@@ -61,6 +61,15 @@ RUN case "$(dpkg --print-architecture)" in arm64) arch=arm64 ;; *) arch=x64 ;; e
     && npm cache clean --force \
     && ln -s "/opt/opencode2/node_modules/@opencode/cli-linux-${arch}/bin/opencode" /usr/local/bin/opencode2 \
     && opencode2 --version
+# browse (OpenCode Browse): lets OpenCode drive a tab in the Chrome on the user's own computer, through the browse
+# extension there, which connects to the relay on port 19988 (docs/opencode.md, "Your own Chrome"). Pinned like
+# opencode, and only this platform's binary.
+ARG BROWSE_VERSION=0.5.2
+RUN case "$(dpkg --print-architecture)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac \
+    && npm install --prefix /opt/browse --no-fund --no-audit "@opencode/browse-linux-${arch}@${BROWSE_VERSION}" \
+    && npm cache clean --force \
+    && ln -s "/opt/browse/node_modules/@opencode/browse-linux-${arch}/bin/browse" /usr/local/bin/browse \
+    && OPENCODE_BROWSER_AUTO_UPDATE=off HOME=/tmp browse version && rm -rf /tmp/.config /tmp/.local /tmp/.cache
 
 # Dagu (GPL-3.0, https://github.com/dagucloud/dagu), unchanged: the workflows beside a session. Pinned with its checksums:
 # the panel relies on details of its page (docs/dagu.md), so try a new version there first.
@@ -119,11 +128,11 @@ ENV HOME=/home/user PATH=/opt/agent-tower/bin:/home/user/.local/bin:/usr/local/b
     TOWER_PORT=8080 TOWER_SESSION=main DISPLAY=:99 \
     BROWSER=tower-link GH_BROWSER=tower-link \
     AGENT_TOWER_DAGU_URL=http://127.0.0.1:18095/apps/18095 \
-    OPENCODE_DISABLE_AUTOUPDATE=1 DISABLE_AUTOUPDATER=1
-# ^ opencode would update itself in place; the image pins its version (OPENCODE_VERSION) instead.
+    OPENCODE_DISABLE_AUTOUPDATE=1 DISABLE_AUTOUPDATER=1 OPENCODE_BROWSER_AUTO_UPDATE=off
+# ^ opencode and browse would update themselves in place; the image pins their versions instead.
 #   Claude Code is root's, in /usr/local, so its updater can't replace it as `user`: with a Node of the user's own on
 #   PATH (~/.local/bin/npm) it ran `npm install -g` into that Node's prefix on every check, in every session, and the
 #   `claude` on PATH never changed (one core for ~15 s per session, again and again). A new image brings a new Claude.
-EXPOSE 8080
+EXPOSE 8080 19988
 VOLUME /home/user
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/agent-tower/docker/entrypoint.sh"]

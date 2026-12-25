@@ -129,6 +129,8 @@ def servers() -> dict:
     if shutil.which("chrome-devtools-mcp"):
         found["chrome-devtools"] = {"type": "local", "codemode": False,
                                     "command": ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"]}
+    if shutil.which("browse"):   # the user's own Chrome, through the browse extension (docs/opencode.md, "Your own Chrome")
+        found["browse"] = {"type": "local", "command": ["browse", "mcp"]}
     return found
 
 
