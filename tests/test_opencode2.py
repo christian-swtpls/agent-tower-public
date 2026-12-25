@@ -99,6 +99,32 @@ def test_the_config_is_written_once_and_then_the_users(tmp_path, monkeypatch):
     assert str(opencode2.PLUGIN) in (tmp_path / "two/config/plugins/agent-tower.js").read_text()
 
 
+def test_the_claude_only_skills_are_the_plugins():
+    plugin = (ROOT / "src/agent_tower/opencode_plugin.js").read_text()
+    listed = re.search(r"CLAUDE_ONLY_SKILLS = \[(.*?)\]", plugin, re.S).group(1)
+    assert set(re.findall(r'"([^"]+)"', listed)) == opencode2.CLAUDE_ONLY_SKILLS
+
+
+def test_every_skill_gets_a_slash_command_as_in_claude_code(tmp_path):
+    skills = tmp_path / ".claude/skills"
+    for name, front in {"questions": "name: questions\ndescription: Send the user every open decision. Use when x.",
+                        "morning": "description: claude.ai only", "plain": "name: plain", "mine": "description: m",
+                        "Bad Name": "description: b"}.items():
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(f"---\n{front}\n---\nbody\n")
+    commands = tmp_path / "two/config/commands"
+    commands.mkdir(parents=True)
+    (commands / "mine.md").write_text("my own\n")
+    opencode2.prepare()
+    assert sorted(p.name for p in commands.iterdir()) == ["mine.md", "plain.md", "questions.md"]
+    text = (commands / "questions.md").read_text()
+    assert 'description: "Send the user every open decision."' in text and "`questions` skill" in text
+    assert "description" not in (commands / "plain.md").read_text() and (commands / "mine.md").read_text() == "my own\n"
+    shutil.rmtree(skills / "plain")
+    opencode2.prepare()   # its skill is gone: so is our command
+    assert sorted(p.name for p in commands.iterdir()) == ["mine.md", "questions.md"]
+
+
 def test_the_first_start_copies_1xs_sessions_and_leaves_them_alone(tmp_path):
     old = tmp_path / "data/opencode/opencode.db"
     old.parent.mkdir(parents=True)
