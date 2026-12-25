@@ -195,7 +195,7 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 |---|---|---|---|
 | Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss. The tab closes itself once the open set is answered or dismissed, wherever (`Layout.ClosePanel`; not after a failed delivery) | always | "3 questions for you" (red: not delivered) |
 | Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
-| Plan | the side-plan steps | always | "Plan 1/5" (red: a step blocked), or the "Needs you" pill opens it |
+| Plan | the side-plan steps, else the steps made up from its status reports | always | "Plan 1/5" (red: a step blocked) only for a list the agent sent, or the "Needs you" pill opens it |
 | Sign-in | `agent-tower qr`'s @signin: the page, its QR code for a phone (text in half blocks, light on the dark panel: OpenCode's dock shows no images; `dock.qr_lines`, left out where the panel is too narrow to scan), its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
 | Dagu | the session's runs step by step (state, time, last time, what is still to come), a step's last 40 output lines on a click, a plain question or approval answered with Yes / No (stops the run, second tap), Stop run, a link to Dagu's page, Put away an ended run; a question with fields to fill in stays in Dagu (`dagu.detail`, kept on disk once the run ended) | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
 | Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |

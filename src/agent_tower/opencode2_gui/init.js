@@ -593,7 +593,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // The plan and the side panes: on a phone the chat hides OpenCode's More menu, so without a pill they can't be found.
     { id: "plan", order: 7, panel: "plan", make: (d) => {
       const p = d.plan
-      if (!p?.total || PILLS[0].make(d)) return null   // "Needs you" opens it
+      // only a list the agent sent (side-plan): the one made up from its status reports is in the Plan panel, not a pill
+      if (!p?.total || p.revision == null || PILLS[0].make(d)) return null   // "Needs you" opens it
       return { full: `Plan ${p.done}/${p.total}`, phone: `Plan ${p.done}/${p.total}`, short: `${p.done}/${p.total}`,
         title: `Plan: ${p.done} of ${p.total} steps done`, tone: p.worst === "blocked" ? "danger" : undefined, icon: "plan" }
     } },
