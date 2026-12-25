@@ -267,13 +267,142 @@ def _dagu(home: Path, key: str) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- My Chrome (OpenCode Browse)
+# The Chrome on the user's own computer, through the browse extension there and browse's relay in the tower
+# (docs/opencode.md, "Your own Chrome"). One relay for the whole tower, so every session's panel shows the same.
+
+BROWSE_STORE = "https://chromewebstore.google.com/detail/opencode-browse/mfnicocicmmlkpjnaffgihfjhdgjkdjg"
+BROWSE_CODE_S = 600            # `browse pair`: a code works once, within 10 minutes
+BROWSE_CODE = re.compile(r"Pairing code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})")
+BROWSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")   # a tab's or browser's id, as browse prints them
+BROWSE_TABS = 20
+
+
+def _browse_bin() -> str | None:
+    import shutil
+    if os.environ.get("TOWER_BROWSE", "on") == "off":
+        return None
+    return shutil.which("browse")
+
+
+def _browse_run(*args: str, timeout: float = 5) -> tuple[int, str]:
+    import subprocess
+    exe = _browse_bin()
+    if not exe:
+        return 127, ""
+    try:
+        done = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "OPENCODE_BROWSER_AUTO_UPDATE": "off", "OPENCODE_BROWSER_NO_OPEN": "1"})
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return done.returncode, done.stdout + done.stderr
+
+
+def _pairing_file(home: Path) -> Path:
+    return Path(home) / "browse-pairing.json"
+
+
+def _short(text, limit: int = 120) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+def _browse(home: Path | None) -> dict | None:
+    """What the My Chrome panel shows: is the relay up, which browsers are connected, the agents' tabs and the ones the
+    user lent, and a pairing code still in force. None without browse (the panel isn't offered)."""
+    if not _browse_bin():
+        return None
+    code, out = _browse_run("status", "--json")
+    try:
+        status = json.loads(out) if code == 0 else None
+    except ValueError:
+        status = None
+    if not isinstance(status, dict):
+        return {"relay": False, "connected": False, "browsers": [], "tabs": [], "pairing": None,
+                "address": os.environ.get("TOWER_BROWSE_ADDRESS") or None, "store": BROWSE_STORE}
+    ext = status.get("extension") if isinstance(status.get("extension"), dict) else {}
+    browsers = []
+    for b in ext.get("browsers") or []:
+        if isinstance(b, dict):
+            bid = str(b.get("id") or b.get("name") or "")
+            browsers.append({"id": bid if BROWSE_ID.fullmatch(bid) else "",
+                             "name": _short(b.get("name") or b.get("browser") or b.get("profile") or bid or "Browser", 60),
+                             "connected": b.get("connected") is not False})
+    tabs = []
+    for t in (status.get("tabs") or [])[:BROWSE_TABS]:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("tab") if t.get("tab") is not None else t.get("id", ""))
+        handoff = t.get("handoff")
+        tabs.append({"id": tid if BROWSE_ID.fullmatch(tid) else "", "title": _short(t.get("title") or t.get("url") or "Tab", 80),
+                     "url": _short(t.get("url"), 200), "lent": bool(t.get("lent")), "busy": bool(t.get("busy")),
+                     "handoff": _short(handoff.get("message") if isinstance(handoff, dict) else handoff, 200) or None
+                     if handoff else None})
+    connected = bool(ext.get("connected") or ext.get("browserConnected") or status.get("connected"))
+    pairing = None
+    try:
+        saved = json.loads(_pairing_file(home).read_text()) if home else None
+        # until it expires, or a browser more than when it was made has connected (it was used)
+        if isinstance(saved, dict) and saved.get("expires", 0) > time.time() and len(browsers) <= saved.get("was", 0):
+            pairing = {"code": saved["code"], "expires": int(saved["expires"])}
+    except (OSError, ValueError, KeyError):
+        pass
+    return {"relay": True, "connected": connected, "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
+            "browsers": browsers, "tabs": tabs, "pairing": pairing,
+            "address": os.environ.get("TOWER_BROWSE_ADDRESS") or None, "store": BROWSE_STORE}
+
+
+def browse_act(home: Path | None, action: dict) -> dict:
+    """The My Chrome panel's buttons: pair (a one-time code), cancel (forget it here), show (bring a tab that waits for
+    the user to the front), close (an agent tab, or all of them), takeback (a lent tab goes back to the user, which
+    is what closing it does) and unpair (a browser)."""
+    what = action.get("action")
+    if not _browse_bin():
+        return {"ok": False, "text": "browse isn't installed in this tower."}
+    if what == "pair":
+        code, out = _browse_run("pair", "--wait-seconds", "0")
+        found = BROWSE_CODE.search(out)
+        if not found:
+            return {"ok": False, "text": _short(out, 200) or "browse didn't give a pairing code."}
+        was = len((_browse(None) or {}).get("browsers") or [])
+        if home:
+            path = _pairing_file(home)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"code": found.group(1), "expires": time.time() + BROWSE_CODE_S, "was": was}))
+        return {"ok": True, "text": "Enter the code in the extension.", "code": found.group(1)}
+    if what == "cancel":
+        if home:
+            _pairing_file(home).unlink(missing_ok=True)
+        return {"ok": True, "text": "Code put away (it expires by itself)."}
+    target = action.get("id")
+    if what == "close" and target == "all":
+        ids = [t["id"] for t in (_browse(home) or {}).get("tabs", []) if t["id"] and not t["lent"]]
+        if not ids:
+            return {"ok": True, "text": "No agent tabs open."}
+        code, out = _browse_run("tabs", "--json", json.dumps({"action": "close", "tabs": ids}))
+        return {"ok": code == 0, "text": "Agent tabs closed." if code == 0 else _short(out, 200)}
+    if not isinstance(target, str) or not BROWSE_ID.fullmatch(target):
+        return {"ok": False, "text": "Unknown tab or browser."}
+    if what == "show":
+        code, out = _browse_run("show", target)
+        return {"ok": code == 0, "text": "Brought to the front in your Chrome." if code == 0 else _short(out, 200)}
+    if what in ("close", "takeback"):
+        code, out = _browse_run("tabs", "--json", json.dumps({"action": "close", "tab": target}))
+        done = "Given back to you." if what == "takeback" else "Tab closed."
+        return {"ok": code == 0, "text": done if code == 0 else _short(out, 200)}
+    if what == "unpair":
+        code, out = _browse_run("pair", "--revoke", target)
+        return {"ok": code == 0, "text": "Unpaired." if code == 0 else _short(out, 200)}
+    return {"ok": False, "text": "Unknown action."}
+
+
 def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     pane = _pane(conn, key)
     asking, signins, mirrors = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
            "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
-           "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors}
+           "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors,
+           "browse": _browse(home)}
     # The page redraws only when this changes.
     out["version"] = hashlib.sha1(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return out
@@ -289,6 +418,8 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: P
         return dagu_act(conn, home, key, action) if home else {"ok": False, "text": "Unknown action."}
     if panel == "plan":
         return plan_act(conn, key, what)
+    if panel == "browse":
+        return browse_act(home, action)
     if type(item) is not int or item < 1:
         return {"ok": False, "text": "Unknown item."}
     if panel == "questions":

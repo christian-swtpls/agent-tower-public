@@ -44,7 +44,38 @@ the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub logi
   that has `read:packages`. Most updates don't need a new image: `docker exec <tower> tower-update vX` swaps the tower
   code in place and running sessions survive. Releasing: [docs/releasing.md](docs/releasing.md).
 - On an EC2 host, block the instance role for towers that shouldn't have it (see the network note in `compose.yaml`).
+- **Your own Chrome for OpenCode** (optional; [below](#your-own-chrome-for-opencode)).
 - Plan and later phases (sandboxed tabs, a Chrome per sandbox): [docs/docker-plan.md](docs/docker-plan.md).
+
+### Your own Chrome for OpenCode
+
+Agents in the tower drive the tower's own Chrome (the 🌐 tab). OpenCode sessions can also drive a tab in the Chrome
+on your own computer, the one the tower page is open in, as Claude does with Claude in Chrome. It goes through
+[OpenCode Browse](https://chromewebstore.google.com/detail/opencode-browse/mfnicocicmmlkpjnaffgihfjhdgjkdjg): the
+extension in your Chrome connects to `browse`'s relay in the tower, and OpenCode gets its tools (`browse_navigate`,
+`browse_snapshot`, `browse_click`, `browse_handoff`, …). The extension connects out to the tower, so your computer
+opens no port; the tower publishes one, and your tailnet carries it.
+
+```
+your Chrome ── browse extension ── ws:// over your tailnet ── host :19981 ── container :19988 ── browse relay ── OpenCode
+```
+
+Once per tower:
+
+1. **Publish the relay's port** on the host's 127.0.0.1 (the compose files do: `127.0.0.1:19981:19988` for `work`,
+   19982 for a second tower), and recreate the container: `docker compose up -d`.
+2. **Put it on your tailnet**, on the host: `tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981`. Only your
+   tailnet reaches it; WireGuard encrypts it, as browse's own connection is plain `ws://`.
+3. **Add the extension** to your Chrome from the Chrome Web Store link above.
+4. **Pair it:** in the tower's shell tab run `browse pair` (or ask an OpenCode session to). It prints a one-time code
+   (10 minutes). In the extension: Extensions menu → browse → Options → *Pair with a code*, enter the code and the
+   address `<host's tailnet name>:19981`, then Connect. `browse pair --list` shows paired browsers, `browse pair
+   --revoke <browser>` unpairs one.
+
+Then ask an OpenCode tab to "open … in my browser". Its tabs go into one group in your Chrome and close after 10 idle
+minutes; click the extension's toolbar button on a tab of yours to lend it to the agent (click again to take it back);
+logins and 2FA are handed back to you. `browse status` in the tower shows the relay and the connected browser.
+`TOWER_BROWSE=off` in the tower's env file keeps the relay from starting. More: `docs/opencode.md`, "Your own Chrome".
 
 ## Install
 

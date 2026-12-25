@@ -20,14 +20,15 @@ services:
     <<: *tower
     hostname: work
     env_file: docker/work.env
-    ports: ["127.0.0.1:8081:8080"]
+    # 8080: the page. 19988: browse's relay, for OpenCode in your own Chrome (README, "Your own Chrome for OpenCode").
+    ports: ["127.0.0.1:8081:8080", "127.0.0.1:19981:19988"]
     volumes: ["work-home:/home/user"]
 
   # research:
   #   <<: *tower
   #   hostname: research
   #   env_file: docker/research.env
-  #   ports: ["127.0.0.1:8082:8080"]
+  #   ports: ["127.0.0.1:8082:8080", "127.0.0.1:19982:19988"]
   #   volumes: ["research-home:/home/user"]
 
 # Its own network, so a host firewall rule can single the towers out. On an EC2 host, keep them away from the

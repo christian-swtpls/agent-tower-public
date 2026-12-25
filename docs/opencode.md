@@ -327,6 +327,29 @@ These servers support neither dynamic client registration nor CIMD, so OpenCode 
 - **Tabs that were already open** run their own servers and keep "needs authentication" until they reconnect once:
   `/mcps` → connect, or `POST /api/experimental/mcp/<server>/connect` on each tab's server. New tabs connect by themselves.
 
+### Your own Chrome (OpenCode Browse)
+
+Claude drives the Chrome on the user's own computer through Claude in Chrome, whose tools are Claude Code's and go
+through the user's Claude account, so OpenCode can't use them (the `chrome-browser` skill is in `CLAUDE_ONLY_SKILLS`).
+OpenCode gets the same through OpenCode Browse: a `browse` binary in the tower and its extension in the user's Chrome.
+Setup steps: README, "Your own Chrome for OpenCode".
+
+- **Who connects to whom:** the extension opens `ws://<host>:<port>/extension` to browse's relay and keeps it open;
+  the relay sends it the agents' commands (CDP through `chrome.debugger`). The address it takes is `host:port` only:
+  no `wss://`, no path, so it can't go through the tower's page address and Caddy. Hence its own port, 19988 in the
+  container, published by the host on 127.0.0.1 and put on the tailnet with `tailscale serve --tcp` (checked on 0.5.2).
+- **Pairing:** the relay listens on every address of the container (`hostname: 0.0.0.0` in `~/.config/browse/
+  config.json`, which entrypoint.sh sets; Docker's port mapping arrives from the bridge, not 127.0.0.1). A browser gets
+  in only with a one-time code from `browse pair`; it keeps a credential after that. Too many wrong codes lock pairing.
+- **The relay** runs as a service from entrypoint.sh (`browse serve`, log in `~/.local/share/agent-tower/browse.log`),
+  so the extension finds it before any agent has started; OpenCode's `browse mcp` uses that relay. State lives in the
+  volume (`~/.config/browse`, `~/.local/share/browse`, `~/.local/state/browse`), so pairings survive a new image.
+- **Which agents:** OpenCode only, 2 (`opencode2.servers`) and 1.x (entrypoint.sh's opencode.json merge). Claude
+  keeps Claude in Chrome. browse's own `browse install` isn't run: it would edit every agent's config and install a
+  self-updating copy; the image pins `BROWSE_VERSION` and sets `OPENCODE_BROWSER_AUTO_UPDATE=off`.
+- **Not the shared Chrome:** browse never touches the tower's Chrome, so the Tower's tab owners, tab cap and Chrome
+  guard don't apply to it; its own rules do (one tab group, idle tabs closed after 10 minutes).
+
 ## Gaps (not done here)
 
 - **Subscription usage** in Tower control: Claude and Codex only.

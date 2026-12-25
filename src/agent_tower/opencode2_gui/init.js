@@ -513,6 +513,96 @@ module.exports = plugin.defineWindow((ctx) => {
     }))
   }
 
+  // ---------------------------------------------------------------- My Chrome (OpenCode Browse)
+
+  // The Chrome on the user's own computer: the browse extension there connects to browse's relay in the tower
+  // (docs/opencode.md, "Your own Chrome"). Not set up: the steps and Pair. Pairing: the code and the address to enter.
+  // Connected: the browsers, the agents' tabs (one waiting for the user first) and the tabs the user lent.
+  let bNote = "", bBusy = ""
+  async function browseAct(sid, action, id) {
+    bBusy = `${action}:${id ?? ""}`
+    changed.Fire()
+    const answer = await act(sid, { panel: "browse", action, id })
+    bBusy = ""
+    bNote = answer.text || ""
+    changed.Fire()
+  }
+  const hhmm = (s) => { const d = new Date(s * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  const STATE = (b) => !b.relay ? ["relay not running", "status-danger"] : b.connected ? ["connected", "status-success"]
+    : b.pairing ? ["waiting for your Chrome", "status-warning"] : ["not connected", "status-danger"]
+  const btn = (sid, key, text, action, id, variant = "outline") => ui.button({ key, text, size: "small", variant,
+    loading: bBusy === `${action}:${id ?? ""}`, onPress: () => browseAct(sid, action, id) })
+  const ADDRESS_HINT = "<host's tailnet name>:<published port, 19981 for the first tower>"
+
+  function browseView(sid, e) {
+    const b = e?.data?.browse
+    if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
+    if (!b) return ui.col(COL, [ui.text("browse isn't installed in this tower.", WEAK)])
+    const [word, tone] = STATE(b)
+    const head = ui.row({ gap: 8, w: "full" }, [
+      ui.text("Your Chrome", H, { grow: 1 }),
+      ui.text(word, { size: 12, weight: "semibold", color: tone }),
+    ])
+    const note = bNote ? ui.text(bNote, WEAK) : null
+    if (b.pairing) {
+      return ui.col(COL, [head,
+        ui.col(CARD, [
+          ui.text("Enter these in the extension", H),
+          ui.text("Extensions menu → browse → Options → Pair with a code", WEAK),
+          ui.text(b.pairing.code, { size: 24, weight: "semibold", mono: true, selectable: true }),
+          ui.text(`One use, valid until ${hhmm(b.pairing.expires)}`, WEAK),
+          ui.text("Relay address", { size: 12, weight: "semibold", color: "text-weak" }),
+          ui.text(b.address || ADDRESS_HINT, { size: 13, mono: true, selectable: true, wrap: true, shrink: true }),
+          b.address ? null : ui.text("Set TOWER_BROWSE_ADDRESS in the tower's env file to show it here.", WEAK),
+        ].filter(Boolean)),
+        ui.row(ROW, [btn(sid, "bnew", "New code", "pair"), btn(sid, "bcancel", "Cancel", "cancel", undefined, "ghost")]),
+        note,
+      ].filter(Boolean))
+    }
+    if (!b.connected) {
+      const step = (n, done, title, rest) => ui.row({ gap: 8, w: "full" }, { key: `bs${n}` }, [
+        ui.text(done ? "✓" : `${n}`, { size: 13, weight: "semibold", color: done ? "status-success" : "text-weak", w: 14 }),
+        ui.col({ gap: 3, grow: 1, shrink: true }, [ui.text(title, BODY), ...rest]),
+      ])
+      return ui.col(COL, [head,
+        ui.text("Lets this session open and drive tabs in the Chrome on your own computer. Logins stay yours: the agent hands them back to you.", WEAK),
+        ui.col(CARD, [
+          ui.text("Setup, once per tower", { size: 12, weight: "semibold", color: "text-weak" }),
+          step(1, b.relay, "Relay running in the tower", [ui.text(b.relay ? "port 19988 in the container" : "start it: the tower's TOWER_BROWSE is off, or browse failed", WEAK)]),
+          step(2, false, "Reachable on your tailnet", [ui.text("on the host: tailscale serve --bg --tcp 19981 tcp://127.0.0.1:19981", { size: 12, mono: true, selectable: true, wrap: true, shrink: true, color: "text-weak" })]),
+          step(3, false, "browse extension in your Chrome", [ui.button({ key: "bstore", text: "Open Chrome Web Store ↗", size: "small", variant: "outline", onPress: () => openWeb(b.store) })]),
+          step(4, false, "Pair it", [btn(sid, "bpair", "Pair my Chrome", "pair", undefined, "primary")]),
+        ]),
+        note,
+      ].filter(Boolean))
+    }
+    const agentTabs = b.tabs.filter((t) => !t.lent), lent = b.tabs.filter((t) => t.lent)
+    const tabRow = (t, extra) => ui.col({ gap: 3, w: "full" }, { key: `bt${t.id}` }, [
+      ui.row({ gap: 8, w: "full" }, [
+        ui.text(t.title, BODY, { grow: 1, truncate: true }),
+        t.handoff ? ui.text("waiting for you", { size: 12, weight: "semibold", color: "status-warning" })
+          : t.busy ? ui.text("agent working", { size: 12, color: "text-interactive" }) : null,
+        extra,
+      ].filter(Boolean)),
+      t.handoff ? ui.row({ gap: 8, w: "full" }, [ui.text(t.handoff, WEAK, { grow: 1 }), t.id ? btn(sid, `bshow${t.id}`, "Show", "show", t.id) : null].filter(Boolean)) : null,
+    ].filter(Boolean))
+    return ui.col(COL, [head,
+      ui.col(CARD, b.browsers.length ? b.browsers.map((br) => ui.row({ gap: 8, w: "full" }, { key: `bb${br.id || br.name}` }, [
+        ui.text(br.name, BODY, { grow: 1 }),
+        br.id ? btn(sid, `bun${br.id}`, "Unpair", "unpair", br.id, "ghost") : null,
+      ].filter(Boolean))) : [ui.text("Connected", BODY)]),
+      ui.text("Agent tabs in your Chrome", { size: 12, weight: "semibold", color: "text-weak" }),
+      ui.col(CARD, agentTabs.length ? [
+        ...[...agentTabs].sort((x, y) => Boolean(y.handoff) - Boolean(x.handoff)).map((t) => tabRow(t, null)),
+        ui.row({ gap: 8, w: "full" }, [ui.text("Idle tabs close after 10 min", WEAK, { grow: 1 }), btn(sid, "ball", "Close all", "close", "all")]),
+      ] : [ui.text("None open. Ask: \"open … in my browser\".", WEAK)]),
+      lent.length ? ui.text("Tabs you lent (toolbar button on)", { size: 12, weight: "semibold", color: "text-weak" }) : null,
+      lent.length ? ui.col(CARD, lent.map((t) => tabRow(t, t.id ? btn(sid, `bback${t.id}`, "Take back", "takeback", t.id) : null))) : null,
+      btn(sid, "bpair2", "Pair another browser", "pair", undefined, "ghost"),
+      note,
+    ].filter(Boolean))
+  }
+
   // ---------------------------------------------------------------- Panels and pills
 
   const editorsOf = (id) => id === "questions" ? fields : id === "drafts" ? draftFields : id === "signin" ? [...codeFields.values()] : []
@@ -558,6 +648,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const list = stateOf(sid)?.data?.panes ?? []
     return list.length === 1 ? list[0].title : "Side panes"
   })
+  panel("browse", "My Chrome", "globe", 8, browseView, (d) => d.browse)
 
   const open = (id) => Layout.OpenPanel(id)
   const narrow = () => { try { return Boolean(Layout.Narrow?.()) } catch { return false } }   // a phone
@@ -612,6 +703,12 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!p?.total || PILLS[0].make(d)) return null   // "Needs you" opens it
       return { full: `Plan ${p.done}/${p.total}`, phone: `Plan ${p.done}/${p.total}`, short: `${p.done}/${p.total}`,
         title: `Plan: ${p.done} of ${p.total} steps done`, tone: p.worst === "blocked" ? "danger" : undefined, icon: "plan" }
+    } },
+    // A tab in the user's own Chrome waits for them (a login, a passkey): browse's handoff.
+    { id: "browse", order: 2, panel: "browse", make: (d) => {
+      const n = (d.browse?.tabs ?? []).filter((t) => t.handoff).length
+      return n ? { full: "Your Chrome waits for you", phone: "Chrome", short: "!", title: "A tab in your Chrome waits for you",
+        tone: "warning", icon: "globe" } : null
     } },
     { id: "panes", order: 8, panel: "panes", make: (d) => {
       const list = d.panes ?? []
