@@ -218,6 +218,105 @@ def dismiss(conn: sqlite3.Connection, own: sqlite3.Connection, panel: int) -> di
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- one run, step by step (OpenCode's dock, dock.py)
+
+DONE = ("succeeded", "skipped", "partially_succeeded")
+LOG_LINES = 40
+
+
+def _secs(node: dict) -> float | None:
+    """How long a step took, or has taken so far."""
+    start = _when(node.get("startedAt"))
+    if not start:
+        return None
+    end = _when(node.get("finishedAt")) or (time.time() if node.get("statusLabel") in ("running", "waiting") else 0)
+    return round(end - start, 1) if end >= start else None
+
+
+def _human(step: dict) -> bool:
+    return bool(step.get("humanTask") or step.get("approval"))
+
+
+def _first(params: str) -> str:
+    return next(iter((params or "").split()), "")
+
+
+def last_times(dag: str, run: str, params: str, began: float) -> dict[str, float]:
+    """Step name -> how long it took last time: earlier runs of the workflow, first those with the same first input (as
+    the HTML panel). A step that never got through has none; one that waits for a person says nothing by its time."""
+    runs = [r for r in api(f"/dags/{urllib.parse.quote(dag)}/dag-runs").get("dagRuns") or []
+            if r.get("dagRunId") != run and r.get("finishedAt") and (not began or _when(r["finishedAt"]) <= began)]
+    runs.sort(key=lambda r: (_first(r.get("params")) != _first(params), -_when(r.get("finishedAt"))))
+    found: dict[str, float] = {}
+    for r in runs:
+        for n in r.get("nodes") or []:
+            name = n["step"].get("name") or n["step"].get("id")
+            took = _secs(n)
+            if n.get("statusLabel") in ("succeeded", "partially_succeeded") and took is not None and not _human(n["step"]):
+                found.setdefault(name, took)
+    return found
+
+
+def detail(home, dag: str, run: str) -> dict:
+    """The run for the dock: every step with its state, its time and last time, in Dagu's order (what has not started is
+    still to come), and the question of the step that waits. A run that ended is kept in a file: it no longer changes."""
+    keep = Path(home) / "dagu-runs" / f"{hashlib.sha256(f'{dag}/{run}'.encode()).hexdigest()[:20]}.json"
+    try:
+        return json.loads(keep.read_text())
+    except (OSError, ValueError):
+        pass
+    details = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"]
+    nodes = details.get("nodes") or []
+    began = min((_when(n.get("startedAt")) for n in nodes if n.get("startedAt")), default=0)
+    past_file = keep.with_suffix(".last")
+    try:
+        past = json.loads(past_file.read_text())
+    except (OSError, ValueError):
+        past = last_times(dag, run, details.get("params") or "", began)
+        past_file.parent.mkdir(parents=True, exist_ok=True)
+        past_file.write_text(json.dumps(past))
+    steps, question = [], None
+    for n in nodes:
+        step, state = n["step"], n.get("statusLabel") or "not_started"
+        name = step.get("name") or step.get("id")
+        steps.append({"id": step.get("id") or name, "name": name, "state": state, "took": _secs(n),
+                      "last": past.get(name), "asks": _human(step)})
+        if state == "waiting" and question is None:
+            task = step.get("humanTask") or {}
+            question = {"step": step.get("id") or name, "name": name,
+                        "prompt": task.get("prompt") or (step.get("approval") or {}).get("prompt") or f"{name} waits for you.",
+                        # a task or approval with fields to fill in is answered in Dagu's page; a plain one here
+                        "plain": not task.get("form") and not any((step.get("approval") or {}).get(k)
+                                                                  for k in ("input", "inputs", "required", "form")),
+                        "kind": "task" if step.get("humanTask") else "approval",
+                        # Dagu takes the answer only once nothing else in the run runs
+                        "ready": details.get("statusLabel") == "waiting"}
+    out = {"steps": steps, "question": question, "params": details.get("params") or ""}
+    if details.get("statusLabel") in ENDED:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_text(json.dumps(out))
+        past_file.unlink(missing_ok=True)
+    return out
+
+
+def step_log(dag: str, run: str, step: str, lines: int = LOG_LINES) -> str:
+    """The last lines of a step's output."""
+    answer = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}/steps/{urllib.parse.quote(step)}/log"
+                 f"?tail={lines}")
+    return str(answer.get("content") or "")
+
+
+def answer(dag: str, run: str, step: str, kind: str = "task") -> None:
+    """The user's OK to a plain question (a human task or an approval without fields): the run goes on."""
+    where = f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}"
+    api(f"{where}/steps/{urllib.parse.quote(step)}/approve" if kind == "approval"
+        else f"{where}/human-tasks/{urllib.parse.quote(step)}/complete", {})
+
+
+def stop(dag: str, run: str) -> None:
+    api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}/stop", {})
+
+
 def name_of(dag: str, params: str) -> str:
     """What tells this run from others of its workflow: "deploy-extension EXT=map"."""
     first = next(iter((params or "").split()), "")

@@ -197,7 +197,7 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 | Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
 | Plan | the side-plan steps | always | "Plan 1/5" (red: a step blocked), or the "Needs you" pill opens it |
 | Sign-in | `agent-tower qr`'s @signin: the page, its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
-| Dagu | the session's runs, step and state, a link to Dagu's page, Put away an ended run; approving stays in Dagu | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
+| Dagu | the session's runs step by step (state, time, last time, what is still to come), a step's last 40 output lines on a click, a plain question or approval answered with Yes / No (stops the run, second tap), Stop run, a link to Dagu's page, Put away an ended run; a question with fields to fill in stays in Dagu (`dagu.detail`, kept on disk once the run ended) | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
 | Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
 | (pane's title, e.g. Experiment) | a tmux pane of the tab marked `tmux set -p @dock_title TITLE` (the experiment-pane skill does), mirrored with its colours, fitted to the width | while one is marked | its title |
 

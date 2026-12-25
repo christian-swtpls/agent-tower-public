@@ -10,7 +10,8 @@ it calls the Tower's server plugin (opencode2_plugin.js) through OpenCode's RPC,
       {"panel": "questions", "action": "send", "id": 12, "answers": [...]}   also resend, dismiss
       {"panel": "drafts", "action": "stage", "id": 7, "text": "..."}          also shorten, done
       {"panel": "signin", "action": "paste", "pane": "%3", "text": "CODE"}    also cancel
-      {"panel": "dagu", "action": "dismiss", "id": 4}
+      {"panel": "dagu", "action": "dismiss", "id": 4}                         also log (+ "step": name), answer
+                                                                              (+ "step": id), stop
 
 A state call also marks the session as shown in the dock (seen()): the browser then leaves out its own HTML panels and
 pills for that tab, which would show the same things twice. A page without the plugin enabled never asks, so it keeps
@@ -229,8 +230,18 @@ def _dagu(home: Path, key: str) -> list[dict]:
         runs = dagu.by_session(home).get(key) or []
     except (sqlite3.Error, OSError):
         return []
-    return [{"id": r["id"], "name": dagu.name_of(r["dag"], r["params"]), "state": r["state"], "done": r["done"],
-             "total": r["total"], "step": r["step"], "path": r["path"], "ended": r["state"] in dagu.ENDED} for r in runs]
+    out = []
+    for r in runs:
+        row = {"id": r["id"], "name": dagu.name_of(r["dag"], r["params"]), "state": r["state"], "done": r["done"],
+               "total": r["total"], "step": r["step"], "path": r["path"],
+               "ended": r["state"] in dagu.ENDED, "steps": [], "question": None}
+        if r["run"]:
+            try:   # the run step by step: Dagu restarts or is busy, and the row says what the watcher last saw
+                row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"]).items() if k in ("steps", "question")})
+            except (OSError, ValueError, KeyError):
+                pass
+        out.append(row)
+    return out
 
 
 def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
@@ -252,7 +263,7 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: P
     if panel == "signin":
         return signin_act(conn, key, action)
     if panel == "dagu":
-        return dagu_act(conn, home, key, item) if home else {"ok": False, "text": "Unknown action."}
+        return dagu_act(conn, home, key, action) if home else {"ok": False, "text": "Unknown action."}
     if type(item) is not int or item < 1:
         return {"ok": False, "text": "Unknown item."}
     if panel == "questions":
@@ -300,14 +311,51 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     return {"ok": True, "text": "Code sent, checking…"}
 
 
-def dagu_act(conn: sqlite3.Connection, home: Path, key: str, item) -> dict:
-    """The ✕ on a run of this session that has ended."""
+def dagu_act(conn: sqlite3.Connection, home: Path, key: str, action: dict) -> dict:
+    """A run of this session: put away (one that ended), a step's log, the OK to a plain question, stop.
+
+    Only from the user's click in the panel, as in the HTML panel: an agent never answers a run's question (a
+    convention, not a lock: whoever reaches Dagu's API can)."""
     from . import dagu
-    if type(item) is not int or item < 1 or not any(r["id"] == item for r in _dagu(home, key)):
+    item, what = action.get("id"), action.get("action", "dismiss")
+    row = None
+    if type(item) is int and item >= 1:
+        row = next((r for r in dagu.by_session(home).get(key) or [] if r["id"] == item), None)
+    if row is None:
         return {"ok": False, "gone": True, "text": "This run is not this session's."}
-    with closing(dagu.store_in(home)) as own:
-        r = dagu.dismiss(conn, own, item)
-    return {"ok": r.get("ok", False), "text": r.get("error") or "Run put away."}
+    if what == "dismiss":
+        with closing(dagu.store_in(home)) as own:
+            r = dagu.dismiss(conn, own, item)
+        return {"ok": r.get("ok", False), "text": r.get("error") or "Run put away."}
+    if not row["run"]:
+        return {"ok": False, "text": "This workflow has no run yet."}
+    try:
+        steps = dagu.detail(home, row["dag"], row["run"])
+        if what == "log":
+            step = next((x for x in steps["steps"] if x["name"] == action.get("step")), None)
+            if step is None:
+                return {"ok": False, "text": "No such step in this run."}
+            if step["state"] == "not_started":
+                return {"ok": True, "log": "", "text": "Not started yet."}
+            return {"ok": True, "log": dagu.step_log(row["dag"], row["run"], step["name"]), "text": ""}
+        if what == "answer":
+            q = steps["question"]
+            if not q or q["step"] != action.get("step"):
+                return {"ok": False, "gone": True, "text": "This question is no longer open."}
+            if not q["plain"]:
+                return {"ok": False, "text": "It has fields to fill in: answer it in Dagu's page."}
+            if not q["ready"]:
+                return {"ok": False, "text": "Another step still runs: Dagu takes the answer once it is done."}
+            dagu.answer(row["dag"], row["run"], q["step"], q.get("kind", "task"))
+            return {"ok": True, "text": "Sent. It goes on…"}
+        if what == "stop":
+            if row["state"] in dagu.ENDED:
+                return {"ok": False, "text": "This run has ended."}
+            dagu.stop(row["dag"], row["run"])
+            return {"ok": True, "text": "Stopping…"}
+    except (OSError, ValueError, KeyError) as error:   # HTTPError is an OSError
+        return {"ok": False, "text": f"Dagu: {error}"}
+    return {"ok": False, "text": "Unknown action."}
 
 
 def cli(cfg, args) -> int:
