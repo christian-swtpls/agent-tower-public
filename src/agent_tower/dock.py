@@ -360,7 +360,11 @@ def _browse(home: Path | None) -> dict | None:
                        "minutes": max(1, int(-((time.time() - saved["expires"]) // 60)))}
     except (OSError, ValueError, KeyError):
         pass
-    return {"relay": True, "connected": connected, "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
+    try:   # the relay's port: the same outside, which the setup steps name
+        port = int(str((status.get("relay") or {}).get("endpoint", "")).rsplit(":", 1)[1])
+    except (IndexError, ValueError, AttributeError):
+        port = None
+    return {"relay": True, "port": port, "connected": connected, "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
             "browsers": browsers, "tabs": tabs, "pairing": pairing,
             "address": _browse_address(), "store": BROWSE_STORE}
 

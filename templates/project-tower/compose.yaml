@@ -10,9 +10,10 @@ services:
     env_file: .env
     environment:
       TOWER_SEED: /opt/seed          # this folder's seed/; or a GitHub seed: org/repo[:path][@ref]
-    # 8080: the page. 19988: browse's relay, for OpenCode in your own Chrome (agent-tower's README, "Your own Chrome for
-    # OpenCode"); put it on your tailnet with `tailscale serve --bg --tcp <port> tcp://127.0.0.1:<port>`.
-    ports: ["127.0.0.1:${TOWER_PORT:-8081}:8080", "127.0.0.1:${TOWER_BROWSE_PORT:-19981}:19988"]
+    # 8080: the page. TOWER_BROWSE_PORT (19988): browse's relay, for OpenCode in your own Chrome (agent-tower's README,
+    # "Your own Chrome for OpenCode"), the same port outside and in; put it on your tailnet with
+    # `tailscale serve --bg --tcp <port> tcp://127.0.0.1:<port>`.
+    ports: ["127.0.0.1:${TOWER_PORT:-8081}:8080", "127.0.0.1:${TOWER_BROWSE_PORT:-19988}:${TOWER_BROWSE_PORT:-19988}"]
     volumes:
       - tower-home:/home/user        # logins, memory, sessions, repos: kept across updates
       - ./seed:/opt/seed:ro

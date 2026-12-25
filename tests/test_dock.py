@@ -428,10 +428,10 @@ def browse(tmp_path, monkeypatch):
     monkeypatch.setenv("TOWER_BROWSE", "on")
     monkeypatch.setenv("BROWSE_STATUS", str(status))
     monkeypatch.setenv("BROWSE_LOG", str(log))
-    monkeypatch.setenv("TOWER_BROWSE_ADDRESS", "devbox.tail.ts.net:19981")
+    monkeypatch.setenv("TOWER_BROWSE_ADDRESS", "devbox.tail.ts.net:19988")
 
     def set_status(connected, browsers=(), tabs=()):
-        status.write_text(json.dumps({"connected": connected, "extension": {
+        status.write_text(json.dumps({"connected": connected, "relay": {"endpoint": "http://127.0.0.1:19988"}, "extension": {
             "connected": connected, "pairingState": "paired" if connected else "not-seen", "browsers": list(browsers)},
             "tabs": list(tabs)}))
     calls = lambda: [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
@@ -446,7 +446,8 @@ def test_my_chrome_pairs_shows_tabs_and_acts_through_browse(conn, tmp_path, brow
     set_status, calls = browse
     set_status(False)
     b = dock.state(conn, "s1", tmp_path)["browse"]
-    assert b["relay"] and not b["connected"] and b["pairing"] is None and b["address"] == "devbox.tail.ts.net:19981"
+    assert b["relay"] and not b["connected"] and b["pairing"] is None and b["address"] == "devbox.tail.ts.net:19988"
+    assert b["port"] == 19988
     r = dock.act(conn, "s1", {"panel": "browse", "action": "pair"}, home=tmp_path)
     assert r["ok"] and r["code"] == "AB12-CD34"
     pairing = dock.state(conn, "s1", tmp_path)["browse"]["pairing"]
@@ -474,11 +475,11 @@ def test_my_chrome_pairs_shows_tabs_and_acts_through_browse(conn, tmp_path, brow
 @needs_node
 def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_handoff(conn):
     base = dock.state(conn, "ses_abc")
-    blank = {"relay": True, "connected": False, "browsers": [], "tabs": [], "pairing": None, "address": None,
+    blank = {"relay": True, "port": 19989, "connected": False, "browsers": [], "tabs": [], "pairing": None, "address": None,
              "store": dock.BROWSE_STORE}
     looks = {
         "setup": blank,
-        "pairing": {**blank, "pairing": {"code": "AB12-CD34", "expires": 1798200000, "minutes": 7}, "address": "devbox:19981"},
+        "pairing": {**blank, "pairing": {"code": "AB12-CD34", "expires": 1798200000, "minutes": 7}, "address": "devbox:19988"},
         "connected": {**blank, "connected": True, "browsers": [{"id": "b1", "name": "Chrome 159", "connected": True}],
                       "tabs": [{"id": "12", "title": "Amplitude", "url": "", "lent": False, "busy": False,
                                 "handoff": "Sign in, then Continue"},
@@ -490,9 +491,10 @@ def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_han
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
         out[name] = json.loads(r.stdout)
-    assert "Pair my Chrome" in out["setup"]["panels"]["browse"]["body"] and "tailscale serve" in out["setup"]["panels"]["browse"]["body"]
+    assert "Pair my Chrome" in out["setup"]["panels"]["browse"]["body"]
+    assert "tailscale serve --bg --tcp 19989 tcp://127.0.0.1:19989" in out["setup"]["panels"]["browse"]["body"]
     assert out["setup"]["enabled"]["browse"] is True and out["setup"]["pills"]["browse"] is None
-    assert all(w in out["pairing"]["panels"]["browse"]["body"] for w in ("AB12-CD34", "devbox:19981", "valid for 7 more min"))
+    assert all(w in out["pairing"]["panels"]["browse"]["body"] for w in ("AB12-CD34", "devbox:19988", "valid for 7 more min"))
     assert out["pairing"]["panels"]["browse"]["body"].count('"icon":"copy"') == 2   # the code and the address
     body = out["connected"]["panels"]["browse"]["body"]
     assert all(w in body for w in ("Chrome 159", "Unpair", "waiting for you", "Show", "Take back", "Close all"))
@@ -507,5 +509,5 @@ def test_my_chrome_takes_the_address_from_a_file_when_the_env_has_none(conn, tmp
     monkeypatch.setenv("HOME", str(tmp_path))
     assert dock.state(conn, "s1", tmp_path)["browse"]["address"] is None
     (tmp_path / ".config/agent-tower").mkdir(parents=True)
-    (tmp_path / ".config/agent-tower/browse-address").write_text("box.tail.ts.net:19981\n")
-    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] == "box.tail.ts.net:19981"
+    (tmp_path / ".config/agent-tower/browse-address").write_text("box.tail.ts.net:19988\n")
+    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] == "box.tail.ts.net:19988"
