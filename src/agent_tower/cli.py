@@ -94,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("doctor", help="check paths, database, hooks and MCP registration")
     p.add_argument("--codex", action="store_true", help="check Codex hooks and MCP registration")
     p.add_argument("--opencode", action="store_true", help="check the opencode plugin and MCP registration")
+    p.add_argument("--browse", action="store_true",
+                   help="check OpenCode in the user's own Chrome: relay, port, address, browser, versions")
+    p.add_argument("--open", action="store_true", help="with --browse: also open about:blank in that Chrome and close it")
     sub.add_parser("backup", help="write a DB backup now")
     p = sub.add_parser("system", help="tower version and updates, seed repos, skills, memory, sign-ins (the System tab)")
     p.add_argument("--json", action="store_true")
@@ -447,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
         from . import db, logwatch
         print(f"{logwatch.scan(db.connect(cfg.db), cfg.watches)} new points")
     elif args.cmd == "doctor":
+        if args.browse:
+            return doctor_browse(cfg, open_tab=args.open)
         if args.opencode:
             return doctor_opencode(cfg)
         return doctor(cfg, codex=args.codex)
@@ -691,6 +696,52 @@ def doctor_opencode(cfg) -> int:
                        input=json.dumps({"hook_event_name": "Doctor"}), capture_output=True, text=True)
     print(f"hook run  exit={r.returncode} {1000 * (time.time() - t0):.0f}ms")
     return 0 if current and registered else 1
+
+
+def _browse_latest() -> str | None:
+    """The newest browse on npm, which the Chrome Web Store's extension follows; None offline."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen("https://registry.npmjs.org/@opencode%2fbrowse-linux-x64", timeout=5) as r:
+            return json.load(r).get("dist-tags", {}).get("latest")
+    except Exception:
+        return None
+
+
+def doctor_browse(cfg, *, open_tab: bool = False) -> int:
+    """OpenCode in the user's own Chrome (dock.py's My Chrome): what the panel checks, and with --open a real tab."""
+    from . import dock
+    b = dock._browse(cfg.home)
+    if b is None:
+        print("browse    not installed (or TOWER_BROWSE=off)")
+        return 1
+    v = b.get("versions") or {}
+    print(f"relay     {'running' if b['relay'] else 'NOT RUNNING'}" + (f" on port {b.get('port')}, browse {v.get('relay')}"
+                                                                        if b["relay"] else ""))
+    print(f"address   {b.get('address') or 'not set'}")
+    names = ", ".join(x["name"] + ("" if x["connected"] else " (offline)") for x in b.get("browsers", [])) or "none"
+    print(f"browser   {'connected' if b['connected'] else 'NOT CONNECTED'}: {names}"
+          + (f", extension {v.get('extension')}" if v.get("extension") else ""))
+    print(f"tabs      {len(b.get('tabs', []))} agent or lent tabs")
+    latest = _browse_latest()
+    if latest and v.get("relay") and latest != v["relay"]:
+        print(f"update    browse {latest} is out (the tower has {v['relay']}): raise BROWSE_VERSION in docker/Dockerfile "
+              "(docs/releasing.md, \"browse\"); the extension updates itself from the Chrome Web Store")
+    for problem in b.get("problems", []):
+        print(f"problem   {problem}")
+    ok = b["relay"] and b["connected"] and not b.get("problems")
+    if open_tab and b["connected"]:
+        t0 = time.time()
+        code, out = dock._browse_run("navigate", "about:blank", "--json", json.dumps({"group": "tower check"}), timeout=30)
+        try:
+            tab = json.loads(out).get("tab") if code == 0 else None
+        except ValueError:
+            tab = None
+        closed = tab is not None and dock._browse_run("tabs", "--json", json.dumps({"action": "close", "tab": tab}))[0] == 0
+        print(f"open      {'opened and closed a tab' if closed else 'FAILED: ' + dock._short(out, 200)}"
+              f" ({1000 * (time.time() - t0):.0f}ms)")
+        ok &= closed
+    return 0 if ok else 1
 
 
 def doctor(cfg, *, codex: bool = False) -> int:

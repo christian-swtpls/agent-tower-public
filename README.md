@@ -77,7 +77,9 @@ Once per tower:
 
 Then ask an OpenCode tab to "open … in my browser". Its tabs go into one group in your Chrome and close after 10 idle
 minutes; click the extension's toolbar button on a tab of yours to lend it to the agent (click again to take it back);
-logins and 2FA are handed back to you. `browse status` in the tower shows the relay and the connected browser.
+logins and 2FA are handed back to you. Something in the way (a port that differs outside, versions that stopped
+matching, a refused pairing, the relay down) shows in the panel with its fix; `agent-tower doctor --browse` checks the
+same, and `--open` opens and closes a real tab in your Chrome.
 `TOWER_BROWSE=off` in the tower's env file keeps the relay from starting. More: `docs/opencode.md`, "Your own Chrome".
 
 ## Install
