@@ -242,14 +242,21 @@ def ingest_hook(conn: sqlite3.Connection, p: dict, ctx: dict | None = None, ts: 
         # would show it gone, so there it ends.
         unloaded = (ev == "SessionEnd" and bool(ctx.get("opencode")) and p.get("reason") == "unloaded" and not aid
                     and bool((get_agent(conn, key) or {"pid": None})["pid"]))
+        if ctx.get("elsewhere") and ev == "SessionEnd":
+            return key   # another tab's session, seen from this server: it ends with its own tab
         if not aid and not unloaded:
-            if ctx.get("codex") or ctx.get("opencode"):
+            if ctx.get("elsewhere"):
+                pass     # another tab's session run on this server (opencode_plugin.js): its own pid and pane stay
+            elif ctx.get("codex") or ctx.get("opencode"):
                 pid = ctx.get("pid") if ev != "SessionEnd" else None
                 if pid:
                     # A terminal can be reused for a new thread (opencode: /new, or picking another session).
                     # Keep controls on its latest one.
                     conn.execute("UPDATE agents SET pid=NULL, tmux_pane=NULL WHERE pid=? AND key!=?", (pid, sid))
-                common.update(pid=pid, tmux_pane=ctx.get("tmux_pane") if pid else None)
+                if pid or not ctx.get("opencode") or ev == "SessionEnd":
+                    common.update(pid=pid, tmux_pane=ctx.get("tmux_pane") if pid else None)
+                # else an opencode event without a terminal (a headless `opencode run -s` of this session): the
+                # tab's known pid and pane stay
             else:
                 for field in ("pid", "tmux_pane"):
                     if ctx.get(field):

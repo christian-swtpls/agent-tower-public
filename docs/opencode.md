@@ -59,6 +59,57 @@ others, whatever the theme). A newer permission prompt in the session makes an o
 permission" (room for feedback), and Enter only once that box shows. The `permission.ask` plugin hook exists in the
 types but did not fire in 1.19.6; the `permission.asked` event does.
 
+## Claude Code's own hooks run in opencode too
+
+The command hooks in `~/.claude/settings.json` (plus the session folder's `.claude/settings.json` and
+`.claude/settings.local.json`) run for opencode sessions as well, from the same plugin (`makeClaudeHooks` in
+`opencode_plugin.js`), so a tower's own hooks (a score keeper, a board reminder, a guard) need no second copy for
+opencode. The Tower's own entries (`agent-tower hook …`) are skipped: the plugin feeds the Tower already.
+
+| opencode | Claude hook event | What the answer does |
+|---|---|---|
+| `session.created`, first event of a resumed session | `SessionStart` (`startup` / `resume`) | `additionalContext` or plain stdout → system prompt |
+| `chat.message` (user) | `UserPromptSubmit` | context → system prompt for the turn; a refusal (exit 2, `decision: block`) can't take the prompt back, so the model is told not to act on it |
+| `tool.execute.before` | `PreToolUse` | exit 2 (stderr) or `permissionDecision: deny` refuses the call; the reason is the call's error |
+| `tool.execute.after` | `PostToolUse` | context → system prompt |
+| failed tool part | `PostToolUseFailure` | — |
+| `permission.asked` | `PermissionRequest` | runs; opencode can't take a decision from it |
+| notifications the Tower gets | `Notification` | — |
+| `session.created` (child), child idle | `SubagentStart`, `SubagentStop` | a `SubagentStop` block goes back to the subagent, once |
+| `session.idle` | `Stop` | exit 2 or `decision: block` → the reason goes back to the session as its next prompt ("Stop hook feedback: …"), once per stop: the stop after it has `stop_hook_active: true`, and that feedback is no `UserPromptSubmit` |
+| `session.deleted`; the server stopped (SIGTERM, the tab closed) | `SessionEnd` | — (not when OpenCode 2 unloads an idle instance while its tab runs on) |
+
+- **Names and payloads are Claude's**, so matchers keep working: `bash`/`shell` → `Bash`, `task`/`subagent` → `Agent`
+  (`subagent_type`), `skill` → `Skill` (`skill`), `filePath`/`path` → `file_path`, `<server>_<tool>` →
+  `mcp__<server>__<tool>` for every MCP server in opencode's config, and the Tower's `claude_artifacts` tool as the
+  call it makes (`mcp__claude-artifacts__publish_files` with its `arguments` as `tool_input`). Code Mode's nested calls
+  reach the hooks as their own tools (`automation_create`, `automation_delete`, …). Matchers: none, `""` or `*` match
+  all, `A|B` matches those names, anything else is a regex. `timeout` (60 s by default), `async`, `disableAllHooks`
+  and `CLAUDE_PROJECT_DIR` work as in Claude; every payload has `session_id`, `cwd`, `permission_mode` and
+  `transcript_path`.
+- **The transcript.** opencode has no Claude transcript, so the plugin writes one per session:
+  `~/.local/state/agent-tower/opencode-transcripts/<session>.jsonl`, Claude's line format (`type` user / assistant /
+  system, `message.content` with `text`, `tool_use` and `tool_result` under the names above, plus `cwd`, `timestamp`,
+  `sessionId`, `entrypoint: "cli"`). A subagent's own calls stay out, as in Claude; its hand-back adds a
+  `task-notification` line for the call that started it. Hooks that read the transcript work unchanged. Files untouched
+  for 30 days go. Why not let each hook read opencode's own store: its database is internal and changes with versions,
+  each tab has its own server, and Code Mode's nested calls (an automation made inside `execute`) are only seen by
+  the plugin's tool hooks.
+- **One run per call.** opencode can run two instances of the plugin for one folder, and OpenCode 2 hands every
+  instance every tool call: a hook runs once per call id.
+- **Off:** `AGENT_TOWER_OPENCODE_CLAUDE_HOOKS=0` in opencode's environment; a hook's own switch (an env var it reads)
+  works as in Claude, since hooks get opencode's environment.
+- Not expressible in opencode: `PreCompact`/`PostCompact`, `TaskCreated`/`TaskCompleted`, a `PermissionRequest`
+  decision, `updatedInput`, `continue: false`, and `systemMessage` (Claude shows it to the user; here it goes into the
+  transcript only).
+
+**Another tab's session on this server.** A session can run on a server that isn't its tab's: an agent prompts another
+tab's session (`tools.opencode.session.prompt`), or an automation of that session fires on this server (all OpenCode 2
+servers share one database). The plugin knows each tab's session from its pane (`@opencode_session`) and marks such
+events `opencode_elsewhere`; the Tower then records them without taking that server's pid and pane for the session (it
+gave the child the parent's pane, so a delegated tab was listed under its supervisor's name and messages to the
+supervisor landed in the child), this tab's current session stays, and closing this server ends only its own sessions.
+
 ## Parity with Claude and Codex
 
 | | How it works for opencode |

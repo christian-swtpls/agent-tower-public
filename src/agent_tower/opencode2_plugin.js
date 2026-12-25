@@ -20,7 +20,7 @@
 
 import { AgentTower } from "./opencode_plugin.js"
 
-const { createTower, makeRunner, runTmux } = AgentTower.internals
+const { createTower, makeRunner, runTmux, makeClaudeHooks, pruneTranscripts } = AgentTower.internals
 const TOOLS = { shell: "bash", subagent: "task" }
 const FILE_TOOLS = new Set(["read", "write", "edit"])
 const POLL_MS = 2000
@@ -149,6 +149,16 @@ function clientFor(ctx) {
 
 const shown = { sid: "", directory: "" }
 
+// The server is being stopped (its tab closed: `agent-tower opencode` sends SIGTERM), not unloading an idle instance:
+// only then do Claude's SessionEnd hooks run. opencode handles SIGTERM itself; this listener only takes note.
+let closing = false
+let watching = false
+function watchClosing() {
+  if (watching) return
+  watching = true
+  try { process.on("SIGTERM", () => { closing = true }) } catch {}
+}
+
 // The tab's session, before its first prompt: the Tower then has the tab's name, model and folder at once. Once per
 // session and process: the user may go on to another one in the same tab.
 async function adopt({ ctx, tower, env, tmux }) {
@@ -203,8 +213,12 @@ export default {
     const bin = "agent-tower"
     const env = { ...process.env }
     delete process.env.OPENCODE_DB   // open already; an OpenCode 1.x started from the agent's shell must not write to it
+    watchClosing()
+    const claude = makeClaudeHooks({ env })
+    if (claude) pruneTranscripts(claude.transcripts)
     const tower = createTower({ client: clientFor(ctx), directory: ctx.location?.directory, env, shown, bin,
-      run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]) })
+      run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]), claude,
+      closing: () => closing })
     const disconnect = await connect(ctx, tower)
     const dock = await registerDock(ctx, bin, env)
     // OpenCode reloads a plugin when its file changes (a Tower update): the next one picks the session up again.
@@ -229,7 +243,8 @@ export default {
     runTmux(["set-option", "-pqu", "-t", pane, PANE_OPTIONS.message, ";", "set-option", "-p", "-t", pane, PANE_OPTIONS.takes, "1"])
     const mine = () => adopt({ ctx, tower, env: process.env, tmux: runTmux })
     mine()
-    const timer = setInterval(() => { mine(); tower.takeTitle(); tower.takeMessage() }, POLL_MS)
+    tower.refreshClaims()
+    const timer = setInterval(() => { mine(); tower.refreshClaims(); tower.takeTitle(); tower.takeMessage() }, POLL_MS)
     timer.unref?.()
     return () => { clearInterval(timer); return close() }
   },
