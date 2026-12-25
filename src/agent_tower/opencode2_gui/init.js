@@ -360,13 +360,15 @@ module.exports = plugin.defineWindow((ctx) => {
   const openWeb = (path) => System.OpenExternal(/^https?:/.test(path) ? path : TOWER + path)
   const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
     error: "status-danger", succeeded: "status-success", running: "text-interactive" }
-  const STEP_MARK = { succeeded: "✓", skipped: "–", partially_succeeded: "✓", running: "▶", waiting: "?", failed: "✗",
-    aborted: "✗", rejected: "✗", error: "✗", not_started: "·" }
   const STEP_TONE = { succeeded: "text-weak", skipped: "text-weak", partially_succeeded: "status-warning", running: "text-base",
     waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger", error: "status-danger",
     not_started: "text-weak" }
-  const secs = (t) => t == null ? "" : t < 60 ? `${Math.round(t)}s` : t < 3600 ? `${Math.floor(t / 60)}m ${Math.round(t % 60)}s`
-    : `${Math.floor(t / 3600)}h ${Math.round((t % 3600) / 60)}m`
+  // rounded first, then split: 299.6 s is "5m 0s", not "4m 60s"
+  const secs = (t) => {
+    if (t == null) return ""
+    const s = Math.round(t), m = Math.round(t / 60)
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
+  }
   // per run: the note under it, the step whose log is open and that log, a stop that waits for the second tap
   const gNote = new Map(), gLog = new Map(), gSure = new Map()
   async function daguAct(sid, r, action, step) {
@@ -386,25 +388,79 @@ module.exports = plugin.defineWindow((ctx) => {
     gSure.set(r.id, Date.now() + 4000)
     changed.Fire()
   }
-  function stepRow(sid, r, x) {
+  // Dagu's timeline, as the browser's side panel showed it: one row per step, its bar placed by when it started and as
+  // long as it took, in the Tower's colours for Dagu (dagu-panel.js COLORS). What still runs or is still to come gets a
+  // faint bar as long as it took last time, one after the other, so the rows also say how far the run has got.
+  const BAR = { succeeded: "#81c995", partially_succeeded: "#81c995", running: "#7fb3ff", waiting: "#f5d547",
+    failed: "#ff5c57", error: "#ff5c57", rejected: "#ff5c57", aborted: "#ff8bcb", skipped: "#aeb6c2", not_started: "#aeb6c2" }
+  const ghost = (color) => ui.hex(`${color}40`)
+  const NAME_W = "38%"
+  function timeline(r, steps) {
+    const started = steps.filter((x) => x.at != null)
+    const now = Math.max(0, ...started.map((x) => x.at + (x.took ?? 0)))
+    // where each bar sits: [start, length, expected length beyond it]
+    const place = new Map()
+    let next = now
+    for (const x of started) {
+      const more = !r.ended && ["running", "waiting"].includes(x.state) && x.last != null ? Math.max(0, x.last - (x.took ?? 0)) : 0
+      place.set(x.id, [x.at, x.took ?? 0, more])
+      next = Math.max(next, x.at + (x.took ?? 0) + more)
+    }
+    if (!r.ended) for (const x of steps.filter((x) => x.state === "not_started")) {
+      place.set(x.id, [next, 0, x.last ?? 0])
+      next += x.last ?? 0
+    }
+    return { place, span: Math.max(next, now, 1) }
+  }
+  const scale = (n) => Math.round(n * 1000)   // a share of the track as a whole number for grow
+  function track(span, at, color) {
+    if (!at) return ui.box({ grow: 1, h: 22 })
+    const [start, took, more] = at
+    return ui.row({ grow: 1, h: 22, align: "center" }, [
+      start > 0 ? ui.box({ grow: scale(start / span) }) : null,
+      took > 0 || !more ? ui.box({ grow: scale(took / span), minW: 5, h: 14, radius: 4, fill: ui.hex(color),
+        corners: more > 0 ? [4, 0, 0, 4] : undefined }) : null,
+      more > 0 ? ui.box({ grow: scale(more / span), minW: 5, h: 14, radius: 4, fill: ghost(color),
+        corners: took > 0 ? [0, 4, 4, 0] : undefined }) : null,
+      span - start - took - more > 0 ? ui.box({ grow: scale((span - start - took - more) / span) }) : null,
+    ].filter(Boolean))
+  }
+  function stepRow(sid, r, x, i, at, span) {
     const open = gLog.get(r.id)?.step === x.name
-    const when = x.state === "not_started"
+    const ahead = x.state === "not_started"
+    const when = ahead
       ? (x.last != null ? `last ${secs(x.last)}` : "") + (x.asks ? (x.last != null ? " · asks you" : "asks you") : "")
       : x.state === "waiting" ? "waits for you"
         : [secs(x.took), x.last != null ? `last ${secs(x.last)}` : ""].filter(Boolean).join(" · ")
-    return ui.col({ gap: 4, w: "full" }, { key: `st${r.id}-${x.id}` }, [
-      ui.row({ gap: 8, w: "full" }, [
-        ui.text(STEP_MARK[x.state] ?? "·", { size: 13, weight: "semibold", color: STEP_TONE[x.state] ?? "text-weak" }),
-        x.state === "not_started" ? ui.text(x.name, { ...BODY, color: "text-weak" }, { grow: 1 })
-          : ui.button({ key: `sl${r.id}-${x.id}`, text: (open ? "▾ " : "▸ ") + x.name, variant: "ghost", size: "small",
-            help: open ? "Hide its output" : "Show its last output lines", onPress: () => toggleLog(sid, r, x.name) }),
-        x.state === "not_started" ? null : ui.text("", { grow: 1 }),
-        when ? ui.text(when, { size: 12, color: "text-weak" }) : null,
-      ].filter(Boolean)),
+    return ui.col({ gap: 0, w: "full" }, { key: `st${r.id}-${x.id}` }, [
+      ui.row({ gap: 8, w: "full", px: 8, py: 4, align: "center", fill: i % 2 ? "surface-2" : undefined },
+        ahead ? {} : { hover: "surface-hover", onPress: () => toggleLog(sid, r, x.name),
+          help: open ? "Hide its output" : "Show its last output lines" }, [
+          ui.col({ w: NAME_W, gap: 1, shrink: true }, [
+            ui.text((ahead ? "" : open ? "▾ " : "▸ ") + x.name, { size: 13, wrap: true, shrink: true,
+              weight: x.state === "running" || x.state === "waiting" ? "semibold" : "medium",
+              color: ahead ? "text-weak" : STEP_TONE[x.state] === "text-weak" ? "text-base" : STEP_TONE[x.state] }),
+            when ? ui.text(when, { size: 11, color: x.asks && ahead || x.state === "waiting" ? "status-warning" : "text-weaker" })
+              : null,
+          ].filter(Boolean)),
+          track(span, at, BAR[x.state] ?? BAR.not_started),
+        ]),
       open ? ui.box({ w: "full", pad: 8, fill: "surface-2", scrollX: true, dragAxis: "x" }, [
         ui.text(gLog.get(r.id).text, { size: 11, mono: true, wrap: false, selectable: true }),
       ]) : null,
     ].filter(Boolean))
+  }
+  function timelineView(sid, r, steps) {
+    const { place, span } = timeline(r, steps)
+    const ticks = [0, 1, 2, 3].map((n) => secs(span * n / 3))
+    return ui.col({ gap: 0, w: "full", fill: "bg-base", radius: 6, clip: 6, py: 4 }, [
+      ui.row({ gap: 8, w: "full", px: 8, py: 4 }, [
+        ui.box({ w: NAME_W }),
+        ui.row({ grow: 1, justify: "between" }, ticks.map((t, n) => ui.text(n ? t : "0s", { size: 11, mono: true,
+          color: "text-weaker" }, { key: `tk${n}` }))),
+      ]),
+      ...steps.map((x, i) => stepRow(sid, r, x, i, place.get(x.id), span)),
+    ])
   }
   function daguView(sid, e) {
     const runs = e?.data?.dagu ?? []
@@ -433,7 +489,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ]) : ui.text("It has fields to fill in: answer it in Dagu's page.", WEAK),
           q.plain && !q.ready ? ui.text("Another step still runs: Dagu takes the answer once it is done.", WEAK) : null,
         ].filter(Boolean)) : null,
-        steps.length ? ui.col({ gap: 2, w: "full" }, steps.map((x) => stepRow(sid, r, x)))
+        steps.length ? timelineView(sid, r, steps)
           : (r.step && !r.ended ? ui.text(`Now: ${r.step}`, BODY) : null),
         gNote.get(r.id) ? ui.text(gNote.get(r.id), WEAK) : null,
         ui.row(ROW, { wrap: true }, [
@@ -450,17 +506,48 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------------------------------------------------------------- Score
 
   const signed = (n) => (n > 0 ? `+${n}` : `${n}`)
+  const hhmm = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  // The session's score over the last 24 h, as the browser's score panel drew it (score-panel.js chart): the line the
+  // Tower read at even ticks (dock._score_line), its highest and lowest, and the time under the pointer.
+  let scoreHover = null, scoreRange = "24"
+  const SCORE_RANGES = [["1", "1 h"], ["6", "6 h"], ["24", "24 h"], ["168", "7 d"]]
+  const rangeName = (id) => (SCORE_RANGES.find((r) => r[0] === id) ?? SCORE_RANGES[2])[1]
+  function scoreChart(line) {
+    const v = line.values, lo = Math.min(...v), hi = Math.max(...v), pad = Math.max(1, Math.round((hi - lo) * 0.1))
+    const at = (i) => line.from + (line.to - line.from) * i / (v.length - 1)
+    const over = scoreHover != null && scoreHover < v.length ? scoreHover : null
+    return ui.col({ gap: 4, w: "full" }, [
+      ui.segmented({ key: "score-range", value: scoreRange, showLabels: true,
+        items: SCORE_RANGES.map(([id, label]) => ({ id, label })),
+        onChange: (ev) => { scoreRange = ev?.value ?? "24"; scoreHover = null; changed.Fire() } }),
+      ui.row({ w: "full", gap: 8 }, [
+        ui.text(over == null ? `${hi} highest · ${lo} lowest` : `${hhmm(at(over))} · ${v[over]}`,
+          { size: 11, color: over == null ? "text-weaker" : "text-base", mono: over != null }, { grow: 1 }),
+      ]),
+      ui.chart({ kind: "line", w: "full", height: 90, range: [lo - pad, hi + pad],
+        series: [{ name: "Score", values: v, color: ui.hex("#cfed94") }],
+        onHover: (ev) => { scoreHover = ev?.index ?? null; changed.Fire() } }),
+      ui.row({ w: "full", justify: "between" }, [
+        ui.text(hhmm(line.from), { size: 11, color: "text-weaker" }),
+        ui.text("now", { size: 11, color: "text-weaker" }),
+      ]),
+    ])
+  }
   function scoreView(sid, e) {
     const sc = e?.data?.score
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!sc) return ui.col(COL, [ui.text("This session is not scored.", WEAK)])
+    // the picked range's line; the change shown beside the total is over the same range
+    const line = sc.lines?.[scoreRange] ?? null
+    const delta = line?.values?.length ? sc.total - line.values[0] : sc.delta24h
     return ui.col(COL, [
       ui.row({ gap: 10 }, [
         ui.text(`${sc.total}`, { size: 28, weight: "semibold" }),
-        ui.text(`${signed(sc.delta24h)} in 24 h`, { size: 13, color: sc.delta24h < 0 ? "status-danger" : "text-weak" }),
+        ui.text(`${signed(delta)} in ${rangeName(scoreRange)}`, { size: 13, color: delta < 0 ? "status-danger" : "text-weak" }),
       ]),
       !sc.beat ? ui.text("No current beat: −10 until there is one.", WEAK, { color: "status-danger" }) : null,
       sc.idle ? ui.text(`${sc.idle} idle steps`, WEAK) : null,
+      line?.values?.length > 1 ? scoreChart(line) : null,
       ...sc.groups.map((g, gi) => ui.col({ gap: 6, w: "full" }, { key: `g${gi}` }, [
         ui.text(g.title, { size: 12, weight: "semibold", color: "text-weak" }),
         ...g.cards.map((c, ci) => ui.col(CARD, { key: `c${gi}-${ci}` }, [
