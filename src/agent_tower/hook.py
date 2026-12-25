@@ -89,6 +89,9 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
         pid = agent_pid(codex=codex, opencode=opencode)
         ctx = {"pid": pid, "tmux_pane": os.environ.get("TMUX_PANE") if pid or not (codex or opencode) else None,
                "codex": codex, "opencode": opencode}
+        if opencode and payload.get("opencode_elsewhere"):
+            # Another tab's session, run on this tab's server (prompted from here): this process and pane are not its.
+            ctx.update(pid=None, tmux_pane=None, elsewhere=True)
         if not codex and os.environ.get("AGENT_TOWER_PARENT"):
             ctx["delegated_by"] = os.environ["AGENT_TOWER_PARENT"]   # started by /delegate from that session
         if ev in ("SessionStart", "UserPromptSubmit"):
