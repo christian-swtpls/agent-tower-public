@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import errno
 import json
 import logging
 import os
@@ -387,12 +388,41 @@ def die_with_parent() -> None:
         pass
 
 
+WATCHERS_NEEDED = 4   # inotify instances a starting server takes (2 while it runs, more while it starts)
+NO_WATCHERS = ("Too many OpenCode tabs are open: this machine has no file watchers left for another one "
+               "(inotify instances, fs.inotify.max_user_instances). Close a few tabs and try again.")
+
+
+def watchers_left(needed: int = WATCHERS_NEEDED) -> bool:
+    """Whether `needed` more inotify instances can be had, by opening and closing them: the limit is per user and
+    counts processes this one cannot see. Without them OpenCode's server never answers ("EMFILE" in its log only)."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+    except OSError:
+        return True
+    fds = []
+    try:
+        for _ in range(needed):
+            fd = libc.inotify_init1(os.O_CLOEXEC)
+            if fd < 0:
+                return ctypes.get_errno() not in (errno.EMFILE, errno.ENFILE)
+            fds.append(fd)
+        return True
+    except AttributeError:   # no inotify here
+        return True
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def start(folder: str, env: dict[str, str], log: Path):
     """(server, page or None, what they are). The page needs node; without it the tab is its terminal."""
     from .opencode_launch import free_port
     program = binary()
     if not program:
         raise Failed("OpenCode 2 is not installed")
+    if not watchers_left():
+        raise Failed(NO_WATCHERS)
     password = secrets.token_hex(16)
     port = free_port()
     url = f"http://127.0.0.1:{port}"
