@@ -176,9 +176,20 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col(COL, [
       ui.text(`${set.questions.length} question${set.questions.length === 1 ? "" : "s"} for you`, WEAK),
       ...set.questions.map((_, n) => question(set, n)),
-      ui.row(ROW, [
+    ])
+  }
+  // Pinned under the questions, so Send is in reach however long the list.
+  function questionsFoot(sid, e) {
+    const set = e?.data?.questions
+    if (e?.error || !set || set.state === "failed") return null
+    const p = picksFor(set)
+    const done = set.questions.filter((_, n) => p[n].choice || p[n].picked.length || fields[n].Text().trim()).length
+    return ui.col({ w: "full", gap: 6 }, [
+      ui.row(ROW, { w: "full", align: "center" }, [
         ui.button({ key: "send", text: "Send answers", variant: "primary", loading: qSending, onPress: () => send(sid, set) }),
         ui.button({ key: "dismiss", text: "Dismiss", variant: "ghost", onPress: () => simple(sid, "questions", "dismiss", set.id) }),
+        ui.row({ grow: 1 }, []),
+        ui.text(`${done} of ${set.questions.length} answered`, WEAK),
       ]),
       qNote ? ui.text(qNote, WEAK) : null,
     ].filter(Boolean))
@@ -243,7 +254,8 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK)])
     return ui.col(COL, [
       p.objective ? ui.text(p.objective, H) : null,
-      ui.text(`${p.done} of ${p.total} done · ${p.source}`, WEAK),
+      // "agent_status_update · 07:24" is how the plan was sent: a tool name means nothing to a reader.
+      ui.text(`${p.done} of ${p.total} done · ${String(p.source || "").replace(/^[a-z]+(_[a-z]+)+ · /, "updated ")}`, WEAK),
       p.revision ? ui.text(p.revision, WEAK) : null,
       ...p.steps.map((s, n) => ui.row({ gap: 8, w: "full" }, { key: `s${n}` }, [
         ui.text(MARK[s.status] ?? "·", { size: 13, weight: "semibold", color: MARK_COLOR[s.status] ?? "text-weak", w: 14 }),
@@ -252,7 +264,7 @@ module.exports = plugin.defineWindow((ctx) => {
           s.note ? ui.text(s.note, WEAK, { color: "status-danger" }) : null,
           s.activity ? ui.text(s.activity, WEAK, { truncate: true }) : null,
         ].filter(Boolean)),
-        s.time ? ui.text(s.time, WEAK) : null,
+        s.time ? ui.text(s.time, WEAK, { shrink: false }) : null,   // shrunk, "8m" was cut to "8r"
       ].filter(Boolean))),
     ].filter(Boolean))
   }
@@ -301,8 +313,14 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---------------------------------------------------------------- Dagu
 
+  const System = ctx.GetService("System")
+  const openWeb = (path) => {
+    let origin = ""
+    try { origin = (/^https?:\/\/[^/]+/.exec(Server.Endpoint()?.url || "") || [""])[0] } catch {}
+    System.OpenExternal(/^https?:/.test(path) ? path : origin + path)
+  }
   const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
-    error: "status-danger", succeeded: "status-success" }
+    error: "status-danger", succeeded: "status-success", running: "text-interactive" }
   function daguView(sid, e) {
     const runs = e?.data?.dagu ?? []
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
@@ -314,9 +332,12 @@ module.exports = plugin.defineWindow((ctx) => {
         r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
           onPress: () => simple(sid, "dagu", "dismiss", r.id) }) : null,
       ].filter(Boolean)),
-      r.total ? ui.text(`${r.done ?? 0} of ${r.total} steps done${r.step ? ` · ${r.step}` : ""}`, WEAK) : null,
+      r.total ? ui.text(`${r.done ?? 0} of ${r.total} steps done`, WEAK) : null,
+      r.step && !r.ended ? ui.text(`Now: ${r.step}`, BODY) : null,
       r.state === "waiting" ? ui.text("Waits for you: approve or answer it in Dagu's page.", BODY) : null,
-      ui.markdown({ source: `[Open in Dagu](${r.path})`, size: "small" }),   // /apps/<port>/…: the page's own origin
+      // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File not
+      // found"): open the full URL in a browser tab instead.
+      ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
     ].filter(Boolean))))
   }
 
@@ -354,19 +375,30 @@ module.exports = plugin.defineWindow((ctx) => {
   // A tmux pane beside the agent that asks to be shown here (`tmux set -p @dock_title TITLE`, e.g. the experiment
   // pane): on OpenCode's page it would sit hidden behind it. Its screen as the Tower read it, colours kept.
   // Its widest line fits the panel: the code font is about 0.6 of its size wide; under 8 pt it scrolls sideways.
-  const fit = (p, width) => {
-    const cols = Math.max(40, ...p.lines.map((segs) => segs.reduce((n, x) => n + x.text.length, 0)))
-    return Math.max(8, Math.min(12, Math.floor(((width || 600) - 56) / cols / 0.6 * 2) / 2))
+  const widest = (lines) => Math.max(40, ...lines.map((segs) => segs.reduce((n, x) => n + x.text.replace(/\s+$/, "").length, 0)))
+  const fit = (lines, width) => Math.max(8, Math.min(12, Math.floor(((width || 600) - 56) / widest(lines) / 0.6 * 2) / 2))
+  // Too wide for the panel at 10 pt (a phone): drop the columns that are blank on every line beyond two in a row, so a
+  // table padded out to a wide terminal keeps its alignment and its last column ("vs ref") in sight.
+  const squeeze = (lines) => {
+    const rows = lines.map((segs) => segs.map((x) => x.text).join(""))
+    const blank = (c) => rows.every((r) => c >= r.length || r[c] === " ")
+    const keep = [], width = Math.max(0, ...rows.map((r) => r.length))
+    for (let c = 0; c < width; c++) keep[c] = !(blank(c) && c >= 2 && blank(c - 1) && blank(c - 2))
+    return lines.map((segs) => {
+      let c = 0
+      return segs.map((x) => ({ ...x, text: [...x.text].filter(() => keep[c++] !== false).join("") })).filter((x) => x.text)
+    })
   }
   function panesView(sid, e, props) {
     const list = e?.data?.panes ?? []
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!list.length) return ui.col(COL, [ui.text("No side panes in this session's tab.", WEAK)])
-    return ui.col(COL, list.map((p) => {
-      const size = fit(p, props?.width)
+    return ui.col(COL, list.map((raw) => {
+      const p = fit(raw.lines, props?.width) < 10 ? { ...raw, lines: squeeze(raw.lines) } : raw
+      const size = fit(p.lines, props?.width)
       return ui.col({ gap: 6, w: "full" }, { key: `p${p.pane}` }, [
         list.length > 1 ? ui.text(p.title, H) : null,
-        ui.box({ w: "full", pad: 10, fill: "surface-1", scrollX: true }, [
+        ui.box({ w: "full", pad: 10, fill: "surface-1", scrollX: true, dragAxis: "x" }, [
           ui.col({ gap: 0 }, p.lines.map((segs, n) => segs.length
             ? ui.rich(segs.map((x) => ({ ...x, mono: true })), { size, wrap: false, mono: true, key: `l${n}` })
             : ui.text(" ", { size, mono: true, key: `l${n}` }))),
@@ -378,20 +410,38 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------------------------------------------------------------- Panels and pills
 
   const editorsOf = (id) => id === "questions" ? fields : id === "drafts" ? draftFields : id === "signin" ? [...codeFields.values()] : []
+  // Room below the last field on a phone while one is typed into: it can scroll up above the on-screen keyboard.
+  const KEYBOARD = 320
+  const typing = (id) => editorsOf(id).some((f) => { try { return Boolean(f.Focused?.()) } catch { return false } })
   // has(data): offered only while it has something (sign-in, Dagu, score); without it, always.
-  const panel = (id, title, icon, order, draw, has, tabTitle) => ctx.AddPanel({
+  // foot(sid, e): a row pinned under the scrolling part, always in reach (the Questions' Send answers).
+  // On a phone a panel replaces the chat ("menu", as OpenCode's own Media panel); the page shows OpenCode's
+  // Session | Changes | More bar meanwhile (opencode2_tools.js): Session is the way back. ("drawer" stacked a second copy
+  // of the panel as a sheet over the first when it was opened from More.)
+  const panel = (id, title, icon, order, draw, has, tabTitle, foot) => ctx.AddPanel({
     id, title, icon, order, tabTitle,
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
       const e = stateOf(props.sessionId)
       const fieldsVersion = editorsOf(id).map((f) => f.Version()).join(".")
-      // As wide as the dock and no wider: a column sized to its longest line never wraps it.
-      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}`, () =>
-        ui.box({ w: props.width || "full", maxW: props.width || undefined }, [draw(props.sessionId, e, props)]))
+      const phone = props.placement === "mobile"
+      const keyboard = phone && typing(id)
+      // As wide as the dock and no wider: a column sized to its longest line never wraps it. As high as the pane, with
+      // one part that scrolls (grow + minH 0 inside a full-height column, as OpenCode's Media panel): a panel taller
+      // than the screen (five questions) must reach its end.
+      return view.Memo(id, `${props.sessionId}:${changed.Version()}:${fieldsVersion}:${props.width}:${props.height}:${keyboard}`, () => {
+        const pinned = foot?.(props.sessionId, e)
+        return ui.col({ key: `${id}-panel`, w: props.width || "full", maxW: props.width || undefined, h: "full" }, [
+          ui.col({ key: `${id}-scroll`, w: "full", grow: 1, minH: 0, scrollY: true, dragAxis: "y" }, [
+            ui.col({ w: "full", pb: keyboard ? KEYBOARD : 0 }, [draw(props.sessionId, e, props)]),
+          ]),
+          pinned ? ui.col({ key: `${id}-foot`, w: "full", px: 16, pt: 10, pb: phone ? 12 : 16, gap: 6, fill: "surface-1" }, [pinned]) : null,
+        ].filter(Boolean))
+      })
     },
   })
-  panel("questions", "Questions", "question", 1, questionsView)
+  panel("questions", "Questions", "question", 1, questionsView, undefined, undefined, questionsFoot)
   panel("drafts", "Message drafts", "draft", 2, draftsView)
   panel("plan", "Plan", "plan", 3, planView)
   panel("signin", "Sign-in", "key", 4, signinView, (d) => d.signins?.length)
@@ -403,65 +453,75 @@ module.exports = plugin.defineWindow((ctx) => {
   })
 
   const open = (id) => Layout.OpenPanel(id)
-  const narrow = () => { try { return Boolean(Layout.Narrow?.()) } catch { return false } }   // a phone: short pill labels
-  ctx.AddComposerPill({
-    id: "questions", order: 3,
-    show: (props) => {
-      const set = stateOf(props.sessionId)?.data?.questions
+  const narrow = () => { try { return Boolean(Layout.Narrow?.()) } catch { return false } }   // a phone
+  // Each pill: what it says on a wide window (full), on a phone (phone), and on a phone with more than three pills in
+  // the row (short: the icon says what it is; the pills share the row's width, so longer labels end up as "Sc…").
+  const PILLS = [
+    { id: "needs", order: 1, panel: "plan", make: (d) => {
+      if (!d.needs || d.questions?.state === "open" || d.signins?.length) return null   // they say it already
+      const text = d.needs.length > 40 ? `${d.needs.slice(0, 39)}…` : d.needs
+      return { full: `Needs you: ${text}`, phone: "Needs you", short: "!", title: `Needs you: ${d.needs}`, tone: "warning", icon: "bell" }
+    } },
+    { id: "signin", order: 2, panel: "signin", make: (d) => {
+      const n = d.signins?.length ?? 0
+      const words = n === 1 ? "Sign-in waiting" : `${n} sign-ins waiting`
+      return n ? { full: words, phone: "Sign-in", short: `${n}`, title: words, tone: "warning", icon: "key" } : null
+    } },
+    { id: "questions", order: 3, panel: "questions", make: (d) => {
+      const set = d.questions
       if (!set) return null
       const n = set.questions.length
-      return set.state === "failed" ? { label: "Answers not delivered", tone: "danger", icon: "question" }
-        : { label: `${n} question${n === 1 ? "" : "s"} for you`, tone: "warning", icon: "question" }
-    },
-    run: () => open("questions"),
-  })
-  ctx.AddComposerPill({
-    id: "drafts", order: 4,
-    show: (props) => {
-      const n = stateOf(props.sessionId)?.data?.drafts?.length ?? 0
-      return n ? { label: `${n} message draft${n === 1 ? "" : "s"}`, tone: "accent", icon: "draft" } : null
-    },
-    run: () => open("drafts"),
-  })
-  ctx.AddComposerPill({
-    id: "signin", order: 2,
-    show: (props) => {
-      const n = stateOf(props.sessionId)?.data?.signins?.length ?? 0
-      return n ? { label: n === 1 ? "Sign-in waiting" : `${n} sign-ins waiting`, tone: "warning", icon: "key" } : null
-    },
-    run: () => open("signin"),
-  })
-  ctx.AddComposerPill({
-    id: "dagu", order: 5,
-    show: (props) => {
-      const runs = stateOf(props.sessionId)?.data?.dagu ?? []
+      if (set.state === "failed") return { full: "Answers not delivered", phone: "Not delivered", short: "!",
+        title: "Answers not delivered", tone: "danger", icon: "question" }
+      const words = `${n} question${n === 1 ? "" : "s"}`
+      return { full: `${words} for you`, phone: words, short: `${n}`, title: `${words} for you`, tone: "warning", icon: "question" }
+    } },
+    { id: "drafts", order: 4, panel: "drafts", make: (d) => {
+      const n = d.drafts?.length ?? 0
+      const s = n === 1 ? "" : "s"
+      return n ? { full: `${n} message draft${s}`, phone: `${n} draft${s}`, short: `${n}`, title: `${n} message draft${s}`,
+        tone: "accent", icon: "draft" } : null
+    } },
+    { id: "dagu", order: 5, panel: "dagu", make: (d) => {
+      const runs = d.dagu ?? []
       const waits = runs.find((r) => r.state === "waiting")
       const failed = runs.find((r) => DAGU_TONE[r.state] === "status-danger")
-      if (waits) return { label: narrow() ? "Dagu" : "Dagu waits for you", title: `${waits.name} waits for you`, tone: "warning", icon: "flow" }
-      if (failed) return { label: `Dagu run ${failed.state}`, title: `${failed.name} ${failed.state}`, tone: "danger", icon: "flow" }
+      if (waits) return { full: "Dagu waits for you", phone: "Dagu", short: "!", title: `${waits.name} waits for you`,
+        tone: "warning", icon: "flow" }
+      if (failed) return { full: `Dagu run ${failed.state}`, phone: "Dagu", short: "!", title: `${failed.name} ${failed.state}`,
+        tone: "danger", icon: "flow" }
       const going = runs.filter((r) => !r.ended).length
-      return going ? { label: `Dagu: ${going} running`, tone: "accent", icon: "flow" } : null
-    },
-    run: () => open("dagu"),
-  })
-  ctx.AddComposerPill({
-    id: "score", order: 6,
-    show: (props) => {
-      const sc = stateOf(props.sessionId)?.data?.score
-      return sc ? { label: narrow() ? `${sc.total}` : `Score ${sc.total}`, title: `Score ${sc.total}, ${signed(sc.delta24h)} in 24 h`, tone: sc.delta24h < 0 ? "danger" : "success", icon: "score" }
-        : null
-    },
-    run: () => open("score"),
-  })
-  // What the agent waits for, when no question set or sign-in already says it.
-  ctx.AddComposerPill({
-    id: "needs", order: 1,
+      return going ? { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
+        tone: "accent", icon: "flow" } : null
+    } },
+    { id: "score", order: 6, panel: "score", make: (d) => {
+      const sc = d.score
+      return sc ? { full: `Score ${sc.total}`, phone: `Score ${sc.total}`, short: `${sc.total}`,
+        title: `Score ${sc.total}, ${signed(sc.delta24h)} in 24 h`, tone: sc.delta24h < 0 ? "danger" : "success", icon: "score" } : null
+    } },
+    // The plan and the side panes: on a phone the chat hides OpenCode's More menu, so without a pill they can't be found.
+    { id: "plan", order: 7, panel: "plan", make: (d) => {
+      const p = d.plan
+      if (!p?.total || PILLS[0].make(d)) return null   // "Needs you" opens it
+      return { full: `Plan ${p.done}/${p.total}`, phone: `Plan ${p.done}/${p.total}`, short: `${p.done}/${p.total}`,
+        title: `Plan: ${p.done} of ${p.total} steps done`, tone: p.worst === "blocked" ? "danger" : undefined, icon: "plan" }
+    } },
+    { id: "panes", order: 8, panel: "panes", make: (d) => {
+      const list = d.panes ?? []
+      const name = list.length === 1 ? list[0].title : `${list.length} side panes`
+      return list.length ? { full: name, phone: name, short: `${list.length}`, title: name, icon: "table" } : null
+    } },
+  ]
+  const pillsOf = (d) => PILLS.filter((p) => p.make(d)).length
+  for (const pill of PILLS) ctx.AddComposerPill({
+    id: pill.id, order: pill.order,
     show: (props) => {
       const d = stateOf(props.sessionId)?.data
-      if (!d?.needs || d.questions?.state === "open" || d.signins?.length) return null
-      const text = d.needs.length > 40 ? `${d.needs.slice(0, 39)}…` : d.needs
-      return { label: narrow() ? "Needs you" : `Needs you: ${text}`, title: `Needs you: ${d.needs}`, tone: "warning", icon: "bell" }
+      const it = d && pill.make(d)
+      if (!it) return null
+      const label = !narrow() ? it.full : pillsOf(d) > 3 ? it.short : it.phone
+      return { label, title: it.title, tone: it.tone, icon: it.icon }
     },
-    run: () => open("plan"),
+    run: () => open(pill.panel),
   })
 })

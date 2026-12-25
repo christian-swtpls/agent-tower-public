@@ -254,8 +254,12 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert set(out["panels"]) == {"questions", "drafts", "plan", "signin", "dagu", "score", "panes"}
-    assert all(p["mobile"]["kind"] == "menu" for p in out["panels"].values())   # offered on a phone too
+    # On a phone a panel replaces the chat ("drawer" stacked a second copy over it when opened from More).
+    assert all(p["mobile"]["kind"] == "menu" for p in out["panels"].values())
     assert "Deploy window" in out["panels"]["questions"]["body"] and "Tonight" in out["panels"]["questions"]["body"]
+    assert "questions-foot" in out["panels"]["questions"]["body"] and "Send answers" in out["panels"]["questions"]["body"]
+    assert "0 of 2 answered" in out["panels"]["questions"]["body"]
+    assert out["pills"]["plan"] is None and out["pills"]["panes"] is None   # no plan, no side pane
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
@@ -263,3 +267,29 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     assert out["pills"]["needs"] is None and out["pills"]["score"] is None
     for icon in ("question", "draft", "plan", "key", "flow", "score", "bell", "table"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()
+
+
+@needs_node
+def test_the_gui_plugin_squeezes_a_wide_side_pane_and_offers_plan_and_pane_pills(conn):
+    state = dock.state(conn, "ses_abc")
+    # A table padded out to an 80-column terminal: too wide for a 400 pt panel at 10 pt.
+    state["panes"] = [{"pane": "%1", "title": "Experiment", "lines": [
+        [{"text": "arm" + " " * 21 + "nDCG@10" + " " * 35 + "vs ref"}],
+        [{"text": "E44 seq+ctx" + " " * 13 + "0.2163" + " " * 36}, {"text": "+0.0062", "fg": "green"}],
+        [{"text": " " * 80}]]}]
+    state["plan"] = {"objective": "Roll out", "source": "agent_status_update · 07:24", "revision": None, "done": 1,
+                     "total": 3, "worst": "blocked", "needs_you": False,
+                     "steps": [{"title": "Dry run", "status": "done", "time": "8m", "note": None, "activity": None}]}
+    state["dagu"] = [{"id": 3, "name": "ux", "state": "running", "done": 0, "total": 2, "step": "prep",
+                      "path": "/apps/1/dags/ux", "ended": False}]
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    body = out["panels"]["panes"]["body"]
+    # Columns blank on every line are cut to two; the columns stay aligned.
+    assert f'"arm{" " * 10}nDCG@10  vs ref"' in body and '"E44 seq+ctx  0.2163   "' in body and '"+0.0062"' in body
+    assert out["pills"]["panes"]["label"] == "Experiment"
+    assert out["pills"]["plan"] == {"label": "Plan 1/3", "title": "Plan: 1 of 3 steps done", "tone": "danger", "icon": "plan"}
+    assert "updated 07:24" in out["panels"]["plan"]["body"] and "agent_status_update" not in out["panels"]["plan"]["body"]
+    assert "Open in Dagu" in out["panels"]["dagu"]["body"] and "Now: prep" in out["panels"]["dagu"]["body"]
