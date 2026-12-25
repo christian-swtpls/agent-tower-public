@@ -293,3 +293,48 @@ def test_the_gui_plugin_squeezes_a_wide_side_pane_and_offers_plan_and_pane_pills
     assert out["pills"]["plan"] == {"label": "Plan 1/3", "title": "Plan: 1 of 3 steps done", "tone": "danger", "icon": "plan"}
     assert "updated 07:24" in out["panels"]["plan"]["body"] and "agent_status_update" not in out["panels"]["plan"]["body"]
     assert "Open in Dagu" in out["panels"]["dagu"]["body"] and "Now: prep" in out["panels"]["dagu"]["body"]
+
+
+def test_a_dagu_run_step_by_step_its_log_and_the_users_answer(conn, cfg, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_DAGU_URL", "http://127.0.0.1:18095/apps/18095")
+    node = lambda name, state, start=None, end=None, **step: {"statusLabel": state, "startedAt": start, "finishedAt": end,
+                                                              "step": {"id": name, "name": name, **step}}
+    now = {"statusLabel": "waiting", "params": "ENV=prod", "nodes": [
+        node("build", "succeeded", "2026-12-25T10:00:00Z", "2026-12-25T10:00:30Z"),
+        node("ok", "waiting", "2026-12-25T10:00:30Z", approval={"prompt": "Go?"}),
+        node("ship", "not_started")]}
+    before = {"dagRunId": "old", "params": "ENV=prod", "finishedAt": "2026-12-24T10:01:00Z", "nodes": [
+        node("build", "succeeded", "2026-12-24T10:00:00Z", "2026-12-24T10:00:20Z"),
+        node("ship", "succeeded", "2026-12-24T10:00:40Z", "2026-12-24T10:01:00Z")]}
+    calls = []
+
+    def api(path, body=None):
+        calls.append((path, body))
+        if path.startswith("/dags/deploy/dag-runs"):
+            return {"dagRuns": [before]}
+        if path.endswith("/log?tail=40"):
+            return {"content": "built\n"}
+        if path == "/dag-runs/deploy/r1":
+            return {"dagRunDetails": now}
+        return {}
+    monkeypatch.setattr(dagu, "api", api)
+    with closing(dagu.store_in(cfg.home)) as own:
+        own.execute("INSERT INTO dagu_panels(session_key,dag,opened_at,run_id,state,total,done,step,params) "
+                    "VALUES ('s1','deploy',1,'r1','waiting',3,1,'ok','ENV=prod')")
+    run = dock.state(conn, "s1", cfg.home)["dagu"][0]
+    assert [(x["name"], x["state"], x["took"], x["last"], x["asks"]) for x in run["steps"]] == [
+        ("build", "succeeded", 30.0, 20.0, False), ("ok", "waiting", run["steps"][1]["took"], None, True),
+        ("ship", "not_started", None, 20.0, False)]
+    assert run["question"] == {"step": "ok", "name": "ok", "prompt": "Go?", "plain": True, "kind": "approval", "ready": True}
+    act = lambda **a: dock.act(conn, "s1", {"panel": "dagu", "id": run["id"], **a}, home=cfg.home)
+    assert act(action="log", step="build") == {"ok": True, "log": "built\n", "text": ""}
+    assert act(action="log", step="ship")["text"] == "Not started yet."
+    assert act(action="answer", step="build")["gone"]
+    assert act(action="answer", step="ok")["ok"] and ("/dag-runs/deploy/r1/steps/ok/approve", {}) in calls
+    assert act(action="stop")["ok"] and ("/dag-runs/deploy/r1/stop", {}) in calls
+    assert dock.act(conn, "s2", {"panel": "dagu", "id": run["id"], "action": "stop"}, home=cfg.home)["gone"]
+    now["statusLabel"] = "succeeded"   # an ended run is kept: Dagu is not asked again
+    now["nodes"][1]["statusLabel"] = now["nodes"][2]["statusLabel"] = "succeeded"
+    dagu.detail(cfg.home, "deploy", "r1")
+    asked = len(calls)
+    assert dagu.detail(cfg.home, "deploy", "r1")["question"] is None and len(calls) == asked

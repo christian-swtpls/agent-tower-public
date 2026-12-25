@@ -46,7 +46,22 @@
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
     bar.style.visibility = !narrow.matches || (row && !away) || on ? "visible" : "hidden"
     besideSend(narrow.matches ? [] : buttons)
+    ownLinks()
   }, 300)
+
+  // A Tower page from a dock panel (Open in Dagu): OpenCode opens only full http(s) addresses and tells its plugins no
+  // page address, so the panel opens http://tower.invalid/<path> (init.js TOWER) and this page puts its own origin in.
+  const TOWER = "http://tower.invalid"
+  function ownLinks() {
+    const w = f.contentWindow
+    if (!w || w.__towerLinks) return
+    const open = w.open
+    w.open = function (url, ...rest) {
+      const href = String(url ?? "")
+      return open.call(w, href.startsWith(TOWER + "/") ? location.origin + href.slice(TOWER.length) : url, ...rest)
+    }
+    w.__towerLinks = true
+  }
 
   // On a wide page the buttons go into OpenCode's message row, left of Send, so they never sit on a dock panel beside
   // the chat (the Questions' Send answers row): OpenCode's buttons are canvas-drawn, but their accessible elements have

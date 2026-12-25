@@ -314,31 +314,97 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------------------------------------------------------------- Dagu
 
   const System = ctx.GetService("System")
-  const openWeb = (path) => {
-    let origin = ""
-    try { origin = (/^https?:\/\/[^/]+/.exec(Server.Endpoint()?.url || "") || [""])[0] } catch {}
-    System.OpenExternal(/^https?:/.test(path) ? path : origin + path)
-  }
+  // OpenCode opens only full http(s) addresses and tells a plugin no page address: a Tower path goes out under a
+  // placeholder host, and the Tower's script in the page (opencode2_tools.js ownLinks) puts the page's origin in.
+  const TOWER = "http://tower.invalid"
+  const openWeb = (path) => System.OpenExternal(/^https?:/.test(path) ? path : TOWER + path)
   const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
     error: "status-danger", succeeded: "status-success", running: "text-interactive" }
+  const STEP_MARK = { succeeded: "✓", skipped: "–", partially_succeeded: "✓", running: "▶", waiting: "?", failed: "✗",
+    aborted: "✗", rejected: "✗", error: "✗", not_started: "·" }
+  const STEP_TONE = { succeeded: "text-weak", skipped: "text-weak", partially_succeeded: "status-warning", running: "text-base",
+    waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger", error: "status-danger",
+    not_started: "text-weak" }
+  const secs = (t) => t == null ? "" : t < 60 ? `${Math.round(t)}s` : t < 3600 ? `${Math.floor(t / 60)}m ${Math.round(t % 60)}s`
+    : `${Math.floor(t / 3600)}h ${Math.round((t % 3600) / 60)}m`
+  // per run: the note under it, the step whose log is open and that log, a stop that waits for the second tap
+  const gNote = new Map(), gLog = new Map(), gSure = new Map()
+  async function daguAct(sid, r, action, step) {
+    const answer = await act(sid, { panel: "dagu", action, id: r.id, step })
+    if (action === "log") gLog.set(r.id, { step, text: answer.ok ? (answer.log || answer.text || "(no output)") : answer.text })
+    else gNote.set(r.id, answer.text || "")
+    changed.Fire()
+  }
+  function toggleLog(sid, r, step) {
+    if (gLog.get(r.id)?.step === step) { gLog.delete(r.id); changed.Fire(); return }
+    gLog.set(r.id, { step, text: "Loading…" })
+    changed.Fire()
+    daguAct(sid, r, "log", step)
+  }
+  function stopRun(sid, r) {
+    if ((gSure.get(r.id) ?? 0) > Date.now()) { gSure.delete(r.id); daguAct(sid, r, "stop"); return }
+    gSure.set(r.id, Date.now() + 4000)
+    changed.Fire()
+  }
+  function stepRow(sid, r, x) {
+    const open = gLog.get(r.id)?.step === x.name
+    const when = x.state === "not_started"
+      ? (x.last != null ? `last ${secs(x.last)}` : "") + (x.asks ? (x.last != null ? " · asks you" : "asks you") : "")
+      : x.state === "waiting" ? "waits for you"
+        : [secs(x.took), x.last != null ? `last ${secs(x.last)}` : ""].filter(Boolean).join(" · ")
+    return ui.col({ gap: 4, w: "full" }, { key: `st${r.id}-${x.id}` }, [
+      ui.row({ gap: 8, w: "full" }, [
+        ui.text(STEP_MARK[x.state] ?? "·", { size: 13, weight: "semibold", color: STEP_TONE[x.state] ?? "text-weak" }),
+        x.state === "not_started" ? ui.text(x.name, { ...BODY, color: "text-weak" }, { grow: 1 })
+          : ui.button({ key: `sl${r.id}-${x.id}`, text: (open ? "▾ " : "▸ ") + x.name, variant: "ghost", size: "small",
+            help: open ? "Hide its output" : "Show its last output lines", onPress: () => toggleLog(sid, r, x.name) }),
+        x.state === "not_started" ? null : ui.text("", { grow: 1 }),
+        when ? ui.text(when, { size: 12, color: "text-weak" }) : null,
+      ].filter(Boolean)),
+      open ? ui.box({ w: "full", pad: 8, fill: "surface-2", scrollX: true, dragAxis: "x" }, [
+        ui.text(gLog.get(r.id).text, { size: 11, mono: true, wrap: false, selectable: true }),
+      ]) : null,
+    ].filter(Boolean))
+  }
   function daguView(sid, e) {
     const runs = e?.data?.dagu ?? []
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!runs.length) return ui.col(COL, [ui.text("No Dagu runs beside this session.", WEAK)])
-    return ui.col(COL, runs.map((r) => ui.col(CARD, { key: `dg${r.id}` }, [
-      ui.row({ gap: 8, w: "full" }, [
-        ui.text(r.name, H, { grow: 1, shrink: true }),
-        ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
-        r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
-          onPress: () => simple(sid, "dagu", "dismiss", r.id) }) : null,
-      ].filter(Boolean)),
-      r.total ? ui.text(`${r.done ?? 0} of ${r.total} steps done`, WEAK) : null,
-      r.step && !r.ended ? ui.text(`Now: ${r.step}`, BODY) : null,
-      r.state === "waiting" ? ui.text("Waits for you: approve or answer it in Dagu's page.", BODY) : null,
-      // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File not
-      // found"): open the full URL in a browser tab instead.
-      ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
-    ].filter(Boolean))))
+    return ui.col(COL, runs.map((r) => {
+      const steps = r.steps ?? [], q = r.question, ahead = steps.filter((x) => x.state === "not_started")
+      const sure = (gSure.get(r.id) ?? 0) > Date.now()
+      return ui.col(CARD, { key: `dg${r.id}` }, [
+        ui.row({ gap: 8, w: "full" }, [
+          ui.text(r.name, H, { grow: 1, shrink: true }),
+          ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
+          r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
+            onPress: () => daguAct(sid, r, "dismiss") }) : null,
+        ].filter(Boolean)),
+        r.total ? ui.text(`${r.done ?? 0} of ${r.total} steps done`
+          + (ahead.length && !r.ended ? ` · ${ahead.length} still to come` : ""), WEAK) : null,
+        q ? ui.col({ gap: 6, w: "full", pad: 10, fill: "surface-2" }, [
+          ui.text(`${q.name} waits for you`, { ...H, color: "status-warning" }),
+          ui.text(q.prompt, BODY),
+          q.plain ? ui.row(ROW, { wrap: true }, [
+            ui.button({ key: `qy${r.id}`, text: "Yes, go on", variant: "primary", size: "small",
+              onPress: () => daguAct(sid, r, "answer", q.step) }),
+            ui.button({ key: `qn${r.id}`, text: sure ? "Tap again to stop" : "No, stop the run", variant: "outline", size: "small",
+              onPress: () => stopRun(sid, r) }),
+          ]) : ui.text("It has fields to fill in: answer it in Dagu's page.", WEAK),
+          q.plain && !q.ready ? ui.text("Another step still runs: Dagu takes the answer once it is done.", WEAK) : null,
+        ].filter(Boolean)) : null,
+        steps.length ? ui.col({ gap: 2, w: "full" }, steps.map((x) => stepRow(sid, r, x)))
+          : (r.step && !r.ended ? ui.text(`Now: ${r.step}`, BODY) : null),
+        gNote.get(r.id) ? ui.text(gNote.get(r.id), WEAK) : null,
+        ui.row(ROW, { wrap: true }, [
+          // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File
+          // not found"): open the full URL in a browser tab instead.
+          ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
+          !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
+            size: "small", onPress: () => stopRun(sid, r) }) : null,
+        ].filter(Boolean)),
+      ].filter(Boolean))
+    }))
   }
 
   // ---------------------------------------------------------------- Score
