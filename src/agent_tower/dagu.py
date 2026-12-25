@@ -280,7 +280,10 @@ def detail(home, dag: str, run: str) -> dict:
     for n in nodes:
         step, state = n["step"], n.get("statusLabel") or "not_started"
         name = step.get("name") or step.get("id")
+        start = _when(n.get("startedAt"))
+        # "at": seconds from the run's first start to this step's, for its bar on the timeline
         steps.append({"id": step.get("id") or name, "name": name, "state": state, "took": _secs(n),
+                      "at": round(start - began, 1) if start and began else None,
                       "last": past.get(name), "asks": _human(step)})
         if state == "waiting" and question is None:
             task = step.get("humanTask") or {}
