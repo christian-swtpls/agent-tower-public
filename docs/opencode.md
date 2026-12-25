@@ -237,6 +237,38 @@ tools hide behind `execute`, and the Chrome guard with them.
   gets a score pill only once the project writes the file for it.
 - A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
+### Which tab a session belongs to
+
+All OpenCode 2 tabs share one database, so any tab's server can run any session's turn: a session prompted from another
+tab (`session.prompt`), an automation, a post to the local API. The hook is started by the server that runs the turn,
+which says nothing about whose tab the session is. The pane that shows a session (`@opencode_session`, set when the tab
+opens it) does:
+
+- **The hook** (`hook.opencode_claims`) reads the panes live from tmux on every top-level event and hands them to
+  `store.opencode_owner`: the firing server's own pane shows the session → its pid and pane, as before; exactly one other
+  pane shows it → that pane and the `opencode serve` under it; several other panes → nothing changes; nobody's pane →
+  the firing server's, but without taking the pane from the session shown there. Only a server whose pane shows the
+  session moves other sessions off its pid ("a terminal reused for a new thread").
+- **SessionEnd** ends (or, for `unloaded`, idles) a session only from its own tab's server. `deleted` counts from
+  anywhere: the session is gone from the shared database.
+- **Every stored event** has `_fired_by` (`pid`, `agent_pid`, `pane` of the process that fired it), so attribution can be
+  checked afterwards in `events.payload`.
+- **The plugin's own flag** (`opencode_elsewhere`) keeps `current` and the SessionEnd at unload right; a session is this
+  tab's when this pane is one of those that show it. The hook decides by the live panes and uses the flag only when tmux
+  can't be asked.
+- **MCP calls:** OpenCode passes MCP servers no call or session id. The Tower's MCP server (a child of the tab's server)
+  takes as caller the session whose PreToolUse for that same tool came from its server and has no PostToolUse yet
+  (`store.find_running_call`); the plugin waits for that hook before an agent-tower tool runs. Limit: two sessions on
+  one server calling the same Tower tool at the same moment can't be told apart (the newer one wins).
+- **Resume picker and reopen** count a session as open when any live pane shows it, whatever the Tower's record says,
+  and go to that tab instead of opening a second one.
+
+**After an update:** hooks and the MCP server pick up new code at once, but each `opencode serve` loads the plugin once,
+at its start (the reload on a file change watches `config/plugins/agent-tower.js`, which an update does not change, and
+is not relied on for the modules it imports). A change to `opencode_plugin.js`
+or `opencode2_plugin.js` therefore applies to a tab only after its OpenCode restarts: close the tab and Resume it.
+`tower-update` lists the servers still running the old plugin when one changed.
+
 ### The Tower's panels in OpenCode's dock (`opencode2_gui/`, `dock.py`)
 
 On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself (in its theme, so dark on our

@@ -388,22 +388,28 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
 
   // Sessions another tab shows (its pane's @opencode_session, set by opencode2.py): a session can run on this server
   // without being this tab's, when this tab's agent prompts it (tools.opencode.session.prompt) or an automation of it
-  // fires here. Its events then say so (opencode_elsewhere), and the Tower keeps its own pid and pane for it.
-  let claims = new Map()        // session id -> the pane that shows it
+  // fires here. Its events then say so (opencode_elsewhere), and the Tower keeps its own pid and pane for it. A
+  // session can be shown by several panes: it is this tab's whenever this pane is one of them. (The hook reads the
+  // same claims live and decides by them; this flag counts only where tmux can't be asked, and keeps the plugin's
+  // own view, `current` and the SessionEnd at unload, right.)
+  let claims = new Map()        // session id -> the set of panes that show it
   async function refreshClaims() {
     try {
       const out = await tmux(["list-panes", "-a", "-F", `#{pane_id}\t#{${SESSION_OPTION}}`])
       const next = new Map()
       for (const line of out.split("\n")) {
         const [pane, sid] = line.split("\t")
-        if (pane && /^ses_/.test(sid ?? "")) next.set(sid.trim(), pane)
+        if (!pane || !/^ses_/.test(sid ?? "")) continue
+        const id = sid.trim()
+        if (!next.has(id)) next.set(id, new Set())
+        next.get(id).add(pane)
       }
       if (out) claims = next
     } catch {}
   }
   const elsewhere = (sid) => {
-    const pane = claims.get(rootOf(sid))
-    return Boolean(pane && env.TMUX_PANE && pane !== env.TMUX_PANE)
+    const panes = claims.get(rootOf(sid))
+    return Boolean(panes?.size && env.TMUX_PANE && !panes.has(env.TMUX_PANE))
   }
 
   function payload(event, sid, fields = {}) {
@@ -783,9 +789,11 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
       try {
         if (!input?.sessionID) return
         if (!parents.get(input.sessionID)) ensureStarted(input.sessionID)
-        send("PreToolUse", input.sessionID, {
+        const pre = send("PreToolUse", input.sessionID, {
           tool_name: toolName(input.tool), tool_input: toolInput(output?.args), tool_use_id: input.callID,
         })
+        // The Tower's MCP server finds its caller by this PreToolUse (store.find_running_call): it must be in first.
+        if (toolName(input.tool)?.startsWith("mcp__agent-tower__")) await pre
         if (GUARDED.includes(toolName(input.tool))) {
           await queue   // the guard reads the session's latest page list from the Tower
           const answer = JSON.parse((await guard(payload("PreToolUse", input.sessionID, {

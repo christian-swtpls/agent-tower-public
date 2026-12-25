@@ -321,3 +321,22 @@ def test_plan_counts_branch_commits_the_release_lacks(tu, repo):
     plan = tu.plan(check_image=False)
     assert plan["code"]["behind"] and plan["code"]["not_in_release"] == 1
     assert [c["subject"] for c in plan["code"]["changes"]] == ["released"]
+
+
+def test_a_changed_opencode_plugin_lists_the_servers_that_still_run_the_old_one(tu, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for tree, text in ((old, "v1"), (new, "v2")):
+        (tree / "src/agent_tower").mkdir(parents=True)
+        (tree / "src/agent_tower/opencode2_plugin.js").write_text("same")
+        (tree / "src/agent_tower/opencode_plugin.js").write_text(text)
+    assert tu.plugin_changed(old, new) and not tu.plugin_changed(old, old)
+    proc = tmp_path / "proc"
+    for pid, argv, env in (("40", [b"/x/bin/opencode", b"serve", b"--port", b"1"], b"TMUX_PANE=%4"),
+                           ("12", [b"/x/bin/opencode", b"serve"], b"HOME=/h"),
+                           ("50", [b"/x/bin/opencode", b"--server", b"u"], b"TMUX_PANE=%5"),
+                           ("60", [b"bash", b"serve"], b"TMUX_PANE=%6")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+        (proc / pid / "environ").write_bytes(env + b"\0")
+    (proc / "self").mkdir()
+    assert tu.opencode_servers(str(proc)) == [(12, "no pane"), (40, "%4")]

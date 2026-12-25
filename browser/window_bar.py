@@ -2057,9 +2057,29 @@ def apply_window_action(session, current, payload):
     return HTTPStatus.OK, windows(session)
 
 
+def opencode_shown():
+    """OpenCode session id -> a live pane that shows it (its @opencode_session, set when the tab opened it). The Tower's
+    record of a session's pane can be wrong or cleared (another tab's server ran its turn), the pane option is not."""
+    try:
+        out = run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@opencode_session}")
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    shown = {}
+    for line in (out or "").splitlines():
+        pane, _, sid = line.partition("\t")
+        if pane and resume.SESSION_ID.fullmatch(sid.strip()) and sid.strip().startswith("ses_"):
+            shown.setdefault(sid.strip(), pane)
+    return shown
+
+
+def live_sessions():
+    """Session id -> the pane it is open in: the Tower's live sessions, and OpenCode sessions any pane shows."""
+    return {**tower_panes()[1], **opencode_shown()}
+
+
 def resume_sessions(workspace=None):
     """Past Claude and Codex sessions for the Resume picker, from `workspace` only when given; open ones are marked."""
-    items = resume.all_sessions(frozenset(tower_panes()[1]))
+    items = resume.all_sessions(frozenset(live_sessions()))
     if workspace is None:
         return items
     roots = workspace_roots()
@@ -2071,7 +2091,7 @@ def resume_session(session, address, payload):
     tool, session_id = payload.get("tool"), payload.get("id")
     if tool not in AGENTS or not isinstance(session_id, str) or not resume.SESSION_ID.fullmatch(session_id):
         return HTTPStatus.BAD_REQUEST, {"error": "Choose a session to resume."}
-    pane = tower_panes()[1].get(session_id)
+    pane = (live_sessions() if tool == "opencode" else tower_panes()[1]).get(session_id)
     if pane and pane_exists(pane):
         where, window, name = run_tmux("display-message", "-p", "-t", pane,
                                        "#{session_name}\t#{window_id}\t#{window_name}").strip().split("\t")
