@@ -211,7 +211,9 @@ def tab_name(item: dict) -> str:
 
 
 def resume_command(item: dict) -> str:
-    return {"claude": "claude --resume", "codex": "codex resume", "opencode": "agent-tower opencode -s"}[item["tool"]] + f" {item['id']}"
+    # OpenCode on its page first, as the new-tab form opens it (AGENT_TOWER_OPENCODE_VIEW, read by the plugin)
+    return {"claude": "claude --resume", "codex": "codex resume",
+            "opencode": "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode -s"}[item["tool"]] + f" {item['id']}"
 
 
 MODEL = re.compile(r'"model"\s*:\s*"([^"<]+)"')   # skips Claude's "<synthetic>"

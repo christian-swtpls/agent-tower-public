@@ -70,7 +70,9 @@ def tab_name(tab) -> str:
 
 def resume_command(tab) -> str:
     sid = tab["session_id"]
-    return {"codex": "codex resume", "opencode": "agent-tower opencode -s"}.get(tool_of(tab), "claude --resume") + f" {sid}"
+    # OpenCode on its page first, as the new-tab form opens it (AGENT_TOWER_OPENCODE_VIEW, read by the plugin)
+    return {"codex": "codex resume", "opencode": "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode -s"}.get(
+        tool_of(tab), "claude --resume") + f" {sid}"
 
 
 def open_now(conn) -> list[dict]:
