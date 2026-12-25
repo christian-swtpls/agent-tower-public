@@ -363,8 +363,12 @@ module.exports = plugin.defineWindow((ctx) => {
   const STEP_TONE = { succeeded: "text-weak", skipped: "text-weak", partially_succeeded: "status-warning", running: "text-base",
     waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger", error: "status-danger",
     not_started: "text-weak" }
-  const secs = (t) => t == null ? "" : t < 60 ? `${Math.round(t)}s` : t < 3600 ? `${Math.floor(t / 60)}m ${Math.round(t % 60)}s`
-    : `${Math.floor(t / 3600)}h ${Math.round((t % 3600) / 60)}m`
+  // rounded first, then split: 299.6 s is "5m 0s", not "4m 60s"
+  const secs = (t) => {
+    if (t == null) return ""
+    const s = Math.round(t), m = Math.round(t / 60)
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
+  }
   // per run: the note under it, the step whose log is open and that log, a stop that waits for the second tap
   const gNote = new Map(), gLog = new Map(), gSure = new Map()
   async function daguAct(sid, r, action, step) {

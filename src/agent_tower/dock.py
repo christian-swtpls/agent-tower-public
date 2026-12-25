@@ -239,7 +239,7 @@ def one_per_url(signins: list[dict]) -> list[dict]:
     return list(kept.values())
 
 
-SCORE_TICKS = 96   # the dock's chart draws evenly spaced values: the step line, read every 15 min of 24 h
+SCORE_TICKS = 288   # the dock's chart draws evenly spaced values: the step line, read every 5 min of 24 h
 SCORE_ROUND_S = 300
 
 
