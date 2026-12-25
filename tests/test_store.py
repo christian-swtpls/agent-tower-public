@@ -280,3 +280,22 @@ def test_delegated_by_is_recorded_once_from_the_hook_context(conn):
     assert store.get_agent(conn, "self")["delegated_by"] is None   # never its own supervisor
     store.ingest_hook(conn, hook("SubagentStart", sid="kid", agent_id="a1"), {"delegated_by": "sup"})
     assert store.get_agent(conn, "kid/a1")["delegated_by"] is None   # subagents keep parent_key only
+
+
+def test_an_unloaded_opencode_plugin_keeps_the_session_and_its_pane(conn):
+    # OpenCode 2's server unloads an instance idle for about an hour while its tab runs on: not an end
+    ctx = {"opencode": True, "pid": 4242, "tmux_pane": "%7"}
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_u"), ts=100, ctx=ctx)
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_u", reason="unloaded"), ts=200, ctx=ctx)
+    a = store.get_agent(conn, "ses_u")
+    assert (a["status"], a["ended_at"], a["pid"], a["tmux_pane"]) == ("idle", None, 4242, "%7")
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_u", reason="deleted"), ts=300, ctx=ctx)
+    a = store.get_agent(conn, "ses_u")
+    assert (a["status"], a["end_reason"], a["pid"]) == ("completed", "deleted", None)
+
+
+def test_an_unloaded_headless_opencode_ends(conn):
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_h"), ts=100, ctx={"opencode": True, "pid": None})
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_h", reason="unloaded"), ts=200,
+                      ctx={"opencode": True, "pid": None})
+    assert store.get_agent(conn, "ses_h")["status"] == "completed"

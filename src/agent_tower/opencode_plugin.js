@@ -16,7 +16,8 @@
 //   question.asked             -> Notification (elicitation_dialog); question.replied/rejected -> question_answered
 //   session.idle               -> Stop, or SubagentStop for a child session
 //   session.error (aborted)    -> Interrupt
-//   session.deleted, exit      -> SessionEnd
+//   session.deleted            -> SessionEnd (reason deleted)
+//   dispose (exit or unload)   -> SessionEnd (reason unloaded: the session stays open while its process runs)
 // Context the hook prints (where the session runs, guides, memory: opencode_context.py) goes into that session's
 // system prompt. Skills whose tools exist only in Claude's own apps are hidden, and navigating or closing a Chrome tab
 // someone else opened is refused (`agent-tower hook --chrome-guard`), as in Claude Code.
@@ -425,12 +426,14 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         for (const text of [ctx.start, ctx.turn]) if (text) output.system.push(text)
       } catch {}
     },
-    // opencode is exiting: its sessions end with it. Synchronous, since the process may be gone after this.
+    // The plugin is unloaded: opencode exits, or (OpenCode 2) its server unloads an instance idle for about an hour
+    // while the tab runs on. Which one, the plugin can't tell, so it says "unloaded" and the Tower keeps the session
+    // (and its pane) until its process is gone (store.py). Synchronous, since the process may be gone after this.
     dispose: async () => {
       for (const id of started) {
         if (ended.has(id)) continue
         ended.add(id)
-        try { (runSync ?? ((p) => defaultRunSync(bin, env, p)))(payload("SessionEnd", id, { reason: "exit" })) } catch {}
+        try { (runSync ?? ((p) => defaultRunSync(bin, env, p)))(payload("SessionEnd", id, { reason: "unloaded" })) } catch {}
       }
     },
   }
