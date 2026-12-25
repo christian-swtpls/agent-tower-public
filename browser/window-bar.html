@@ -1752,6 +1752,10 @@
   // Switching tabs shows at once: the tab lights up, the keyboard and focus move, and only then does the server switch
   // tmux (quick: no tab list in the answer, no queue behind slower actions). The newest click wins; a failure puts the
   // server's view back and says why. Timings go to the client log ("tabs select ...") to see where a slow switch goes.
+  // A phone just back from sleep may have no connection yet: the switch then waits at most SELECT_WAIT_MS and is sent
+  // once more (the tap still counts once the page is back); otherwise the bar would keep the tapped tab while the
+  // terminal, reattached on its remembered tab, shows another, and ignore every refresh while the request hangs.
+  const SELECT_WAIT_MS = 6000
   let selectSeq = 0
   let selectsInFlight = 0   // refreshes are ignored meanwhile: tmux may not have switched yet
   async function quickSelect(id) {
@@ -1769,12 +1773,22 @@
     let firstOutput = 0
     const watch = window.term?.onWriteParsed?.(() => { firstOutput ||= performance.now(); watch?.dispose() })
     selectsInFlight += 1
+    let failed = false
+    const send = () => fetch('/tmux-windows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ window: id, action: 'select', quick: true, ...sessionFields() }),
+      signal: AbortSignal.timeout?.(SELECT_WAIT_MS),
+    })
     try {
-      const response = await fetch('/tmux-windows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action: 'select', quick: true, ...sessionFields() }),
-      })
+      let response
+      try {
+        response = await send()
+      } catch (error) {   // no answer (no connection yet, or it timed out): once more, unless a newer tap came
+        if (seq !== selectSeq) throw error
+        tabTrace('select retry', id, String(error?.name ?? error))
+        response = await send()
+      }
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not switch tabs')
       if (seq === selectSeq) { revision += 1; clearStatusOf('error') }   // refreshes sent before the switch are stale
@@ -1782,11 +1796,14 @@
       if (seq === selectSeq) {
         revision += 1
         tabTrace('select failed', id, String(error?.message ?? error))
-        setStatus(error instanceof Error ? error.message : 'Could not switch tabs', 'error')
-        update()
+        setStatus(error?.name === 'TimeoutError' ? 'No connection: the tab did not switch'
+          : error instanceof Error ? error.message : 'Could not switch tabs', 'error')
+        failed = true
       }
     } finally {
       selectsInFlight -= 1
+      // The bar shows the server's tab again; only now, as refreshes are dropped while a switch is in flight
+      if (failed && !selectsInFlight) update()
       const answered = performance.now()
       window.setTimeout(() => {
         watch?.dispose()
