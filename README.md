@@ -69,7 +69,8 @@ Once per tower:
 3. **Add the extension** to your Chrome from the Chrome Web Store link above.
 4. **Pair it:** in the tower's shell tab run `browse pair` (or ask an OpenCode session to). It prints a one-time code
    (10 minutes). In the extension: Extensions menu → browse → Options → *Pair with a code*, enter the code and the
-   address `<host's tailnet name>:19981`, then Connect. `browse pair --list` shows paired browsers, `browse pair
+   address `<host's tailnet name>:19981`, then Connect. The panel shows that address once it's in
+   `~/.config/agent-tower/browse-address` (or `TOWER_BROWSE_ADDRESS` in the env file). `browse pair --list` shows paired browsers, `browse pair
    --revoke <browser>` unpairs one.
 
 Then ask an OpenCode tab to "open … in my browser". Its tabs go into one group in your Chrome and close after 10 idle

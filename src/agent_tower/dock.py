@@ -298,6 +298,18 @@ def _browse_run(*args: str, timeout: float = 5) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+def _browse_address() -> str | None:
+    """Where the user's browser reaches the relay, "<host's tailnet name>:<published port>": TOWER_BROWSE_ADDRESS, else
+    the first line of ~/.config/agent-tower/browse-address (settable without restarting OpenCode)."""
+    found = os.environ.get("TOWER_BROWSE_ADDRESS", "").strip()
+    if not found:
+        try:
+            found = (Path.home() / ".config/agent-tower/browse-address").read_text().strip().splitlines()[0]
+        except (OSError, IndexError):
+            found = ""
+    return found[:200] or None
+
+
 def _pairing_file(home: Path) -> Path:
     return Path(home) / "browse-pairing.json"
 
@@ -318,7 +330,7 @@ def _browse(home: Path | None) -> dict | None:
         status = None
     if not isinstance(status, dict):
         return {"relay": False, "connected": False, "browsers": [], "tabs": [], "pairing": None,
-                "address": os.environ.get("TOWER_BROWSE_ADDRESS") or None, "store": BROWSE_STORE}
+                "address": _browse_address(), "store": BROWSE_STORE}
     ext = status.get("extension") if isinstance(status.get("extension"), dict) else {}
     browsers = []
     for b in ext.get("browsers") or []:
@@ -343,12 +355,14 @@ def _browse(home: Path | None) -> dict | None:
         saved = json.loads(_pairing_file(home).read_text()) if home else None
         # until it expires, or a browser more than when it was made has connected (it was used)
         if isinstance(saved, dict) and saved.get("expires", 0) > time.time() and len(browsers) <= saved.get("was", 0):
-            pairing = {"code": saved["code"], "expires": int(saved["expires"])}
+            # minutes left, not a clock time: OpenCode runs in the tower's time zone, not the user's
+            pairing = {"code": saved["code"], "expires": int(saved["expires"]),
+                       "minutes": max(1, int(-((time.time() - saved["expires"]) // 60)))}
     except (OSError, ValueError, KeyError):
         pass
     return {"relay": True, "connected": connected, "state": _short(ext.get("pairingState") or status.get("pairingState"), 40),
             "browsers": browsers, "tabs": tabs, "pairing": pairing,
-            "address": os.environ.get("TOWER_BROWSE_ADDRESS") or None, "store": BROWSE_STORE}
+            "address": _browse_address(), "store": BROWSE_STORE}
 
 
 def browse_act(home: Path | None, action: dict) -> dict:

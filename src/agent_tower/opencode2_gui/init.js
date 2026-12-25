@@ -527,7 +527,6 @@ module.exports = plugin.defineWindow((ctx) => {
     bNote = answer.text || ""
     changed.Fire()
   }
-  const hhmm = (s) => { const d = new Date(s * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
   const STATE = (b) => !b.relay ? ["relay not running", "status-danger"] : b.connected ? ["connected", "status-success"]
     : b.pairing ? ["waiting for your Chrome", "status-warning"] : ["not connected", "status-danger"]
   const btn = (sid, key, text, action, id, variant = "outline") => ui.button({ key, text, size: "small", variant,
@@ -550,10 +549,10 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text("Enter these in the extension", H),
           ui.text("Extensions menu → browse → Options → Pair with a code", WEAK),
           ui.text(b.pairing.code, { size: 24, weight: "semibold", mono: true, selectable: true }),
-          ui.text(`One use, valid until ${hhmm(b.pairing.expires)}`, WEAK),
+          ui.text(`One use, valid for ${b.pairing.minutes ?? 10} more min`, WEAK),
           ui.text("Relay address", { size: 12, weight: "semibold", color: "text-weak" }),
           ui.text(b.address || ADDRESS_HINT, { size: 13, mono: true, selectable: true, wrap: true, shrink: true }),
-          b.address ? null : ui.text("Set TOWER_BROWSE_ADDRESS in the tower's env file to show it here.", WEAK),
+          b.address ? null : ui.text("Set it in ~/.config/agent-tower/browse-address (or TOWER_BROWSE_ADDRESS) to show it here.", WEAK),
         ].filter(Boolean)),
         ui.row(ROW, [btn(sid, "bnew", "New code", "pair"), btn(sid, "bcancel", "Cancel", "cancel", undefined, "ghost")]),
         note,

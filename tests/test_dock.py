@@ -449,7 +449,8 @@ def test_my_chrome_pairs_shows_tabs_and_acts_through_browse(conn, tmp_path, brow
     assert b["relay"] and not b["connected"] and b["pairing"] is None and b["address"] == "devbox.tail.ts.net:19981"
     r = dock.act(conn, "s1", {"panel": "browse", "action": "pair"}, home=tmp_path)
     assert r["ok"] and r["code"] == "AB12-CD34"
-    assert dock.state(conn, "s1", tmp_path)["browse"]["pairing"]["code"] == "AB12-CD34"
+    pairing = dock.state(conn, "s1", tmp_path)["browse"]["pairing"]
+    assert pairing["code"] == "AB12-CD34" and pairing["minutes"] == 10
     # The code is used: a browser connects, and the code is no longer shown.
     set_status(True, browsers=[{"id": "b1", "name": "Chrome 159"}], tabs=[
         {"tab": 12, "title": "Amplitude", "url": "https://amplitude.com", "handoff": {"message": "Sign in, then Continue"}},
@@ -477,7 +478,7 @@ def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_han
              "store": dock.BROWSE_STORE}
     looks = {
         "setup": blank,
-        "pairing": {**blank, "pairing": {"code": "AB12-CD34", "expires": 1798200000}, "address": "devbox:19981"},
+        "pairing": {**blank, "pairing": {"code": "AB12-CD34", "expires": 1798200000, "minutes": 7}, "address": "devbox:19981"},
         "connected": {**blank, "connected": True, "browsers": [{"id": "b1", "name": "Chrome 159", "connected": True}],
                       "tabs": [{"id": "12", "title": "Amplitude", "url": "", "lent": False, "busy": False,
                                 "handoff": "Sign in, then Continue"},
@@ -491,8 +492,19 @@ def test_the_gui_plugin_draws_my_chrome_in_its_three_states_and_a_pill_for_a_han
         out[name] = json.loads(r.stdout)
     assert "Pair my Chrome" in out["setup"]["panels"]["browse"]["body"] and "tailscale serve" in out["setup"]["panels"]["browse"]["body"]
     assert out["setup"]["enabled"]["browse"] is True and out["setup"]["pills"]["browse"] is None
-    assert "AB12-CD34" in out["pairing"]["panels"]["browse"]["body"] and "devbox:19981" in out["pairing"]["panels"]["browse"]["body"]
+    assert all(w in out["pairing"]["panels"]["browse"]["body"] for w in ("AB12-CD34", "devbox:19981", "valid for 7 more min"))
     body = out["connected"]["panels"]["browse"]["body"]
     assert all(w in body for w in ("Chrome 159", "Unpair", "waiting for you", "Show", "Take back", "Close all"))
     assert out["connected"]["pills"]["browse"]["label"] == "Your Chrome waits for you"
     assert (SRC / "opencode2_gui/icons/globe.svg").exists()
+
+
+def test_my_chrome_takes_the_address_from_a_file_when_the_env_has_none(conn, tmp_path, browse, monkeypatch):
+    set_status, _ = browse
+    set_status(False)
+    monkeypatch.delenv("TOWER_BROWSE_ADDRESS")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] is None
+    (tmp_path / ".config/agent-tower").mkdir(parents=True)
+    (tmp_path / ".config/agent-tower/browse-address").write_text("box.tail.ts.net:19981\n")
+    assert dock.state(conn, "s1", tmp_path)["browse"]["address"] == "box.tail.ts.net:19981"
