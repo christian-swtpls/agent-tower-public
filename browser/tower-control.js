@@ -802,8 +802,10 @@
   const stop = fn => event => { event.stopPropagation(); fn(event) }
   // Goes to the session's tab while it is open, else brings it back in a new tab.
   // With a job, a reopened session opens as one of the job's tabs: "⏰ <job>", in the cron group.
+  // An OpenCode session (ses_…) reopens in OpenCode, on its web page; any other id is Claude's.
+  const sessionTool = id => String(id).startsWith('ses_') ? 'opencode' : 'claude'
   const sessionLink = (id, text, job) => h('button', { type: 'button', class: 'tc-link',
-    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: 'claude', id, cron: job?.name })) }, text)
+    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: sessionTool(id), id, cron: job?.name })) }, text)
   // A run's tab: in your bar once you opened it, else still in the hidden patrol session, brought over on click.
   const openTabOf = job => job.window && (bar.querySelector(`button[data-window="${job.window}"]`)
     || { click: () => document.dispatchEvent(new CustomEvent('phone-tabs:bring', { detail: { window: job.window } })) })
