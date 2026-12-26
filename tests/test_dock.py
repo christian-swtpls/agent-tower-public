@@ -137,12 +137,13 @@ def test_dagu_runs_beside_the_session_and_putting_one_away(conn, cfg, monkeypatc
             own.execute("INSERT INTO dagu_panels(session_key,dag,opened_at,run_id,state,total,done,step,params) "
                         "VALUES ('s1',?,1,'r',?,4,2,'approve','ENV=prod')", (dag, state))
     runs = dock.state(conn, "s1", cfg.home)["dagu"]
-    assert [(r["name"], r["state"], r["ended"]) for r in runs] == [("deploy ENV=prod", "waiting", False),
-                                                                    ("health ENV=prod", "failed", True)]
-    assert runs[0]["path"] == "/apps/18095/dags/deploy"
-    assert not dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["ok"]
-    assert dock.act(conn, "s2", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["gone"]
-    assert dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["ok"]
+    # newest first
+    assert [(r["name"], r["state"], r["ended"]) for r in runs] == [("health ENV=prod", "failed", True),
+                                                                    ("deploy ENV=prod", "waiting", False)]
+    assert runs[1]["path"] == "/apps/18095/dags/deploy"
+    assert not dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["ok"]
+    assert dock.act(conn, "s2", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["gone"]
+    assert dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["ok"]
     assert [r["name"] for r in dock.state(conn, "s1", cfg.home)["dagu"]] == ["deploy ENV=prod"]
 
 
