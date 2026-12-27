@@ -246,6 +246,16 @@ const text = (n) => JSON.stringify(n)
 
 
 @needs_node
+def test_a_session_with_nothing_open_offers_only_the_plan(conn):
+    js = GUI % {"state": json.dumps(dock.state(conn, "ses_abc")), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    enabled = json.loads(r.stdout)["enabled"]
+    assert "plan" not in enabled   # no has(): always offered, for its Start planning switch
+    assert enabled["questions"] is False and enabled["drafts"] is False
+
+
+@needs_node
 def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     questions.ask(conn, "ses_abc", ASK)
     drafts.add(conn, "ses_abc", [DRAFT])
@@ -264,7 +274,9 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
-    assert out["enabled"] == {"signin": False, "dagu": False, "score": False, "panes": False, "browse": False}   # only with something
+    # only with something (Plan always: its Start planning switch); here a question set and a draft are open
+    assert out["enabled"] == {"questions": True, "drafts": True, "signin": False, "dagu": False, "score": False,
+                              "panes": False, "browse": False}
     assert out["pills"]["needs"] is None and out["pills"]["score"] is None
     for icon in ("question", "draft", "plan", "key", "flow", "score", "bell", "table"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()

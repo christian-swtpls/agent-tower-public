@@ -1,5 +1,5 @@
-// The Tower's side panels in OpenCode 2's own dock: Questions (ask_user), Message drafts (draft_message), Plan
-// (side-plan), and while there is one, a Sign-in (agent-tower qr), the session's Dagu runs and its Score, drawn by
+// The Tower's side panels in OpenCode 2's own dock: Plan (side-plan), and while they have something, Questions
+// (ask_user), Message drafts (draft_message), a Sign-in (agent-tower qr), the session's Dagu runs and its Score, drawn by
 // OpenCode itself, beside the session on a wide page and in its More menu on a phone. Pills above the message box say
 // what waits for the user, and open its panel.
 //
@@ -710,7 +710,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // Room below the last field on a phone while one is typed into: it can scroll up above the on-screen keyboard.
   const KEYBOARD = 320
   const typing = (id) => editorsOf(id).some((f) => { try { return Boolean(f.Focused?.()) } catch { return false } })
-  // has(data): offered only while it has something (sign-in, Dagu, score); without it, always.
+  // has(data): offered only while it has something (all but Plan); without it, always.
   // foot(sid, e): a row pinned under the scrolling part, always in reach (the Questions' Send answers).
   // On a phone a panel replaces the chat ("menu", as OpenCode's own Media panel); the page shows OpenCode's
   // Session | Changes | More bar meanwhile (opencode2_tools.js): Session is the way back. ("drawer" stacked a second copy
@@ -739,8 +739,10 @@ module.exports = plugin.defineWindow((ctx) => {
       })
     },
   })
-  panel("questions", "Questions", "question", 1, questionsView, undefined, undefined, questionsFoot)
-  panel("drafts", "Message drafts", "draft", 2, draftsView)
+  // Every panel is offered only while it has something, except Plan: its Start planning switch must be in reach while
+  // planning is off and there are no steps yet. The pills say when one comes (a question set, a draft) and open it.
+  panel("questions", "Questions", "question", 1, questionsView, (d) => d.questions, undefined, questionsFoot)
+  panel("drafts", "Message drafts", "draft", 2, draftsView, (d) => d.drafts?.length)
   panel("plan", "Plan", "plan", 3, planView)
   panel("signin", "Sign-in", "key", 4, signinView, (d) => d.signins?.length)
   panel("dagu", "Dagu", "flow", 5, daguView, (d) => d.dagu?.length)
