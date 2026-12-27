@@ -63,7 +63,36 @@
   // The keyboard goes back to what the panel lay beside.
   const giveBack = () => { const frame = page()?.querySelector('iframe:not([hidden])'); if (frame) frame.focus(); else window.term?.focus() }
   const narrow = () => ((page() ?? terminal)?.getBoundingClientRect().width ?? 0) + taken < NARROW
-  const offers = client => Boolean(tab && client.chipText(tab))
+
+  // OpenCode's page draws these panels in its own dock (agent_tower/dock.py). The tower says so (the tab's `dock`, its
+  // fields then empty) only once the page has asked it, and a page that loads (a new tab, a reload, a laptop waking up)
+  // takes seconds to get there: 2.6 s on the tower itself, longer over a slow line. Meanwhile the tab would show its
+  // pills here, open a panel for each run new to this browser, and then drop them again. So a tab whose page is on
+  // screen with the Tower's plugin trusted (the key opencode2_page.js sets, same origin) leaves them to the page: as
+  // long as the tower says dock, and for DOCK_GRACE after the page came on screen or the tower last said so. A page
+  // whose dock never comes (OpenCode asks to trust the plugin again) gets the panels back after that.
+  const DOCKED = new Set(['questions', 'drafts', 'score', 'dagu', 'signin', 'needs-you'])
+  const DOCK_GRACE = 30000
+  const docked = new Map()   // tab id -> when its page came on screen or the tower last said dock
+  let pageTab = null         // the tab whose page is on screen, as of the last check
+  const trusted = t => {
+    const url = String(t?.web ?? '')
+    const port = url.match(/^\/apps\/([0-9]+)\//)?.[1]
+    if (!port || !/[?&]session=ses_/.test(url)) return false
+    try { return localStorage.getItem(`rune.plugin_trust:srv:${location.origin}/apps/${port}/agent-tower-dock`) !== null } catch { return false }
+  }
+  function inDock(t) {
+    const on = Boolean(t && page())
+    if (on && pageTab !== t.id) docked.set(t.id, Date.now())   // its page just came on screen (or back)
+    pageTab = on ? t.id : null
+    if (!on) return false
+    if (t.dock) { docked.set(t.id, Date.now()); return true }
+    return trusted(t) && Date.now() - (docked.get(t.id) ?? 0) < DOCK_GRACE
+  }
+  document.addEventListener('visibilitychange', () => {   // a page back from the background asks again from scratch
+    if (document.visibilityState === 'visible' && pageTab) docked.set(pageTab, Date.now())
+  })
+  const offers = client => Boolean(tab && client.chipText(tab) && !(DOCKED.has(client.name) && inDock(tab)))
 
   // Work out which panel is open for the tab on screen, let every panel draw (or let go), then lay it all out.
   function sync() {
@@ -74,7 +103,8 @@
         const fresh = (client.items?.(tab) ?? []).map(key => `${client.name}:${key}`).filter(key => !known.has(key))
         if (!fresh.length) continue
         for (const key of fresh) known.add(key)
-        if (!(narrow() && typing())) push(tab.id, client.name)   // never cover the terminal under someone's fingers
+        // Never cover the terminal under someone's fingers; never open what OpenCode's dock shows (seen there: known).
+        if (!(narrow() && typing()) && !(DOCKED.has(client.name) && inDock(tab))) push(tab.id, client.name)
         save()
       }
       const names = tab ? stack(tab.id) : []

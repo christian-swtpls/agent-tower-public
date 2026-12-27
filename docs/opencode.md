@@ -327,6 +327,11 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
 - **No doubles.** Each `state` call touches `<tower home>/dock-seen/<session>`; the browser (`window_bar.dock_shown`)
   leaves out its HTML questions, drafts, score, Dagu and sign-in for a tab whose session's dock asked within 15 s. The
   tab's state dot and line stay. A browser that hasn't enabled the plugin never asks, so it keeps the HTML ones.
+  A page that loads (new tab, reload, laptop waking) asks only once OpenCode's app runs: 2.6 s on the tower, longer
+  over a slow line. So `side-panel.js` doesn't wait for the tower: on a tab whose page is on screen and whose plugin is
+  trusted there (the `rune.plugin_trust:…/agent-tower-dock` key below), it hides those pills and panels and opens none
+  for new items, for 30 s after the page came on screen (or back into view, or the tower last said dock). A dock that
+  never comes in that time gets the HTML ones back.
   (`browser/` changes are live after `browser/install.sh`.)
 - **A GUI plugin** (`plugin.toml`, contract 1.22, `capabilities = ["server-rpc"]`). `prepare()` adds its folder to the
   config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say
