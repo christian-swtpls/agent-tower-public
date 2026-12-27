@@ -124,17 +124,64 @@
     }
   }
 
-  // Ctrl+Alt shortcuts (tab switching, Chrome) work while the frame has focus: hand them to this page.
-  function forwardShortcuts(frame) {
-    try {
-      frame.contentWindow.addEventListener('keydown', event => {
+  // A dialog of this page (the tab menu, the new-tab form) open over the frame.
+  const modal = () => document.querySelector('dialog:modal')
+
+  // Focus into the dialog: its focused element, else its first usable control.
+  function intoDialog(dialog) {
+    if (dialog.contains(document.activeElement)) return document.activeElement
+    const first = [...dialog.querySelectorAll('button, input, textarea, select, [tabindex]')]
+      .find(el => !el.disabled && el.offsetParent !== null)
+    ;(first ?? dialog).focus({ preventScroll: true })
+    return dialog.contains(document.activeElement) ? document.activeElement : dialog
+  }
+
+  // Guard one window of a framed page, and the same-origin frames inside it (OpenCode's page holds the app in one):
+  //  - Ctrl+Alt shortcuts (tab switching, Chrome) work while the frame has focus: hand them to this page;
+  //  - while a dialog of this page is open, the page doesn't get the keys: OpenCode puts focus back into its prompt
+  //    when it loses it, so the tab menu's N typed "n" into the prompt instead. Its blur never reaches it, and a key
+  //    that still lands in the frame goes to the dialog.
+  function guard(win) {
+    let doc
+    try { doc = win.document } catch { return }   // another origin: nothing to reach
+    if (!win.__towerGuard) {
+      win.__towerGuard = true
+      for (const name of ['blur', 'focusout']) {
+        win.addEventListener(name, event => { if (modal()) event.stopImmediatePropagation() }, true)
+      }
+      win.addEventListener('keydown', event => {
+        const dialog = modal()
+        if (dialog) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          const target = intoDialog(dialog)
+          const copy = new KeyboardEvent('keydown', {
+            key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
+            metaKey: event.metaKey, repeat: event.repeat, bubbles: true, cancelable: true })
+          target.dispatchEvent(copy)
+          if (copy.defaultPrevented) return
+          // An untrusted key does nothing by itself: Escape closes, Enter or Space presses a button.
+          if (event.key === 'Escape') dialog.requestClose ? dialog.requestClose() : dialog.close()
+          else if ((event.key === 'Enter' || event.key === ' ') && target.matches('button')) target.click()
+          return
+        }
         if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return
         const copy = new KeyboardEvent('keydown', {
           key: event.key, code: event.code, ctrlKey: true, altKey: true, bubbles: true, cancelable: true })
         window.dispatchEvent(copy)
         if (copy.defaultPrevented) event.preventDefault()
       }, true)
-    } catch {}
+    }
+    for (const inner of doc.querySelectorAll('iframe')) {
+      if (inner.__towerGuard) continue
+      inner.__towerGuard = true
+      inner.addEventListener('load', () => { try { guard(inner.contentWindow) } catch {} })
+      try { guard(inner.contentWindow) } catch {}
+    }
+  }
+
+  function forwardShortcuts(frame) {
+    try { guard(frame.contentWindow) } catch {}
   }
 
   function entryFor(id, url, since) {
