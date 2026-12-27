@@ -1339,8 +1339,16 @@ def test_tower_control_sets_the_remote_mcp(monkeypatch):
     assert window_bar.tower_mcp("mcp-mode", "read")[0] == HTTPStatus.OK
     assert window_bar.tower_mcp("mcp-rotate")[0] == HTTPStatus.OK
     assert window_bar.tower_mcp("mcp-mode", "everything")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "abc")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "--json x y")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-public", "http://x")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-shell", "x")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "Ab_3-Ab_3-xyz")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-public", "https://tower-mcp.x.ts.net")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-public", "")[0] == HTTPStatus.OK
     assert seen == [["mcp-remote", "status", "--json"], ["mcp-remote", "mode", "read", "--json"],
-                    ["mcp-remote", "rotate", "--json"]]
+                    ["mcp-remote", "rotate", "--json"], ["mcp-remote", "approve", "Ab_3-Ab_3-xyz", "--json"],
+                    ["mcp-remote", "public", "https://tower-mcp.x.ts.net", "--json"], ["mcp-remote", "public", "", "--json"]]
 
 
 def test_the_claude_desktop_bundle_is_only_for_an_mcp_address(monkeypatch):

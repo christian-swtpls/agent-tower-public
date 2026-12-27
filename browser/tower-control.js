@@ -432,7 +432,8 @@
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
     }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
-      t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
+      t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null,
+      t.id === 'mcp' && info.mcp?.pending?.length ? h('span', { class: 'tc-badge', title: 'A connection waits for your approval' }, info.mcp.pending.length) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
       system: systemSection, mcp: mcpSection }[tab]()
     const keep = view.scrollTop
@@ -798,8 +799,9 @@
   let mcpClient = 'claude-desktop'
   let mcpBusy = ''
   let mcpCopied = ''
+  let mcpPublicDraft = null   // the public address being typed (null: not editing)
   async function mcpAction(body) {
-    mcpBusy = body.action === 'mcp-mode' ? body.mode : body.action
+    mcpBusy = body.action === 'mcp-mode' ? body.mode : body.action + (body.value || '')
     draw()
     try {
       const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -926,7 +928,56 @@
         h('td', { class: 'tc-mcp-args', title: c.error || '' }, c.ok ? h('span', { class: 'tc-good' }, '✓') : h('span', { class: 'tc-bad-text' }, '✗ ', c.error || 'failed')),
         h('td', { class: 'tc-age' }, `${c.ms} ms`)))))
         : h('p', { class: 'tc-muted' }, 'No calls yet. Connect a client, then ask it what your sessions are doing.'))
-    return h('div', {}, h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools), connect), log)
+    return h('div', {}, mcpApprovals(st), h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools),
+      h('div', { class: 'tc-stack' }, connect, mcpPhone(st))), log)
+  }
+
+  // Claude's connectors (claude.ai, and the Claude app on the phone): a sign-in waits for the user's yes here.
+  function mcpApprovals(st) {
+    if (!st.pending?.length) return null
+    return h('section', { class: 'tc-card tc-mcp-approve' }, h('div', { class: 'tc-head' }, h('h2', {}, 'Approve a connection')),
+      h('p', { class: 'tc-muted' }, 'Approve only if this is you connecting now and the code matches the one on your screen.'),
+      st.pending.map(r => h('div', { class: 'tc-mcp-ask' },
+        h('div', {}, h('b', {}, r.client), h('span', { class: 'tc-muted' }, ` wants to use your tower · ${ago(r.created)}`)),
+        h('code', { class: 'tc-mcp-code-big' }, r.code),
+        h('div', { class: 'tc-mcp-ask-buttons' },
+          button(mcpBusy === 'mcp-approve' + r.id ? 'Approving…' : 'Approve', mcpBusy ? null : () => mcpAction({ action: 'mcp-approve', value: r.id }), 'tc-mcp-yes'),
+          button('Deny', mcpBusy ? null : () => mcpAction({ action: 'mcp-deny', value: r.id }))))))
+  }
+  function mcpPhone(st) {
+    const editing = mcpPublicDraft !== null || !st.public_url
+    const address = editing
+      ? h('div', { class: 'tc-mcp-public' },
+        h('input', { type: 'url', class: 'tc-mcp-input', 'data-field': 'mcp-public', placeholder: 'https://tower-mcp.<tailnet>.ts.net',
+          value: mcpPublicDraft ?? st.public_url ?? '', oninput: e => { mcpPublicDraft = e.target.value } }),
+        button(mcpBusy.startsWith('mcp-public') ? 'Saving…' : 'Save', mcpBusy ? null : async () => {
+          const value = (mcpPublicDraft ?? '').trim()
+          await mcpAction({ action: 'mcp-public', value })
+          if (!infoError.mcp) mcpPublicDraft = null
+          draw()
+        }, 'tc-small'),
+        st.public_url ? button('Cancel', () => { mcpPublicDraft = null; draw() }, 'tc-small') : null)
+      : h('div', {}, h('code', { class: 'tc-mcp-value' }, st.connector_url), ' ',
+        button('Copy' + (mcpCopied === 'connector' ? ' ✓' : ''), () => copyText(st.connector_url, 'connector'), 'tc-small'), ' ',
+        button('Change', () => { mcpPublicDraft = st.public_url; draw() }, 'tc-small'))
+    const grants = st.grants || []
+    return card('Claude app and claude.ai', null,
+      h('p', { class: 'tc-muted tc-mcp-lead' }, 'Claude\'s connectors, and so the Claude app on your phone, reach the tower from Anthropic\'s cloud: ',
+        'they need a public https address on port 443, and sign in with OAuth. You approve each new connection here.'),
+      h('dl', { class: 'tc-dl' }, h('dt', {}, st.public_url ? 'Connector URL' : 'Public address'), h('dd', {}, address,
+        st.public_url ? null : h('div', { class: 'tc-muted tc-sub-line' }, 'The address that reaches this tower\'s /mcp from the internet (Tailscale Funnel). Only /mcp and its sign-in answer there.'))),
+      st.public_url ? h('ol', { class: 'tc-mcp-steps' },
+        h('li', {}, 'On claude.ai (computer or phone browser): Settings → Connectors → Add custom connector. Name it Agent Tower, paste the connector URL, Add.'),
+        h('li', {}, 'Press Connect. The page shows a code; approve that code here (you also get a notification).'),
+        h('li', {}, 'Done: the tower is in the Claude app on your phone too (+ → Connectors).')) : null,
+      h('h3', { class: 'tc-subhead' }, 'Connected'),
+      grants.length ? h('table', { class: 'tc-rows' }, h('tbody', {}, grants.map(g => h('tr', {},
+        h('td', {}, h('b', {}, g.client)),
+        h('td', { class: 'tc-muted' }, `approved ${ago(g.approved)}`, g.seen ? ` · last used ${ago(g.seen)}` : ' · not used yet'),
+        h('td', {}, button(mcpBusy === 'mcp-revoke' + g.id ? 'Revoking…' : 'Revoke', mcpBusy ? null : () => {
+          if (window.confirm(`Revoke ${g.client}? It has to sign in and be approved again.`)) mcpAction({ action: 'mcp-revoke', value: g.id })
+        }, 'tc-small'))))))
+        : h('p', { class: 'tc-muted' }, 'Nothing connected through OAuth yet.'))
   }
 
   // ---- Cron: what needs you, one line per job (latest status first), the run log in one line --------------------

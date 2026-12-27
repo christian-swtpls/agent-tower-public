@@ -10,14 +10,20 @@
 
 :{$TOWER_PORT} {
 	# The Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py) checks its own token, so it goes
-	# past the page's sign-in: a client sends one Authorization header. reverse_proxy ends the route there.
-	@mcp path /mcp /mcp/*
+	# past the page's sign-in: a client sends one Authorization header. reverse_proxy ends the route there. With it,
+	# the OAuth sign-in of Claude's connectors (mcp_oauth.py; the library's routes sit at the root).
+	# (ttyd's own GET /token stays the terminal's: OAuth's token endpoint is POST only.)
+	@mcp expression `path('/mcp', '/mcp/*', '/authorize', '/register', '/revoke', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/*') || (path('/token') && method('POST'))`
+	# A public request (Tailscale Funnel adds this header and removes it from anything a client sends) reaches the MCP
+	# and its sign-in only, never the tower's page: that is how only /mcp goes public.
+	@public header Tailscale-Funnel-Request *
 	route {
 		handle @mcp {
 			reverse_proxy unix/{$TOWER_STATE}/mcp.sock {
 				flush_interval -1
 			}
 		}
+		respond @public 404
 		import {$TOWER_STATE}/auth.caddy
 	}
 	# The tower's own pages are never cached. Web tabs (/apps/<port>/) keep their app's own caching: JupyterLab's
