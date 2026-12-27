@@ -147,3 +147,16 @@ def test_status_for_tower_control(cfg, tmp_path, monkeypatch):
     st = mcp_remote.status(cfg)
     assert st["mode"] == "act" and st["token"].startswith("atw_") and st["running"] is False
     assert {t["kind"] for t in st["tools"]} == {"read", "act"} and st["path"] == "/mcp"
+
+
+def test_the_claude_desktop_bundle_runs_the_bridge_with_this_tower(cfg):
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(mcp_remote.bundle(cfg, "https://tower.example.ts.net/mcp")))
+    assert {"manifest.json", "server/index.js"} <= set(z.namelist())
+    m = json.loads(z.read("manifest.json"))
+    assert m["manifest_version"] == "0.3" and m["server"]["type"] == "node"
+    assert m["server"]["mcp_config"]["env"] == {"TOWER_URL": "https://tower.example.ts.net/mcp", "TOWER_TOKEN": token(cfg),
+                                                "TOWER_CLIENT": "Claude Desktop"}
+    assert [t["name"] for t in m["tools"]] == list(mcp_remote.TOOLS) and all(t["description"] for t in m["tools"])
+    assert z.read("server/index.js") == mcp_remote.BRIDGE.read_bytes()

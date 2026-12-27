@@ -169,6 +169,7 @@ def sender_key(client: str) -> str:
 
 
 TOOLS: dict[str, str] = {}   # tool name -> read | act (in the order they are made)
+TOOL_DOCS: dict[str, str] = {}   # tool name -> its first sentence (an MCP Bundle's manifest lists them)
 
 
 def build(cfg):
@@ -188,6 +189,8 @@ def build(cfg):
     def tool(kind: str):
         def wrap(fn):
             TOOLS[fn.__name__] = kind
+            first = re.split(r"(?<=\.)\s", " ".join((inspect.getdoc(fn) or "").split()), maxsplit=1)[0]
+            TOOL_DOCS[fn.__name__] = first.split(": ", 1)[0].rstrip(".") + "."
 
             def before(kwargs):
                 mode = settings(home)["mode"]
@@ -590,8 +593,54 @@ def status(cfg) -> dict:
             "tools": [{"name": n, "kind": k} for n, k in TOOLS.items()], "calls": calls(home)}
 
 
+BRIDGE = Path(__file__).parent / "assets" / "mcp_bridge.js"
+ICON = Path(__file__).parent / "assets" / "bird_idle.png"
+BUNDLE_VERSION = "1.0.0"
+
+
+def manifest(url: str, token: str) -> dict:
+    """An MCP Bundle's manifest: Claude Desktop runs the bridge with its own Node, so the computer needs nothing."""
+    return {
+        "manifest_version": "0.3",
+        "name": "agent-tower",
+        "display_name": "Agent Tower",
+        "version": BUNDLE_VERSION,
+        "description": "Your Agent Tower: see the sessions in its tabs and what waits on you, write to a tab, answer its "
+                       "questions, stage its drafts.",
+        "author": {"name": "Agent Tower"},
+        "icon": "icon.png",
+        "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+            "command": "node", "args": ["${__dirname}/server/index.js"],
+            "env": {"TOWER_URL": url, "TOWER_TOKEN": token, "TOWER_CLIENT": "Claude Desktop"}}},
+        "tools": [{"name": n, "description": TOOL_DOCS.get(n, n)} for n in TOOLS],
+        "compatibility": {"platforms": ["darwin", "win32", "linux"], "runtimes": {"node": ">=18.0.0"}},
+    }
+
+
+def bundle(cfg, url: str) -> bytes:
+    """The .mcpb file for Tower control's "Add to Claude Desktop": a zip of the manifest, the bridge and an icon."""
+    import io
+    import zipfile
+    if not TOOLS:
+        build(cfg)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", json.dumps(manifest(url, settings(Path(cfg.home))["token"]), indent=2))
+        z.write(BRIDGE, "server/index.js")
+        if ICON.exists():
+            z.write(ICON, "icon.png")
+    return data.getvalue()
+
+
 def cli(cfg, args) -> int:
     home = Path(cfg.home)
+    if args.action == "bundle":
+        if not re.fullmatch(r"https?://[^\s/?#]+/mcp", args.url or ""):
+            print("usage: agent-tower mcp-remote bundle --url https://<tower>/mcp > agent-tower.mcpb")
+            return 2
+        import sys
+        sys.stdout.buffer.write(bundle(cfg, args.url))
+        return 0
     if args.action == "serve":
         lock = _hold_lock(home)
         if lock is None:

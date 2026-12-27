@@ -2464,6 +2464,20 @@ def tower_mcp(action, mode=""):
     return (HTTPStatus.OK if data.get("ok") else HTTPStatus.BAD_REQUEST), data
 
 
+def tower_mcp_bundle(url):
+    """Tower control → MCP → Add to Claude Desktop: an MCP Bundle (.mcpb) for this tower's address, with the token."""
+    if not re.fullmatch(r"https?://[^\s/?#]+/mcp", url or ""):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown address."}
+    try:
+        r = subprocess.run([TOWER, "mcp-remote", "bundle", "--url", url], capture_output=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        r = None
+    if r is None or r.returncode != 0 or not r.stdout.startswith(b"PK"):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower mcp-remote bundle is unavailable (an older Tower?)"}
+    return HTTPStatus.OK, r.stdout
+
+
 UPDATE_LOG = Path.home() / ".local/share/agent-tower/update-button.log"
 PLAN_FILE = Path.home() / ".local/share/agent-tower/update-plan.json"   # written by tower-update --plan
 PLAN_LOG = PLAN_FILE.with_suffix(".log")
@@ -2675,6 +2689,18 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.NOT_FOUND, {"text": "No score for this session."})
                 else:
                     self.send(HTTPStatus.OK, data)
+            elif url.path == "/tower" and query.get("part", [""])[0] == "mcp-bundle":   # Tower control → MCP
+                status, data = tower_mcp_bundle(query.get("url", [""])[0])
+                if status != HTTPStatus.OK:
+                    self.send(status, data)
+                    return
+                self.send_response(status)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="agent-tower.mcpb"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"

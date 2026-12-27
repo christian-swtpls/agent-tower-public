@@ -824,24 +824,47 @@
     { id: 'read', label: 'Read only', title: 'It sees the sessions, what waits on you and the patrols; every action is refused' },
     { id: 'off', label: 'Off', title: 'Every request is refused' },
   ]
-  // One config per client, with this page's address and the token. `shown` is the token as displayed (masked or not).
-  function mcpClients(url, token) {
+  // One way in per client, with this page's address and the token: `add` a link that installs it (an app's own install
+  // link, or the Claude Desktop bundle to download and open), `code` what to copy (by hand, or the only way).
+  // `shown` is the token as displayed (masked or not); links always carry the real one.
+  const b64 = text => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+  function mcpClients(url, shown, token) {
     const at = name => `${url}?client=${encodeURIComponent(name)}`
     const json = value => JSON.stringify(value, null, 2)
+    const entry = (name, t) => ({ url: at(name), headers: { Authorization: `Bearer ${t}` } })
     return [
-      { id: 'claude-desktop', label: 'Claude Desktop', where: 'Settings → Developer → Edit Config (claude_desktop_config.json), then quit and reopen Claude. Needs Node.js on that computer (npx); mcp-remote bridges Claude Desktop, which starts only local servers, to this address.',
+      { id: 'claude-desktop', label: 'Claude Desktop', where: 'Download, then open agent-tower.mcpb: Claude Desktop asks to install it. Nothing else to install (it runs on Claude\'s own Node).',
+        add: { label: 'Download for Claude Desktop', href: `/tower?part=mcp-bundle&url=${encodeURIComponent(url)}`, download: 'agent-tower.mcpb' },
+        hand: 'Or by hand (Settings → Developer → Edit Config; needs Node.js for npx):',
         code: json({ mcpServers: { tower: { command: 'npx', args: ['-y', 'mcp-remote', at('Claude Desktop'), '--header', 'Authorization:${TOWER_AUTH}'],
-          env: { TOWER_AUTH: `Bearer ${token}` } } } }) },
-      { id: 'claude-code', label: 'Claude Code', where: 'In a terminal on that computer:',
-        code: `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${token}"` },
-      { id: 'codex', label: 'Codex', where: '~/.codex/config.toml, with TOWER_TOKEN set in your shell to the token:',
-        code: `[mcp_servers.tower]\nurl = "${at('Codex')}"\nbearer_token_env_var = "TOWER_TOKEN"` },
-      { id: 'cursor', label: 'Cursor · LM Studio', where: 'mcp.json (Cursor: Settings → MCP → Add; LM Studio: Program → Install → Edit mcp.json):',
-        code: json({ mcpServers: { tower: { url: at('Cursor'), headers: { Authorization: `Bearer ${token}` } } } }) },
-      { id: 'vscode', label: 'VS Code', where: '.vscode/mcp.json, or MCP: Add Server…',
-        code: json({ servers: { tower: { type: 'http', url: at('VS Code'), headers: { Authorization: `Bearer ${token}` } } } }) },
-      { id: 'other', label: 'Any other', where: 'Any MCP client that speaks Streamable HTTP. Name it with ?client= so the log below shows it; one that starts only local commands goes through mcp-remote, as Claude Desktop does.',
-        code: `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${token}` },
+          env: { TOWER_AUTH: `Bearer ${shown}` } } } }),
+        real: t => json({ mcpServers: { tower: { command: 'npx', args: ['-y', 'mcp-remote', at('Claude Desktop'), '--header', 'Authorization:${TOWER_AUTH}'],
+          env: { TOWER_AUTH: `Bearer ${t}` } } } }) },
+      { id: 'claude-code', label: 'Claude Code', where: 'Paste in a terminal on that computer:',
+        code: `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${shown}"`,
+        real: t => `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${t}"` },
+      { id: 'cursor', label: 'Cursor', where: 'Opens Cursor\'s MCP settings with the tower filled in.',
+        add: { label: 'Add to Cursor', href: `cursor://anysphere.cursor-deeplink/mcp/install?name=tower&config=${encodeURIComponent(b64(JSON.stringify(entry('Cursor', token))))}` },
+        hand: 'Or by hand, in ~/.cursor/mcp.json:', code: json({ mcpServers: { tower: entry('Cursor', shown) } }),
+        real: t => json({ mcpServers: { tower: entry('Cursor', t) } }) },
+      { id: 'vscode', label: 'VS Code', where: 'Opens VS Code with the tower to review and install.',
+        add: { label: 'Add to VS Code', href: `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'tower', type: 'http', ...entry('VS Code', token) }))}` },
+        hand: 'Or by hand, in .vscode/mcp.json:', code: json({ servers: { tower: { type: 'http', ...entry('VS Code', shown) } } }),
+        real: t => json({ servers: { tower: { type: 'http', ...entry('VS Code', t) } } }) },
+      { id: 'lmstudio', label: 'LM Studio', where: 'Opens LM Studio (0.3.17 or newer) to add the tower.',
+        add: { label: 'Add to LM Studio', href: `lmstudio://add_mcp?name=tower&config=${encodeURIComponent(b64(JSON.stringify(entry('LM Studio', token))))}` },
+        hand: 'Or by hand, in mcp.json (Program → Install → Edit mcp.json):', code: json({ mcpServers: { tower: entry('LM Studio', shown) } }),
+        real: t => json({ mcpServers: { tower: entry('LM Studio', t) } }) },
+      { id: 'goose', label: 'Goose', where: 'Opens Goose\'s extension settings with the tower filled in, to review and save.',
+        add: { label: 'Add to Goose', href: `goose://extension?url=${encodeURIComponent(at('Goose'))}&type=streamable_http&id=tower&name=Agent%20Tower&description=${encodeURIComponent('Your Agent Tower')}&timeout=300&header=${encodeURIComponent(`Authorization=Bearer ${token}`)}` } },
+      { id: 'codex', label: 'Codex', where: 'Add to ~/.codex/config.toml (the ChatGPT desktop app reads it too):',
+        code: `[mcp_servers.tower]\nurl = "${at('Codex')}"\nhttp_headers = { "Authorization" = "Bearer ${shown}" }`,
+        real: t => `[mcp_servers.tower]\nurl = "${at('Codex')}"\nhttp_headers = { "Authorization" = "Bearer ${t}" }` },
+      { id: 'gemini', label: 'Gemini CLI', where: 'Paste in a terminal on that computer:',
+        code: `gemini mcp add --scope user -t http -H "Authorization: Bearer ${shown}" tower "${at('Gemini CLI')}"`,
+        real: t => `gemini mcp add --scope user -t http -H "Authorization: Bearer ${t}" tower "${at('Gemini CLI')}"` },
+      { id: 'other', label: 'Any other', where: 'Any MCP client that speaks Streamable HTTP. Name it with ?client= so the log below shows it; one that starts only local commands goes through mcp-remote, as by hand for Claude Desktop.',
+        code: `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${shown}`, real: t => `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${t}` },
     ]
   }
   function mcpSection() {
@@ -850,9 +873,8 @@
     const url = location.origin + (st.path || '/mcp')
     const masked = st.token.slice(0, 8) + '•'.repeat(12)
     const shown = mcpShowToken ? st.token : masked
-    const clients = mcpClients(url, shown)
+    const clients = mcpClients(url, shown, st.token)
     const client = clients.find(c => c.id === mcpClient) || clients[0]
-    const real = mcpClients(url, st.token).find(c => c.id === client.id)
     const copied = what => mcpCopied === what ? ' ✓' : ''
     const status = st.mode === 'off' ? h('span', { class: 'tc-muted' }, 'off: every request is refused')
       : st.running ? h('span', { class: 'tc-good' }, '● listening', h('span', { class: 'tc-muted' }, st.mode === 'read' ? ' · read only' : ' · read + act'))
@@ -882,9 +904,12 @@
       h('div', { class: 'tc-seg tc-mcp-clients' }, clients.map(c => h('button', {
         type: 'button', 'aria-pressed': String(c.id === client.id), onclick: () => { mcpClient = c.id; draw() } }, c.label))),
       h('p', { class: 'tc-muted tc-mcp-where' }, client.where),
-      h('pre', { class: 'tc-mcp-code' }, client.code),
-      h('div', {}, button('Copy' + copied('config'), () => copyText(real.code, 'config'), 'tc-small'),
-        mcpShowToken ? null : h('span', { class: 'tc-muted' }, ' · copies it with the token')),
+      client.add ? h('a', { class: 'tc-btn tc-mcp-add', href: client.add.href, download: client.add.download,
+        onclick: () => window.setTimeout(() => loadInfo('mcp', true), 4000) }, client.add.label) : null,
+      client.code && client.hand ? h('p', { class: 'tc-muted tc-mcp-where' }, client.hand) : null,
+      client.code ? h('pre', { class: 'tc-mcp-code' }, client.code) : null,
+      client.code ? h('div', {}, button('Copy' + copied('config'), () => copyText(client.real(st.token), 'config'), 'tc-small'),
+        mcpShowToken ? null : h('span', { class: 'tc-muted' }, ' · copies it with the token')) : null,
       h('p', { class: 'tc-muted tc-sub-line' }, 'The computer needs to reach this page\'s address (the same network or tailnet you open it from).'))
     const kinds = [['read', 'Read'], ['act', 'Act']]
     const tools = card('Tools', st.mode === 'read' ? 'read only: the act tools refuse' : null,

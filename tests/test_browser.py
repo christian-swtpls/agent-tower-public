@@ -1343,6 +1343,17 @@ def test_tower_control_sets_the_remote_mcp(monkeypatch):
                     ["mcp-remote", "rotate", "--json"]]
 
 
+def test_the_claude_desktop_bundle_is_only_for_an_mcp_address(monkeypatch):
+    import subprocess
+    seen = []
+    monkeypatch.setattr(window_bar.subprocess, "run",
+                        lambda args, **kw: seen.append(args[1:]) or subprocess.CompletedProcess(args, 0, b"PK\x03\x04", b""))
+    assert window_bar.tower_mcp_bundle("https://t.example.ts.net/mcp") == (HTTPStatus.OK, b"PK\x03\x04")
+    for bad in ("", "javascript:alert(1)", "https://t/mcp?x=1", "https://t/other", "https://t/mcp --url x"):
+        assert window_bar.tower_mcp_bundle(bad)[0] == HTTPStatus.BAD_REQUEST
+    assert seen == [["mcp-remote", "bundle", "--url", "https://t.example.ts.net/mcp"]]
+
+
 def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
     monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
