@@ -363,7 +363,9 @@ def follow(conn: sqlite3.Connection, own: sqlite3.Connection, home, row) -> str 
         return None
     settled(conn, row)
     if now["state"] == "waiting":
-        inbox.add(conn, row["session_key"], KIND, f"{name_of(row['dag'], now['params'])} waits for you: {now['step']}", time.time(),
+        # What waits comes first: the tab card shows only the start of this line, and a run name alone looks like
+        # a yellow tab with no reason.
+        inbox.add(conn, row["session_key"], KIND, f"Dagu waits for you: {now['step']} · {name_of(row['dag'], now['params'])}", time.time(),
                   tool=f"run:{row['id']}")
         ping(conn, home, row["session_key"], row["dag"], now)
     return message(row["id"], row["dag"], now) if now["state"] in (*ENDED, "waiting") else None
