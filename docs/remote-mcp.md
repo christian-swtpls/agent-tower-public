@@ -17,14 +17,23 @@ so its tools are your view of the tower and a few of your actions.
 - **Mode**: `act` (default), `read` (the act tools refuse) or `off` (every request is refused, 503).
 
 ## Connect
-Tower control → MCP shows the address (this page's own + `/mcp`), the token, and a config to copy for Claude Desktop,
-Claude Code, Codex, Cursor and LM Studio, VS Code, or any other client. Claude Desktop starts only local servers, so it goes
-through `npx -y mcp-remote <url> --header Authorization:${TOWER_AUTH}`, which needs Node.js on that computer.
-Claude's own custom connectors connect from Anthropic's cloud, which can't reach a tailnet, so they don't work here.
+Tower control → MCP → Connect a client has one way in per client, with this page's address and the token:
+
+| Client | How |
+|---|---|
+| Claude Desktop | **Download for Claude Desktop**: an MCP Bundle (`agent-tower.mcpb`, `agent-tower mcp-remote bundle --url …`); open it and Claude Desktop asks to install. It runs `assets/mcp_bridge.js`, a dependency-free stdio-to-HTTP bridge, on Claude Desktop's own Node, so the computer needs nothing. By hand: `npx mcp-remote` (needs Node.js). |
+| Cursor, VS Code, LM Studio, Goose | **Add to …** buttons: the app's own install link (`cursor://…/mcp/install`, `vscode:mcp/install`, `lmstudio://add_mcp`, `goose://extension`), with the token in it. VS Code and Goose show it for review first. |
+| Claude Code, Gemini CLI | a command to paste (`claude mcp add --transport http …`, `gemini mcp add -t http …`) |
+| Codex (and the ChatGPT desktop app) | `~/.codex/config.toml` with `http_headers` |
+| Any other | the URL and the header |
+
+The install links and the bundle carry the token, as the copied configs do: treat them like the token.
+Claude's own custom connectors and the phone apps connect from Anthropic's cloud. That cloud can't reach a tailnet, and
+those connectors can't send a header.
 A client names itself with `?client=<name>` (or an `X-Tower-Client` header). The call log and the messages it writes
 show that name.
 
-CLI: `agent-tower mcp-remote [status|mode act|read|off|rotate|calls|serve]`.
+CLI: `agent-tower mcp-remote [status|mode act|read|off|rotate|calls|serve|bundle --url URL]`.
 
 ## Tools
 | Read | Act |

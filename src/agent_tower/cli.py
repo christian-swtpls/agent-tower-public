@@ -155,9 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target", nargs="?", help="send: a tab name or session key; show: the message's id")
     p.add_argument("--session", help="the sending session's key (default: the calling session)")
     p = sub.add_parser("mcp-remote", help="the Tower's MCP for your own chat bot over HTTP (Tower control → MCP): "
-                                          "status, serve, mode act|read|off, rotate (a new token), calls")
-    p.add_argument("action", nargs="?", default="status", choices=("status", "serve", "mode", "rotate", "calls"))
+                                          "status, serve, mode act|read|off, rotate (a new token), calls, "
+                                          "bundle --url URL (a Claude Desktop MCP Bundle on stdout)")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "serve", "mode", "rotate", "calls",
+                                                                     "bundle"))
     p.add_argument("value", nargs="?", help="mode: act, read or off")
+    p.add_argument("--url", help="bundle: the tower's MCP address, as the client reaches it (https://…/mcp)")
     p.add_argument("--json", action="store_true", help="one line of JSON")
     p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
                                          "show ID, or ask (JSON list on stdin)")
