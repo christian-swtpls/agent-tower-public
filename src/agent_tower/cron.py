@@ -9,6 +9,7 @@ Jobs live in ~/.config/agent-tower/jobs.toml (AGENT_TOWER_JOBS overrides it), re
     prompt = "/board-upkeep audit"
     mode = "open"                 # a fresh session in a new tab every run, `claude "<prompt>"` in `folder`
     model = "sonnet"              # optional: `claude --model <model>`; the user's default model without it
+    agent = "opencode"            # optional: claude or opencode, an OpenCode 2 tab with its web page; missing = claude (new jobs get the Tower's default written in)
 
     [[job]]
     name = "prod errors"
@@ -87,7 +88,14 @@ REMOVED_FILE = "cron-removed.jsonl"   # the notes, runs and report of removed jo
 LOCK_FILE = "cron.lock"
 HEARTBEAT = "_scheduler"   # state entry of the running scheduler (job names never start with _)
 PROMPTS_DIR = "cron-prompts"
-AGENTS = ("claude", "codex")
+AGENTS = ("claude", "codex", "opencode")   # what may run in a job's pane
+JOB_AGENTS = ("claude", "opencode")         # what a job runs: `agent` in jobs.toml
+OPENCODE_SESSION_ID = re.compile(r"^ses_[A-Za-z0-9]{8,64}$")
+OPENCODE_SESSION = "@opencode_session"      # the pane option the Tower's plugin sets to its OpenCode session
+OPENCODE_WEB = "AGENT_TOWER_OPENCODE_VIEW=web "   # an OpenCode tab shows its web page first
+OPENCODE_PROVIDER = "claude-agent"          # a bare model name (sonnet) is Claude Code's, through OpenCode
+OPENCODE_GRACE_S = 120    # an OpenCode tab starts its server and page before the prompt reaches it
+OPENCODE_SESSION_WAIT_S = 180   # how long a run's OpenCode session id is looked for in its pane
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 MODES = ("open", "resume")
@@ -349,6 +357,7 @@ class Job:
     free_actions: bool = True    # with types: may a run also offer buttons of its own? (False unless set)
     notify: str = "new"          # NOTIFY
     focusons: tuple = ()         # (key, text) of [job.focusons]: noun, id, raise, skip (docs/cron-focusons.md)
+    agent: str = "claude"        # JOB_AGENTS: what each run starts
 
 
 def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
@@ -369,8 +378,14 @@ def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
     prompt = raw.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None, f"{label}: prompt is missing"
+    agent = raw.get("agent") or "claude"
+    if agent not in JOB_AGENTS:
+        return None, f"{label}: agent must be {' or '.join(JOB_AGENTS)}, not {agent!r}"
     session = raw.get("session")
-    if mode == "resume" and (not isinstance(session, str) or not SESSION_ID.match(session)):
+    if mode == "resume" and agent == "opencode" and (not isinstance(session, str) or
+                                                     not OPENCODE_SESSION_ID.match(session)):
+        return None, f"{label}: resume needs session = an OpenCode session id (ses_…)"
+    if mode == "resume" and agent != "opencode" and (not isinstance(session, str) or not SESSION_ID.match(session)):
         return None, f"{label}: resume needs session = a Claude session id"
     folder = raw.get("folder", "~")
     if not isinstance(folder, str) or not folder:
@@ -395,7 +410,7 @@ def validate(raw: dict, index: int) -> tuple[Job | None, str | None]:
         return None, f"{label}: focusons must be a table of text: {', '.join(FOCUSON_CONF)}"
     focusons = tuple((k, _clip(conf[k], cap)) for k, cap in FOCUSON_CONF.items() if str(conf.get(k) or "").strip())
     return Job(name, raw["when"], schedule, prompt, mode, folder, session if mode == "resume" else None, paused,
-               model, tuple(types), free, notify, focusons), None
+               model, tuple(types), free, notify, focusons, agent), None
 
 
 ACTION_TYPE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
@@ -523,12 +538,28 @@ def _locked(path: Path):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def default_job_agent(name: str, session: str | None, path: Path) -> str:
+    """The agent of a job added without one. A job without `agent` in jobs.toml is Claude's (older jobs), so the
+    default is written into new jobs only: a replaced job keeps its agent, a resumed session's id says whose it is
+    (ses_… is OpenCode's), anything else gets the Tower's default agent (OpenCode when installed)."""
+    before = next((r for r in read_raw(path) if isinstance(r, dict) and r.get("name") == name), None)
+    if before is not None:
+        return before.get("agent") or "claude"
+    if session:
+        return "opencode" if OPENCODE_SESSION_ID.match(session) else "claude"
+    from .opencode2 import default_agent
+    agent = default_agent()
+    return agent if agent in JOB_AGENTS else "claude"
+
+
 def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: str | None = None,
             session: str | None = None, paused: bool = False, path: Path | None = None,
             model: str | None = None, actions: list | None = None, free_actions: bool | None = None,
-            notify: str | None = None, focusons: dict | None = None) -> dict:
+            notify: str | None = None, focusons: dict | None = None, agent: str | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid."""
     path = path or jobs_path()
+    if agent is None:
+        agent = default_job_agent(name, session, path)
     raw = {"name": name, "when": when, "mode": mode or ("resume" if session else "open")}
     if raw["mode"] == "open":
         raw["folder"] = folder or "~"
@@ -536,6 +567,8 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
         raw["session"] = session
     if model:
         raw["model"] = model
+    if agent and agent != "claude":
+        raw["agent"] = agent
     raw["prompt"] = prompt
     if paused:
         raw["paused"] = True
@@ -578,11 +611,12 @@ def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> d
     free = job["free_actions"] if "free_actions" in job else before.get("free_actions")
     notify = job["notify"] if "notify" in job else before.get("notify")
     focusons = job["focusons"] if "focusons" in job else before.get("focusons")
+    agent = job["agent"] if "agent" in job else before.get("agent")   # the form may not know it
     out = add_job(name, job.get("when") or "", job.get("prompt") or "", mode=job.get("mode"),
                   folder=job.get("folder") or None,
                   session=(job.get("session") or None) if job.get("mode") != "open" else None,
                   paused=bool(job.get("paused")), path=path, model=job.get("model") or None,
-                  actions=types, free_actions=free, notify=notify, focusons=focusons)
+                  actions=types, free_actions=free, notify=notify, focusons=focusons, agent=agent or None)
     if out["ok"] and old and old != name:
         remove_job(old, path)
         if home:
@@ -628,7 +662,7 @@ def describe(job: Job, now: datetime | None = None, state: dict | None = None) -
     out = {"name": job.name, "when": job.when, "mode": job.mode, "prompt": job.prompt, "paused": job.paused,
            "model": job.model, "next_run": nxt.isoformat(timespec="minutes") if nxt else None,
            "action_types": list(job.actions), "free_actions": job.free_actions, "notify": job.notify,
-           "focusons": dict(job.focusons)}
+           "focusons": dict(job.focusons), "agent": job.agent}
     if job.mode == "open":
         out["folder"] = job.folder
     else:
@@ -1371,8 +1405,42 @@ def pane_command(pane: str, tmux: Tmux) -> str | None:
     return command if pid == pane else None
 
 
-def agent_idle(pane: str, tmux: Tmux) -> bool:
-    """Not mid-turn and the input box empty (as tabs.idle, with an injectable tmux)."""
+def opencode_row(pane: str, db_path: Path | None = None, session: str | None = None) -> dict | None:
+    """The Tower's record of the OpenCode session in `pane` (its plugin reports like Claude's hooks): status,
+    observed_wait, session_id. OpenCode's screen can't be read like Claude's, so idle comes from here.
+
+    A tab started from a spare reports through a server that was started elsewhere, so its record may have no pane: then
+    the session the pane shows (`session`, its @opencode_session). A record that ended counts as idle: no turn runs."""
+    if db_path is None:
+        from .config import load_config
+        db_path = load_config().db
+    if not Path(db_path).exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT session_id, status, observed_wait, waiting_for, background, last_activity_at"
+                               " FROM agents WHERE tmux_pane=? AND kind='session' AND parent_key IS NULL"
+                               " AND ended_at IS NULL ORDER BY last_activity_at DESC LIMIT 1", (pane,)).fetchone()
+            if row is None and session:
+                row = conn.execute("SELECT session_id, CASE WHEN ended_at IS NULL THEN status ELSE 'idle' END AS status,"
+                                   " observed_wait, waiting_for, background, last_activity_at FROM agents"
+                                   " WHERE key=? AND kind='session'", (session,)).fetchone()
+            return dict(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def opencode_waits(row: dict | None) -> bool:
+    """Stopped on a permission prompt or a question in its tab: nobody answers one in a patrol's hidden tab."""
+    return bool(row) and row.get("status") == "waiting"
+
+
+def agent_idle(pane: str, tmux: Tmux, db_path: Path | None = None) -> bool:
+    """Not mid-turn and the input box empty (as tabs.idle, with an injectable tmux). OpenCode: its record says idle."""
+    if pane_command(pane, tmux) == "opencode":
+        row = opencode_row(pane, db_path, pane_session(pane, tmux))
+        return bool(row) and row.get("status") == "idle"
     try:
         screen = tmux("capture-pane", "-e", "-p", "-t", pane).splitlines()
     except (subprocess.SubprocessError, OSError):
@@ -1405,6 +1473,8 @@ def still_working(st: dict, tmux: Tmux, now: float) -> str | None:
     started = float(st.get("started") or st.get("last_run") or 0)
     if now - started < float(st.get("grace") or STARTUP_GRACE_S):
         return "it just started"
+    if command == "opencode" and opencode_waits(opencode_row(pane, session=pane_session(pane, tmux))):
+        return "its agent waits for an answer in its tab (a permission prompt or a question)"
     return None if agent_idle(pane, tmux) else "its agent is still working"
 
 
@@ -1815,8 +1885,33 @@ def open_pane_of(record: dict | None, tmux: Tmux) -> str | None:
 # ------------------------------------------------------------------ running a job ----
 
 def deliver_when_idle(pane: str, text: str) -> bool:
-    from .tabs import type_when_idle
-    return type_when_idle(pane, text, timeout=DELIVER_TIMEOUT_S)
+    from .tabs import send_when_idle   # typed into Claude, handed to OpenCode's plugin
+    return send_when_idle(pane, text, timeout=DELIVER_TIMEOUT_S)
+
+
+def opencode_model(model: str | None) -> str:
+    """` -m provider/model` for `agent-tower opencode`: a bare name (sonnet) is Claude Code's (OPENCODE_PROVIDER)."""
+    if not model:
+        return ""
+    return f" -m {shlex.quote(model if '/' in model else f'{OPENCODE_PROVIDER}/{model}')}"
+
+
+def opencode_command(job: Job, prompt_word: str, session: str | None = None) -> str:
+    """The line typed into a run's tab for an OpenCode job: `agent-tower opencode` starts OpenCode 2 there (its
+    server, terminal client and web page) and sends the prompt once the session is ready."""
+    title = f"AGENT_TOWER_TITLE={shlex.quote(tab_name(job.name))} " if not session else ""
+    resume = f" -s {shlex.quote(session)}" if session else ""
+    # On its web page first, as the new-tab form and Resume open OpenCode (AGENT_TOWER_OPENCODE_VIEW, read by the plugin)
+    return f"{OPENCODE_WEB}{title}agent-tower opencode{resume}{opencode_model(job.model)} --prompt {prompt_word}"
+
+
+def pane_session(pane: str, tmux: Tmux) -> str | None:
+    """The OpenCode session the Tower's plugin in `pane` reports for (OPENCODE_SESSION), once it is set."""
+    try:
+        out = tmux("show-options", "-pqv", "-t", pane, OPENCODE_SESSION).strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return out if OPENCODE_SESSION_ID.match(out) else None
 
 
 class Runner:
@@ -1855,12 +1950,40 @@ class Runner:
         session = str(uuid.uuid4())   # chosen here, so the run's session is known whatever happens to its tab
         st = read_state(self.home).get(job.name, {})
         prompt = followup_prompt(job.name, job.prompt, st) if why == FOLLOWUP_WHY else fresh_prompt(job.name, job.prompt, st)
+        if job.agent == "opencode":   # OpenCode picks the session id: learnt from the tab once it is up
+            window, pane = open_tab(job.name, folder, opencode_command(job, prompt_arg(self.home, job.name, prompt)),
+                                    self.tmux)
+            hand_over(self.home, job.name, now)
+            what = self._done(job, f"started ({why}) in a new OpenCode tab {window} {pane}", now, None, pane=pane,
+                              window=window, pending=False, started=now, grace=OPENCODE_GRACE_S)
+            self._learn_session(job, pane, now)
+            return what
         command = (f"claude --session-id {session}{model_flag(job.model)} -n {shlex.quote(tab_name(job.name))} "
                    f"{prompt_arg(self.home, job.name, prompt)}")
         window, pane = open_tab(job.name, folder, command, self.tmux)
         hand_over(self.home, job.name, now)
         return self._done(job, f"started ({why}) in a new tab {window} {pane}", now, session, pane=pane, window=window,
                           pending=False, started=now, grace=STARTUP_GRACE_S)
+
+    def _learn_session(self, job: Job, pane: str, now: float, wait: float = OPENCODE_SESSION_WAIT_S,
+                       poll: float = 1.0) -> None:
+        """Record the run's OpenCode session once its tab reports it: the run's tab closes, its decisions are typed
+        in and its follow-ups find it by that id, as for a Claude run."""
+        def learn():
+            deadline = time.monotonic() + wait
+            while True:
+                found = pane_session(pane, self.tmux)
+                if found:
+                    record_run(self.home, job.name, now, session=found)
+                    return
+                if time.monotonic() >= deadline:
+                    write_log(self.home, job.name, f"its OpenCode tab {pane} reported no session within {int(wait)} s")
+                    return
+                time.sleep(poll)
+        if self.background:
+            threading.Thread(target=learn, daemon=True).start()
+        else:
+            learn()
 
     @staticmethod
     def _resume_prompt(job: Job, st: dict, why: str) -> str:
@@ -1913,12 +2036,14 @@ class Runner:
                               pane=None, window=None)
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
-        command = (f"claude --resume {job.session}{model_flag(job.model)} "
-                   f"{prompt_arg(self.home, job.name, self._resume_prompt(job, st, why))}")
+        prompt_word = prompt_arg(self.home, job.name, self._resume_prompt(job, st, why))
+        command = opencode_command(job, prompt_word, job.session) if job.agent == "opencode" else \
+            f"claude --resume {job.session}{model_flag(job.model)} {prompt_word}"
         window, pane = open_tab(job.name, folder, command, self.tmux)
         hand_over(self.home, job.name, now)
         return self._done(job, f"resumed ({why}) in a new tab {window} {pane}", now, job.session, pane=pane, window=window,
-                          pending=False, started=now, grace=STARTUP_GRACE_S)
+                          pending=False, started=now,
+                          grace=OPENCODE_GRACE_S if job.agent == "opencode" else STARTUP_GRACE_S)
 
 
 class Scheduler:
@@ -2664,8 +2789,9 @@ def work_brief(name: str, st: dict, f: dict, n: int) -> str:
     return "\n".join(lines)
 
 
-def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> str:
-    """Open the tab of a work session (choose with SESSION): a fresh Claude in the patrol's folder, selected, with the
+def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux, wait: float = OPENCODE_SESSION_WAIT_S) -> str:
+    """Open the tab of a work session (choose with SESSION): a fresh session of the patrol's agent (OpenCode on its web
+    page, or Claude; a job gone from jobs.toml gets the Tower's default) in the patrol's folder, selected, with the
     brief as its first prompt. Records its session, pane and window on the decision. Returns how it went."""
     d = find_decision(home, name, n)
     if d is None or d.get("kind") != SESSION or d.get("status") != "pending":
@@ -2680,9 +2806,19 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
         folder = str(Path.home())
     subject = re.sub(r"^(Reply to|Send your reply to|Answer)\s+", "", f.get("what", "").split(":")[0].strip()) or name
     tab = tab_name(subject)   # "◷ Oleksii": in the patrols' group in the bar, one mark only
-    session = str(uuid.uuid4())
-    command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
-               f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")
+    if job:
+        agent = job.agent
+    else:
+        from .opencode2 import default_agent
+        agent = default_agent() if default_agent() in JOB_AGENTS else "claude"
+    prompt = prompt_arg(home, name + '-work', work_brief(name, st, f, n))
+    if agent == "opencode":   # OpenCode picks the session id: learnt from the tab once it is up
+        session = None
+        command = (f"{OPENCODE_WEB}AGENT_TOWER_TITLE={shlex.quote(tab)} agent-tower opencode"
+                   f"{opencode_model(job.model if job else None)} --prompt {prompt}")
+    else:
+        session = str(uuid.uuid4())
+        command = f"claude --session-id {session} -n {shlex.quote(tab)} {prompt}"
     try:
         session_name = current_session(tmux)
         anchor = cron_anchor(session_name, tmux)   # beside the other patrol tabs
@@ -2699,7 +2835,23 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
         return "failed"
     _set_decision(home, name, n, status="sent", session=session, pane=pane, window=window, sent_at=time.time())
     write_log(home, name, f"work session #{n} opened in {window} {pane}")
+    if session is None:   # detached already (`agent-tower cron worksession`): waiting here holds up no click
+        found = _wait_for_pane_session(pane, tmux, wait)
+        if found:
+            _set_decision(home, name, n, session=found)
+        else:
+            write_log(home, name, f"work session #{n}: its OpenCode tab {pane} reported no session within {int(wait)} s")
     return "sent"
+
+
+def _wait_for_pane_session(pane: str, tmux: Tmux, wait: float, poll: float = 1.0) -> str | None:
+    """The OpenCode session a tab reports (its @opencode_session), once it is up; None after `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        found = pane_session(pane, tmux)
+        if found or time.monotonic() >= deadline:
+            return found
+        time.sleep(poll)
 
 
 def _reopen_after_session(home: Path, name: str, n: int, why: str) -> None:
@@ -3018,7 +3170,7 @@ def cli(cfg, args) -> int:
                   file=sys.stderr)
             return 2
         out = add_job(args.name, args.when, args.prompt, mode=args.mode, folder=args.folder, session=args.session,
-                      paused=args.paused, model=args.model)
+                      paused=args.paused, model=args.model, agent=getattr(args, "agent", None))
     elif action == "save":
         try:
             out = save_job(json.loads(sys.stdin.read()), home=cfg.home)

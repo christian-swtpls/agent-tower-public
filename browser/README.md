@@ -9,6 +9,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 - **+** after the last tab opens the new-tab form: the new tab comes after the open one and starts in its folder, like `Ctrl + Alt + N`. It stays in view while the tabs scroll, at the right of the bar or at the bottom of the list (tabs at the left); on a phone it scrolls with them.
 - A session dropdown at the left switches the page to another tmux session of the same workspace: folders listed under `workspaces` in Agent Tower's config (e.g. a second identity's `~/research_projects`) are kept apart, so a session started in one sees only that workspace's sessions, waiting dots, Resume list and Tower. Each browser tab keeps its own session in the URL (`?arg=<session>`).
 - Long-press a tab (or right-click, or hold the mouse half a second) for its menu: rename, new tab (Claude, Codex, OpenCode, Shell or Jupyter, with a session name; Resume a past session; Tower, which brings back the logo tab, shows only while that tab is closed), unsplit, close, and close with learnings (only when a `learnings` skill is installed in `~/.claude/skills`: the tab's Claude runs `/learnings`, you answer its questions in the side pane, and the tab closes once that turn is over and no question is open; "Keep tab open" stops it). Single-key shortcuts work while the menu is open; splitting stays on the keyboard (`\` side by side, `-` top/bottom).
+- On a phone (up to 599 px wide) that menu is a sheet from the bottom: tap the open session's name in the bar, or hold a card in the session grid (the count, or a swipe down on the bar, shows the grid). Tap the name to rename, a colour to try it (the sheet stays open), a pill for the tab's questions, drafts, workflow or score. **Chrome tabs** unfolds; closing asks first, at the bottom. The phone's back gesture goes back one step; the ✕, a tap outside or a pull on the sheet's head puts it away. Its **Notifications on this phone** switch does what the bell does elsewhere, and says why when they can't work.
 - A split tab (2+ panes) shows a small ✕ in the top-right corner of every pane (click or tap). A shell pane closes at once; a pane running Claude or Codex asks first. The page places the buttons from `GET /tmux-windows?layout=<window id>` (tmux's pane geometry) and the terminal's cell size; `close-pane` is a tab action that runs `tmux kill-pane`.
 - Each agent tab shows its model and how full its context window is ("Opus 5.5 | 16%"), read from the newest turn in the session's transcript (Codex reports its own window size).
 - For Claude or Codex, the new-tab field takes a name or a prompt. A few words are the tab's name. Anything longer, or more than one line, is a prompt: the agent starts working on it, and Haiku (`claude -p`, with hooks and MCP off) names the tab within a couple of seconds. Shift+Enter adds a line.
@@ -28,18 +29,34 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
 
   The box runs `docker run --rm -it --name <id>-<window>-<time> … <image> bash -c 'cd <workdir> && exec <command>'`. With `claude`, the tab name goes in as `-n <name>`. A prompt is mounted read-only at `/tmp/agent-tower-prompt.txt` and passed as the first message. Commands that are neither Claude nor Codex take no prompt.
 - On a desktop, Control + Option (Ctrl + Alt) plus a key works from anywhere on the page: `1`–`9` go to the 1st–9th tab, `J` / `K` previous / next, `` ` `` the 🌐 Chrome tab and back, `N` new tab (then, still held, the letter on a button picks what to start: `C` Claude, `X` Codex, `O` OpenCode, `S` Shell, `K` Sandboxes, `J` Jupyter, `R` Resume, `T` Tower, and `1`–`9` the model), `R` rename, `Q` questions, `\` / `-` split, `W` close, `S` session, `/` the list of shortcuts. Option alone is left alone, because Mac layouts type characters with it (UK ⌥3 = #).
+- **Chat on the session cards** (`chat-peek.js`): a web tab's card shows the end of its chat when the page answers
+  `<page>/__tower/preview` (`src/agent_tower/opencode2_preview.js`); every other tab keeps its terminal's lines.
+- **Pill row** (`side-panel.js`): above the terminal, or above a web tab's page, one pill per panel with something to say for the session on
+  screen; the terminal gives up the row's height while it shows, so no pill covers its text. The colour says what it is:
+  yellow waits for you (questions, a sign-in, drafts, a Dagu run waiting: `profile needs you`), red failed. At the
+  right end two quiet outlines: **Dagu** with one dot per recent run, newest last (green passed, red failed, blue
+  running; the tooltip names them), then the score (`Score 223 ↑`, red while it falls). Those that want something come
+  first. A pill opens its panel and is ringed while that panel is open; it goes when
+  what it shows is done, so pills have no ✕. The row stays above a panel that covers the terminal (a phone): another pill changes to its
+  panel, the ringed one goes back to the terminal. Only while a phone's keyboard leaves little room is it covered.
 - **Questions panel** (`questions-panel.js`): an agent's list of questions opens beside its terminal, or over it on a
   narrow screen: there one question at a time, a tapped answer leads to the next, and a check of all answers comes
-  before sending. It never takes the keyboard, and while you type in a narrow terminal it waits behind a yellow chip.
-  ✕ closes it and keeps your answers in this browser; the chip, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
+  before sending. It never takes the keyboard, and while you type in a narrow terminal it waits behind its yellow pill.
+  ✕ closes it and keeps your answers in this browser; its pill, `Ctrl + Alt + Q` or the tab menu (`Q`) brings it back,
   Ctrl/Cmd+Enter sends. With no questions open, the same key asks the agent for its open ones. Answers that could not
   be typed into the session stay in the panel with **Send again**.
+- **Read aloud** (`speech-panel.js`): a short spoken reply an agent sends with the `speak` tool (or `agent-tower
+  speech say`), only when your prompt asks for one ("read it to me", "tell me out loud"). The browser's own speech
+  engine reads it (on-device voices first), once, on one device: every open page claims it (`POST /speech`) and the
+  page you touched in the last two minutes wins. From another tab it starts with that tab's name. The session's tab then
+  shows a quiet **Read aloud** pill for ten minutes, with the text, **Play**, **Stop** and the speed (1.2× by default, kept per browser). A browser that won't speak
+  without a tap (iPhone Safari) turns the pill yellow: **Tap to hear**.
 - **Drafts panel** (`drafts-panel.js`): messages an agent drafted for you (`draft_message`), newest first, beside or
   over the terminal like the questions panel: the text to edit, **Copy** (the clipboard API on https and localhost,
   else a copy from the selected field, which also works over plain http on a phone), **Stage** (typed into the
-  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. ✕ (on the panel or
-  its chip) discards every draft in it for good, as Done does (the agent is not told); Escape only hides the panel, and
-  the blue chip or the tab menu's **Message drafts** brings it back. Each draft shows a
+  session as `[stage draft #N] …`; the agent stages it and reports staged or not staged here) and **Done**. ✕ on the panel
+  discards every draft in it for good, as Done does (the agent is not told); Escape only hides the panel, and
+  its pill or the tab menu's **Message drafts** brings it back. Each draft shows a
   preview as Slack would (emoji for `:shortcodes:` from a built-in map, mrkdwn, links; built with text nodes only, never
   as HTML), with the raw text under **Edit text**; Copy and Stage send the raw text. **Shorter** types
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
@@ -47,8 +64,8 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   terminal like the drafts panel. A hook in another repo writes one state file per Claude session
   (`<dir>/<session_id>.json`; `dir` and the card links' GitHub repos are set in `~/.config/agent-tower/config.toml` under
   `[score]`, see `score_state.py`; default dir `$XDG_STATE_HOME/tower-score`); the tab's session key is that file's
-  name, so a tab whose session has no usable file (or a `skip` one) has no chip and no panel. The chip (`▲<total>`) or
-  the tab menu's **Session score** opens it; a drop in the total brings a hidden chip back. It shows the total with its
+  name, so a tab whose session has no usable file (or a `skip` one) has no pill and no panel. Its pill (`Score <total> ↑`)
+  opens it (on a phone, the tab sheet's Score pill); while the total drops the pill turns red (`↓`). It shows the total with its
   24 h change, the beat and the idle count, a 24 h line, the cards grouped as Working, At its stop and Waiting (a red `!`
   marks a low one), each row opening its hint, its own history and a link to GitHub, and the last change. It refreshes every
   20 s while open. `GET /score?session=<key>` serves the same numbers. The 24 h line starts from card scores only,
@@ -82,7 +99,7 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   Tower still knows which session started it (`delegated_by`).
 - **Pinned tabs:** the logo tab and the ⏰ tab stay at the left while the other tabs scroll. ⏰ shows how many jobs there are and how many cron tabs work right now (on top: running/jobs), turns yellow when one needs you, and opens Tower control's Cron section. Tabs named "⏰ …" (the ones the scheduler opened) are not in the bar, except the one you are on; the Cron section lists them all. A job that types into one of your own tabs leaves that tab where it is. In a very narrow bar (300px or less) only the logo stays pinned. All tabs are as high as the tallest one.
 - **Tabs at the left:** from 1100px width the tabs are a list at the left, with room for full names. The button at its top right (◧ / ⬒) puts them on top or back; each browser remembers its choice. Narrower screens always have them on top.
-- **Tower control:** the logo tab opens a page instead of a terminal (`tower-control.js`), in sub-tabs: Overview (what needs you, token use of live and past sessions, tower, sign-ins, Claude and Codex subscription usage, sessions without a tab), [Cron](../README.md#cron-jobs) (add, edit, run now, pause, each job's previous runs with their sessions, the run log), Changes, Repos and System. **Terminal home pane** goes to the old home pane. A red dot on the logo means a cron run failed, `jobs.toml` has a bad entry or no scheduler runs.
+- **Tower control:** the logo tab opens a page instead of a terminal (`tower-control.js`), in sub-tabs: Overview (what needs you, token use of live and past sessions, tower, sign-ins, Claude and Codex subscription usage, sessions without a tab), [Cron](../README.md#cron-jobs) (add, edit, run now, pause, each job's previous runs with their sessions, the run log), Changes, Repos and System. It also opens whenever the tower tab is the active one, so the terminal home pane never shows here; it keeps running in tmux, because it runs the scheduler. A red dot on the logo means a cron run failed, `jobs.toml` has a bad entry or no scheduler runs.
 - The yellow dot turns red after 15 minutes. Hidden tabs show as a count at the bar's edge, other sessions as a dot in the dropdown, and the page title carries the total. This needs [Agent Tower](../README.md).
 - On a phone, swiping in any tab scrolls the pane under your finger. Hold a finger still for half a second, then drag, to select text; letting go copies it. A window named `tower` or `Agent Tower` also keeps the keyboard hidden until you tap ⌨.
 

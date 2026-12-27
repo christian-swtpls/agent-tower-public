@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 
 GUIDE_MAX = 60_000                              # characters of one guide
@@ -22,9 +23,19 @@ user sees this tab live, and can see panes you open beside it. To see a pane you
 - "Interactive shell", "shell pane", a login, a password, MFA, sudo, or any command the user must run: load the \
 `user-run` skill. It opens a shell beside you with the command typed, and the user presses Enter. Your own shell tool \
 has no terminal for the user to type in. Don't open a sign-in web page in place of a command's login.
+- When you have the `rune` server's tools (`open_terminal`), the user is looking at OpenCode's web page, not at this \
+pane, and a pane beside it stays hidden. For a command the user should see, type into or run, use OpenCode's own \
+terminal beside the chat instead: the `interactive-cmd` skill's "OpenCode 2 page" section.
 - "Side pane", "plan pane", "todo list": load the `side-plan` skill. Send your steps at the start of work with 3 or \
 more steps."""
 NO_TMUX_NOTE = "- This session is not in a tmux pane: skills that open a pane beside you do not work here."
+BROWSE_NOTE = """\
+- Two browsers. The user's own Chrome, on their computer (their logins and windows): the `browse` server's tools \
+(`browse_navigate`, `browse_snapshot`, …; load the `browse:browse` skill first). Use it when they say "my browser", \
+"my Chrome", "on my Mac/laptop", or for a page only their own logins reach. The tower's Chrome, which the user watches \
+in the 🌐 Chrome tab: `chrome-devtools`, for everything else (sign-ins of the tower's tools, local apps, tests). Close \
+the tabs you opened in their Chrome when you're done. Not connected: say so and point to the My Chrome panel \
+(OpenCode's dock, + → My Chrome); `agent-tower doctor --browse` names what's wrong."""
 NOTE = """\
 # Where you run: opencode in the Agent Tower
 
@@ -32,6 +43,12 @@ NOTE = """\
 - The skills and guides here were written for Claude Code and apply to you: where they say Claude, read yourself. \
 Tools they call `mcp__<server>__<tool>` are named `<server>_<tool>` here (`chrome-devtools_new_page`, \
 `agent-tower_agent_set_tab`). Ignore steps that need a tool you don't have, and say so when it matters.
+- Claude's artifacts (claude.ai/artifact pages; "the artifact tools", `mcp__claude-artifacts__<tool>`): call \
+`agent-tower_claude_artifacts` with `tool` and `arguments`; it makes that call through Claude Code for you.
+- Dagu (workflows): the Tower runs its own server; never start another. "Open a dagu" means show a workflow's panel: \
+`agent-tower dagu open <name>` (`--start` also runs it, only when asked). `ls ~/.config/agent-tower/workflows` lists them.
+- Your shell call blocks the chat until it ends: start what may take longer than 20 s in the background. Search with \
+`rg` in the repo you mean, never `grep -r` over a folder full of checkouts.
 - When the user says there is a skill for something, look through your skill list for it before asking."""
 
 
@@ -87,7 +104,10 @@ def memories(folder: Path, claude: Path) -> list[tuple[Path, str]]:
 
 def build(cwd: str | None, pane: str | None, claude: Path | None = None) -> str:
     claude = claude or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    parts = [NOTE.format(tmux=TMUX_NOTE.format(pane=pane) if pane else NO_TMUX_NOTE)]
+    tmux = TMUX_NOTE.format(pane=pane) if pane else NO_TMUX_NOTE
+    if shutil.which("browse") and os.environ.get("TOWER_BROWSE", "on") != "off":
+        tmux += "\n" + BROWSE_NOTE
+    parts = [NOTE.format(tmux=tmux)]
     if cwd:
         folder = Path(cwd)
         parts += [f"Instructions from: {path}\n{text}" for path, text in guides_above(folder)]

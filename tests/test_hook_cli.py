@@ -14,7 +14,7 @@ def run_hook(cfg, stdin, *args, reporting=True):
     config.write_text("reporting = true\n" if reporting else "")
     return subprocess.run([sys.executable, "-m", "agent_tower.cli", "hook", *args], input=stdin, capture_output=True,
                           text=True, env={"AGENT_TOWER_HOME": str(cfg.home), "PATH": "/usr/bin:/bin", "PYTHONPATH": SRC,
-                                          "AGENT_TOWER_CONFIG": str(config)}, timeout=20)
+                                          "AGENT_TOWER_CONFIG": str(config), "AGENT_TOWER_PLANNING": "1"}, timeout=20)
 
 
 def test_hook_never_fails(cfg):

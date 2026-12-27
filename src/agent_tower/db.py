@@ -299,7 +299,7 @@ MIGRATIONS: list[str] = [
         session_key TEXT NOT NULL,
         created_at REAL NOT NULL,
         questions TEXT NOT NULL,            -- JSON [{question, title, why, options: [{label, detail, recommended}], multi}]
-        answers TEXT,                       -- JSON, one per question: {choice: you|skip} or {picked: [index], text}
+        answers TEXT,                       -- JSON, one per question: {choice: you|skip}, {choice: more, text} or {picked: [index], text}
         state TEXT NOT NULL,                -- open | answered | delivered | failed | closed
         answered_at REAL,
         delivered_at REAL,
@@ -335,6 +335,28 @@ MIGRATIONS: list[str] = [
         session_key TEXT PRIMARY KEY,
         at REAL NOT NULL
     );
+    """,
+    # 21: messages between sessions (messages.py); from_key NULL is the Tower's own notice
+    """
+    CREATE TABLE IF NOT EXISTS session_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: "[message #12 …]" names it
+        created_at REAL NOT NULL,
+        from_key TEXT,
+        from_name TEXT NOT NULL,            -- the tab names when it was sent
+        from_agent TEXT,                    -- claude | codex | opencode
+        to_key TEXT NOT NULL,
+        to_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        state TEXT NOT NULL,                -- queued | delivered | failed
+        delivered_at REAL,
+        error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS session_messages_to ON session_messages(to_key, state);
+    """,
+    # planning per session: 'on' or 'off' from the Plan panel's button; NULL follows config.planning (off by default).
+    # While off the session shows no steps, and steps it sends are not kept.
+    """
+    ALTER TABLE agents ADD COLUMN planning TEXT;
     """,
 ]
 

@@ -21,18 +21,23 @@
   bar.append(words, full, shut)
   const ask = make('div', { className: 'dagu-ask', hidden: true })
   const strip = make('div', { className: 'dagu-runs', hidden: true })   // one button per run, when there are several
-  strip.setAttribute('role', 'group')
-  strip.setAttribute('aria-label', 'Runs')
+  const tabs = make('div', { className: 'dagu-tabs' })   // one row that scrolls sideways; the ✕ stays beside it
+  tabs.setAttribute('role', 'group')
+  tabs.setAttribute('aria-label', 'Runs')
+  tabs.addEventListener('wheel', e => {   // a mouse wheel turns it too
+    if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || tabs.scrollWidth <= tabs.clientWidth) return
+    tabs.scrollLeft += e.deltaMode ? e.deltaY * 16 : e.deltaY
+    e.preventDefault()
+  }, { passive: false })
+  strip.append(tabs)
   panel.append(strip, bar, ask)
   const chip = make('button', { type: 'button', className: 'questions-chip dagu-chip', hidden: true })
   document.body.append(panel, chip)
 
-  const CLOSED = 'dagu-closed'
-  const closed = new Set()   // panels closed with ✕, kept over a reload
-  try { for (const id of JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) closed.add(id) } catch {}
-  const keep = () => { try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed])) } catch {} }
-  const met = new Set()      // panels this page has seen
+  // Whether the panel is open, per tab, is side-panel.js's: a new run opens it, ✕ puts it away until the next one.
+  const met = new Set()      // runs this page has seen: which one comes on screen
   let tab = null
+  let showing = false        // the panel is the one open for the tab on screen
   let shown = null   // the panel id whose frame is on the page: kept while other tabs are looked at
   let frame = null
   let run = null     // the run the frame was last pointed at
@@ -59,22 +64,32 @@
     if (f.state === 'waiting') return `waits for you: ${plain(f.step)}${of}`
     return `${f.state.replaceAll('_', ' ')}${f.step && f.state !== 'succeeded' ? `: ${plain(f.step)}` : ''}${of}`
   }
-  // The chip over a terminal that has no room for more: "map needs you +2".
-  const brief = target => {
-    const list = runs(target), f = first(list)
-    if (!f) return ''
-    const how = f.state === 'waiting' ? 'needs you' : f.state && ENDED.includes(f.state) ? f.state.replaceAll('_', ' ') : f.total ? `${f.done}/${f.total}` : '…'
-    return `${names(list).get(f.id)} ${how}${list.length > 1 ? ` +${list.length - 1}` : ''}`
+  // A run that waits for the user is a yellow request ("profile needs you"); else one quiet pill beside the score with a
+  // dot per recent run.
+  const waiting = target => runs(target).find(f => f.state === 'waiting')
+  const tone = target => waiting(target) ? 'you' : 'quiet'
+  const RECENT = 5
+  const dot = f => f.state === 'succeeded' ? '' : RED.includes(f.state) ? 'r' : ENDED.includes(f.state) ? 'x' : 'b'
+  function drawPill(chip, t) {
+    const list = runs(t), wait = waiting(t), short = names(list)
+    const recent = [...list].sort((a, b) => a.id - b.id).slice(-RECENT)
+    const key = [...list].map(f => `${f.id}${f.state}${f.done ?? ''}`).join()
+    if (chip.dataset.key === key) return
+    chip.dataset.key = key
+    chip.title = [...list].sort((a, b) => a.id - b.id).map(f => `${short.get(f.id)}: ${say(f)}`).join('\n')
+    if (wait) { chip.textContent = `${short.get(wait.id)} needs you`; chip.removeAttribute('aria-label'); return }
+    const dots = make('span', { className: 'dagu-dots' })
+    dots.append(...recent.map(f => make('i', { className: dot(f) })))
+    chip.replaceChildren('Dagu', dots)
+    chip.setAttribute('aria-label', `Dagu: ${recent.map(f => `${short.get(f.id)} ${say(f)}`).join('; ')}`)
   }
-  const label = target => {
-    const list = runs(target), f = first(list)
-    return f ? `${list.length > 1 ? `${list.length} workflows · ` : ''}${names(list).get(f.id)} ${say(f)}` : ''
-  }
-  // ✕ puts the panel away for the runs it had: a new one opens it again.
-  const open = () => runs(tab).some(f => !closed.has(f.id))
-  // A hidden chip comes back for a new run, or when one waits for the user or fails; not for each step done.
-  const chipKey = () => runs(tab).map(f => `${f.id}${f.state === 'waiting' ? 'w' : RED.includes(f.state) ? 'r' : ''}`).join()
-  const side = window.sidePanel.add({ name: 'dagu', panel, chip, ready: open, chipText: () => brief(tab), chipKey, covers() {} })
+  window.sidePanel.add({
+    name: 'dagu', panel, chip, draw: drawPill, covers() {},
+    chipText: t => runs(t).length ? 'Dagu' : '',
+    tone,
+    items: t => runs(t).map(f => String(f.id)),
+    update(t, open) { tab = t; showing = open; refresh() },
+  })
 
   // Dagu starts in the system's theme; the Tower is dark. Set once: a theme the user picks in Dagu stays.
   function darken() {
@@ -122,8 +137,13 @@
     ${part('ww-bar')} button { min-width: 36px; height: 36px; font-size: 14px; font-weight: 600; }
     ${part('ww-run-split')} button[aria-label="Start"] { color: var(--foreground); background: var(--secondary); border-color: var(--input); } /* green is the answer's: this one starts another run */
     ${part('ww-dock')} { background: var(--background); }
-    ${part('ww-run-picker')} { height: 40px; background: var(--card); font-size: 14px; }
-    ${part('ww-run-picker')} .font-mono { font-size: 12px; }
+    ${part('ww-run-picker')} { display: none !important; }   /* our run pills and status line say the same */
+    /* Words on Dagu's buttons and tabs: in a narrow frame it hides them and leaves bare icons. */
+    ${part('ww-bar')} button:has(> .sr-only) { width: auto !important; padding: 0 12px !important; gap: 6px !important; }
+    ${part('ww-bar')} button > .sr-only { position: static !important; width: auto !important; height: auto !important; margin: 0 !important; overflow: visible !important; clip: auto !important; clip-path: none !important; white-space: nowrap !important; }
+    ${part('ww-bar')} button[aria-label="Start"] > .sr-only { display: none !important; }
+    ${part('ww-bar')} button[aria-label="Start"]::after { content: "Run again"; }
+    ${part('ww-dock')} [role="tab"] > span { display: inline !important; }
     ${part('ww-dock')} [role="tablist"] { height: 48px; padding: 0 12px; gap: 4px; scrollbar-width: none; }
     ${part('ww-dock')} [role="tab"] { height: 36px; padding: 0 10px; font-size: 14px; font-weight: 500; }
     ${part('ww-dock')} [role="tab"][aria-selected="true"] { background: var(--secondary); font-weight: 600; }
@@ -209,7 +229,7 @@
 
   async function look() {
     const f = flow(tab)
-    if (looking || !f || !frame || shown !== f.id || !open() || document.hidden) return
+    if (looking || !f || !frame || shown !== f.id || !showing || document.hidden) return
     const at = { ...f, run: onScreen() ?? f.run }
     if (!at.run || !shows(at)) return
     looking = true
@@ -406,50 +426,86 @@
     return short
   }
 
+  // What a run works on: its first input when that is a word ("profile"), else nothing. Its label: the workflow and that.
+  const subjectOf = r => {
+    const [input, first = ''] = given(r.params)[0] ?? []
+    const value = /^(TARGET|ENV|REF|BRANCH|PR)$/i.test(input) ? '' : first
+    return /[a-z]/i.test(value) ? plain(value.split('/').pop()) : ''
+  }
+  const runLabel = r => subjectOf(r) ? `${plain(r.dag)} · ${subjectOf(r)}` : plain(r.dag)
+  const pillLabel = r => runLabel(r).replace(/^(\w+)-extension\b/, '$1')   // "deploy · profile": the panel title has the whole name
+
   let drawn = ''
+  let sighted = null   // the run whose tab was last brought into sight
   function buttons(f) {
-    const list = runs(tab)
+    // One pill per workflow and what it works on: its newest run (older ones are in Dagu's History), and the one on
+    // screen if that is an older one.
+    const all = runs(tab), latest = new Map()
+    for (const r of [...all].sort((a, b) => b.id - a.id)) if (!latest.has(`${r.dag}|${subjectOf(r)}`)) latest.set(`${r.dag}|${subjectOf(r)}`, r)
+    const list = [...latest.values()]
+    if (!list.some(r => r.id === f.id)) list.push(f)
     strip.hidden = list.length < 2
+    if (strip.hidden) { drawn = ''; sighted = null; if (shut.parentNode !== bar) bar.append(shut) }   // the panel's ✕: in the run row while there is one
     const front = [...list].sort((a, b) => (b.state === 'waiting') - (a.state === 'waiting') || b.id - a.id)
-    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params])])
+    const key = JSON.stringify([f.id, front.map(r => [r.id, r.state, r.done, r.total, r.params]), all.length])
     if (strip.hidden || key === drawn) return
     drawn = key
-    const short = names(list), had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
-    strip.replaceChildren(...front.map(r => {
+    const twice = new Set(list.map(runLabel).filter((name, i, names) => names.indexOf(name) !== i))
+    const short = new Map(list.map(r => [r.id, twice.has(runLabel(r)) ? `${pillLabel(r)} #${r.id}` : pillLabel(r)]))
+    const had = document.activeElement?.closest?.('.dagu-run')?.dataset.id
+    const scrolled = tabs.scrollLeft
+    tabs.replaceChildren(...front.map(r => {
       const ended = ENDED.includes(r.state)
       const item = make('span', { className: `dagu-run dagu-run-${r.state === 'waiting' ? 'waits' : RED.includes(r.state) ? 'failed' : r.state === 'succeeded' ? 'done' : ended ? 'stopped' : 'works'}` })
       item.dataset.id = r.id
       const show = make('button', { type: 'button', title: `${r.dag}: ${say(r)}${r.params ? `\n${r.params}` : ''}` })
       show.setAttribute('aria-pressed', String(r.id === f.id))
-      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '✓' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
-      show.addEventListener('click', () => { picked.set(tab.id, r.id); sync() })
+      show.append(make('b', { textContent: short.get(r.id) }), ' ', TowerIcons.text(`${r.state === 'waiting' ? 'needs you' : ended ? (r.state === 'succeeded' ? '' : RED.includes(r.state) ? 'failed' : 'stopped') : r.total ? `${r.done}/${r.total}` : '…'}`))
+      show.addEventListener('click', () => { picked.set(tab.id, r.id); window.sidePanel.sync() })
       item.append(show)
-      if (ended) {
-        const away = make('button', { type: 'button', className: 'dagu-away', title: 'Put this run away' })
-        away.append(TowerIcons.icon('x'))
-        away.setAttribute('aria-label', `Put ${short.get(r.id)} away`)
-        away.addEventListener('click', () => dismiss(r))
-        item.append(away)
-      }
       return item
     }))
-    if (had) strip.querySelector(`[data-id="${had}"] button`)?.focus()
+    // Finished runs go together, with one button, not a ✕ on each.
+    const over = all.filter(r => ENDED.includes(r.state))
+    if (over.length) {
+      const clear = make('button', { type: 'button', className: 'dagu-clear', textContent: "Clear finished" })
+      clear.addEventListener('click', () => { for (const r of over) dismiss(r) })
+      tabs.append(clear)
+    }
+    if (shut.parentNode !== strip) strip.append(shut)
+    tabs.scrollLeft = scrolled
+    if (had) tabs.querySelector(`[data-id="${had}"] button`)?.focus({ preventScroll: true })
+  }
+  // The run on screen has its tab in sight when it comes on screen; after that the row stays where the user scrolled it.
+  function sight(id) {
+    if (strip.hidden || panel.hidden || sighted === id) return
+    const item = tabs.querySelector(`[data-id="${id}"]`)
+    if (!item) return
+    sighted = id
+    const row = tabs.getBoundingClientRect(), at = item.getBoundingClientRect()
+    if (at.left < row.left + 10) tabs.scrollLeft += at.left - row.left - 10
+    else if (at.right > row.right - 10) tabs.scrollLeft += Math.min(at.right - row.right + 10, at.left - row.left - 10)
   }
   async function dismiss(r) {
     gone.add(r.id)
-    sync()
+    window.sidePanel.sync()
     try {
       const response = await fetch('/dagu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'dismiss', id: r.id }) })
       if (!response.ok) throw new Error()
-    } catch { gone.delete(r.id); sync() }   // it comes back: the tower still has it
+    } catch { gone.delete(r.id); window.sidePanel.sync() }   // it comes back: the tower still has it
   }
 
+  // What the run was started with, on one line: the values, not the names ("PR #3139 · test3 · issue/3115-…"); the
+  // first one is in the title already. All of it, names too, on hover.
   function tell(params) {
     const list = given(params), text = list.map(([name, value]) => `${name} ${value}`).join(' · ')
     if (inputs.title === text) return
     inputs.title = text
     inputs.hidden = !text
-    inputs.replaceChildren(...list.flatMap(([name, value], i) => [i ? ' · ' : '', `${name} `, make('b', { textContent: value })]))
+    const shownSubject = (title.textContent.split(' · ')[1] ?? '')
+    const words = list.filter(([name, value], i) => !(i === 0 && plain(value.split('/').pop()) === shownSubject)).map(([name, value]) => /^PR$/i.test(name) ? `PR #${value}` : /^(REF|BRANCH)$/i.test(name) ? value.replace(/^origin\//, '') : value)
+    inputs.textContent = words.join(' · ')
+    inputs.hidden = !words.length
   }
 
   // Dagu writes the times above its timeline only: the same line once more below it, kept the same.
@@ -478,8 +534,15 @@
     if (!f || shown !== f.id) return
     const now = seen?.id === f.id ? seen : f
     tell(now === seen ? seen.params : '')
-    const last = past.run === now.run && past.total ? `, last time ${took(past.total)}${past.of ? ` (${past.of})` : ''}` : ''
-    status.textContent = say(now) + (now === seen ? counted.text + (spent ? ` · ${took(spent)}${last}` : '') : '')
+    const last = past.run === now.run && past.total ? ` (last time ${took(past.total)}${past.of ? `, ${past.of}` : ''})` : ''
+    // Two lines: what happens ("Failed: Live tests (one run)"), then how far and how long.
+    const [state, ...rest] = say(now).split(' · ')
+    const more = [rest.join(' · ') + (now === seen ? counted.text : ''), now === seen && spent ? `${took(spent)}${last}` : ''].filter(Boolean).join(' · ')
+    const head = state.charAt(0).toUpperCase() + state.slice(1)
+    if (status.dataset.text !== head + more) {
+      status.dataset.text = head + more
+      status.replaceChildren(make('b', { textContent: head }), ...(more ? [make('span', { textContent: more })] : []))
+    }
     panel.classList.toggle('dagu-waiting', now.state === 'waiting')
     panel.classList.toggle('dagu-failed', ['failed', 'rejected', 'error'].includes(now.state))
     question(now === seen ? seen : null)
@@ -609,7 +672,8 @@
     frame = shown = run = seen = null
   }
 
-  function sync() {
+  function refresh() {
+    if (!tab) return
     const fresh = runs(tab).filter(f => !met.has(f.id))
     if (fresh.length) {
       const before = runs(tab).find(f => f.id === picked.get(tab.id))
@@ -618,12 +682,9 @@
       // A new run comes on screen by itself only when nobody can be reading: the one there has ended.
       if (started) { picked.set(tab.id, started.id); shown = started.id; run = started.run; seen = null }
       else if (!before || ENDED.includes(before.state)) picked.set(tab.id, opening(before ? fresh : runs(tab)).id)
-      // Never cover the terminal under someone's fingers: the chip says it is there.
-      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) for (const f of fresh) closed.add(f.id)
-      else if (fresh.some(f => !closed.has(f.id))) side.raise()   // just opened by the agent
     }
     const f = flow(tab)
-    if (f && open()) {
+    if (f && showing) {
       picked.set(tab.id, f.id)
       if (shown !== f.id) {
         drop()
@@ -639,29 +700,26 @@
         run = f.run
         if (onScreen() !== run) load(`${f.path}?run=${encodeURIComponent(run)}&dock=timeline`)
       }
-      title.textContent = f.dag
+      title.textContent = runLabel(f)
       full.href = f.run ? `${f.path}?run=${encodeURIComponent(f.run)}` : f.path
       buttons(f)
       show()
     }
     window.sidePanel.place()
+    if (f && showing) sight(f.id)
   }
   document.addEventListener('phone-tabs:windows', event => {
     tab = event.detail.find(window => window.active) ?? null
     if (shown && !event.detail.some(window => runs(window).some(f => f.id === shown))) drop()
-    sync()
   })
-  const tabs = {
-    label,
+  const menu = {
     open(target) {
-      for (const f of runs(target)) { closed.delete(f.id); met.add(f.id) }
+      for (const f of runs(target)) met.add(f.id)
       picked.set(target.id, first(runs(target))?.id)   // what the label named
-      keep()
-      side.raise()
-      if (tab?.id === target.id) sync()
+      window.sidePanel.open('dagu', target.id)
     },
   }
-  shut.addEventListener('click', () => { for (const f of runs(tab)) closed.add(f.id); keep(); drop(); window.sidePanel.place(); window.term?.focus() })
-  chip.addEventListener('click', () => { if (tab) tabs.open(tab) })
-  window.daguPanel = tabs
+  shut.addEventListener('click', () => { drop(); window.sidePanel.close('dagu') })
+  chip.addEventListener('click', () => { if (tab) menu.open(tab) })
+  window.daguPanel = menu
 })()
