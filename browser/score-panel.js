@@ -237,7 +237,6 @@
   })
 
   window.scorePanel = {
-    label: target => target.score ? `Session score (${target.score.total})` : '',
     shown: () => window.sidePanel.isOpen('score'),
     open(target) { if (target?.score) window.sidePanel.open('score', target.id) },
     close() { window.sidePanel.close('score') },

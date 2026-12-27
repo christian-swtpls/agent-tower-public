@@ -83,10 +83,6 @@
     chip.replaceChildren('Dagu', dots)
     chip.setAttribute('aria-label', `Dagu: ${recent.map(f => `${short.get(f.id)} ${say(f)}`).join('; ')}`)
   }
-  const label = target => {
-    const list = runs(target), f = first(list)
-    return f ? `${list.length > 1 ? `${list.length} workflows · ` : ''}${names(list).get(f.id)} ${say(f)}` : ''
-  }
   window.sidePanel.add({
     name: 'dagu', panel, chip, draw: drawPill, covers() {},
     chipText: t => runs(t).length ? 'Dagu' : '',
@@ -717,7 +713,6 @@
     if (shown && !event.detail.some(window => runs(window).some(f => f.id === shown))) drop()
   })
   const menu = {
-    label,
     open(target) {
       for (const f of runs(target)) met.add(f.id)
       picked.set(target.id, first(runs(target))?.id)   // what the label named
