@@ -148,6 +148,11 @@ patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent
 With a workflow file for [Dagu](https://github.com/dagucloud/dagu) (in the image, idle until there is one), an agent starts a prepared workflow and the user
 follows it, and answers its questions, in the side panel: [docs/dagu.md](docs/dagu.md).
 
+## Scored objectives (planned)
+
+A long-running job brings a scorer; the Tower keeps the session's score, feeds it to the agent, sets its beat, books
+idle time and shows it in a Score panel. Design, not built yet: [docs/objectives.md](docs/objectives.md).
+
 ## Home pane and dashboard
 
 ```bash
