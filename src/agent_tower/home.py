@@ -464,6 +464,8 @@ def run(cfg) -> int:
     start_background(cfg)   # cron jobs (cron.py): one scheduler per tower, the first home pane holds it
     from . import tokens
     tokens.start_background(cfg, p.home)   # token use per session, before the agents delete their transcripts
+    from . import mcp_remote
+    mcp_remote.start_background(cfg)   # the MCP for the user's own chat bot (Tower control → MCP)
     seen_path = Path(cfg.home) / SEEN_FILE
     try:
         seen = float(json.loads(seen_path.read_text())["seen_at"])

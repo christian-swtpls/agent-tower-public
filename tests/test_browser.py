@@ -1326,6 +1326,23 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
 
 
+def test_tower_control_sets_the_remote_mcp(monkeypatch):
+    import json
+    import subprocess
+    seen = []
+
+    def fake_run(args, **kw):
+        seen.append(args[1:])
+        return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True}), "")
+    monkeypatch.setattr(window_bar.subprocess, "run", fake_run)
+    assert window_bar.tower_info("mcp")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-mode", "read")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-rotate")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-mode", "everything")[0] == HTTPStatus.BAD_REQUEST
+    assert seen == [["mcp-remote", "status", "--json"], ["mcp-remote", "mode", "read", "--json"],
+                    ["mcp-remote", "rotate", "--json"]]
+
+
 def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
     monkeypatch.setattr(window_bar, "UPDATE_LOG", tmp_path / "update-button.log")
     monkeypatch.setattr(window_bar, "PLAN_FILE", tmp_path / "update-plan.json")
