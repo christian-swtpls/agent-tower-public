@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -148,10 +149,13 @@ def test_dagu_runs_beside_the_session_and_putting_one_away(conn, cfg, monkeypatc
 
 
 def test_score_comes_from_the_projects_state_file(conn, tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "browser"))
+    import score_state
+    monkeypatch.setattr(score_state, "CONFIG", tmp_path / "config.toml")   # no [score]: the default dir
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     assert dock.state(conn, "s1")["score"] is None
-    (tmp_path / "state/lola-objective").mkdir(parents=True)
-    (tmp_path / "state/lola-objective/s1.json").write_text(json.dumps(
+    (tmp_path / "state/tower-score").mkdir(parents=True)
+    (tmp_path / "state/tower-score/s1.json").write_text(json.dumps(
         {"cards": {"CHR-1": {"score": 40, "col": "Building", "next": "wire it"}}, "beat": True, "idle_steps": 2}))
     sc = dock.state(conn, "s1")["score"]
     assert sc["total"] == 38 and sc["groups"][0]["cards"][0]["next"] == "wire it"
