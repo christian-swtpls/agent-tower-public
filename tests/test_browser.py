@@ -1637,6 +1637,45 @@ def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
     assert keys(voice_pane["calls"]) == [("Escape",)]
 
 
+def options(calls):
+    return [args[1:] for args in calls if args[0] == "set-option"]
+
+
+def test_voice_to_an_opencode_page_goes_through_its_plugin(voice_pane, monkeypatch):
+    voice_pane["command"] = "opencode"
+    pending = {"value": ""}
+    fake = window_bar.run_tmux
+
+    def tmux(*args):
+        if args[0] == "show-options":
+            return "1\n" if args[-1] == window_bar.OPENCODE_TAKES else pending["value"]
+        return fake(*args)
+    monkeypatch.setattr(window_bar, "run_tmux", tmux)
+    assert say({"voice": "send", "text": "run the tests, über"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == []
+    (args,) = options(voice_pane["calls"])
+    assert args[:4] == ("-p", "-t", "%5", window_bar.OPENCODE_MESSAGE)
+    sent = json.loads(args[4])
+    assert sent["text"] == "run the tests, über" and sent["id"] and args[4].isascii()
+    pending["value"] = args[4]   # the plugin hasn't taken it yet
+    status, body = say({"voice": "send", "text": "again"})
+    assert status == HTTPStatus.CONFLICT and "waiting" in body["error"]
+    assert len(options(voice_pane["calls"])) == 1
+
+
+def test_voice_to_an_older_opencode_types_into_it(voice_pane):
+    voice_pane["command"] = "opencode"   # no @opencode_takes_messages: a plugin older than hand-offs
+    assert say({"voice": "send", "text": "hello"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("-l", "hello"), ("Enter",)]
+
+
+def test_voice_stop_presses_escape_twice_in_opencode(voice_pane):
+    voice_pane["command"] = "opencode"
+    voice_pane["screen"] = "  ┃  Build · Claude\n   ⬝⬝⬝⬝ esc interrupt      75.6K (17%)\n"
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Escape",), ("Escape",)]
+
+
 def bottom(voice_pane, in_mode):
     voice_pane["calls"].clear()
     real = window_bar.run_tmux

@@ -2263,7 +2263,10 @@
   const cancelPendingSend = () => { window.clearTimeout(pendingSend); pendingSend = 0; voicePanel.classList.remove('is-counting') }
   const normalise = phrase => phrase.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim()
   const voiceWindow = () => windows.find(window => window.active)
-  const voiceOffView = () => document.body.classList.contains('chrome-mode') || document.body.classList.contains('web-mode')
+  // Voice goes to the active tab's agent: not from Chrome, and on a web page only when an agent runs behind it
+  // (OpenCode's page; the server hands the text to its plugin, window_bar.voice_input).
+  const voiceOffView = () => document.body.classList.contains('chrome-mode') ||
+    (document.body.classList.contains('web-mode') && !voiceWindow()?.agent)
 
   function showVoice(interim = '') {
     voiceBox.value = voiceCommitted + (interim ? (voiceCommitted && !/\s$/.test(voiceCommitted) ? ' ' : '') + interim : '')
@@ -2301,7 +2304,7 @@
   }
   function startListening() {
     if (!Recognition) { flashStatus('Speech input needs Chrome or Safari'); return false }
-    if (voiceOffView()) { flashStatus('Voice goes to a terminal tab: switch to one first'); return false }
+    if (voiceOffView()) { flashStatus('Voice goes to an agent tab: switch to one first'); return false }
     if (voice) return true
     voicePanel.hidden = false
     voiceCommitted = voiceBox.value
