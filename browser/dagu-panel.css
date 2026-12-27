@@ -7,8 +7,8 @@
 .dagu-panel header > a { grid-row: 1; grid-column: 2; }
 .dagu-panel header > .questions-close { grid-row: 1; grid-column: 3; }
 .dagu-panel header p { grid-column: 1 / -1; }
-.dagu-runs > .questions-close { margin-left: auto; min-height: 30px; width: 30px; padding: 0; border: 0; background: none; }
-.dagu-runs > .dagu-clear ~ .questions-close { margin-left: 0; }
+.dagu-panel .dagu-runs > .questions-close { flex: none; width: 48px; min-height: 0; padding: 0; border: 0; border-left: 1px solid #2a2f37; border-radius: 0; background: none; }
+.dagu-panel .dagu-runs > .questions-close:focus-visible { outline-offset: -3px; }
 .dagu-panel h2 { font-size: 15px; }
 .dagu-panel .dagu-inputs { color: #aeb6c2; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The state: what happens in bold, how far and how long under it; tinted when it waits for you or failed. */
@@ -22,11 +22,14 @@
 .dagu-failed header { background: #2e2324; }
 .dagu-failed header p:last-child b { color: #ffd9d6; }
 /* One quiet pill per run, when the session has several: a dot in its colour (blue works, yellow waits for you, red
-   failed, green passed, grey stopped), a red tint only for a failed one. Finished ones go with one "Clear finished". */
-.dagu-runs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; max-height: 84px; overflow-y: auto; color-scheme: dark; scrollbar-width: thin; border-bottom: 1px solid #2a2f37; }
+   failed, green passed, grey stopped), a red tint only for a failed one. Finished ones go with one "Clear finished" at the end. Always one row, which scrolls
+   sideways, with the panel's ✕ fixed at its right end. */
+.dagu-runs { flex: none; display: flex; height: 49px; border-bottom: 1px solid #2a2f37; }
+.dagu-tabs { flex: 1; display: flex; align-items: center; gap: 6px; padding: 0 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.dagu-tabs::-webkit-scrollbar { display: none; }
 .dagu-runs[hidden] { display: none; }
-.dagu-run { flex: none; display: flex; border: 1px solid var(--edge, #3c424c); border-radius: 14px; background: var(--bg, #2a2f36); }
-.dagu-panel .dagu-run button { min-height: 28px; margin: 0; padding: 0 11px 0 9px; display: flex; align-items: center; gap: 7px; border: 0; border-radius: 14px; color: #c4ccd6; background: transparent; font: 500 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.dagu-run { flex: none; display: flex; border: 1px solid var(--edge, #3c424c); border-radius: 18px; background: var(--bg, #2a2f36); }
+.dagu-panel .dagu-run button { min-height: 34px; margin: 0; padding: 0 11px 0 9px; display: flex; align-items: center; gap: 7px; border: 0; border-radius: 17px; color: #c4ccd6; background: transparent; font: 500 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
 .dagu-panel .dagu-run button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot); }
 .dagu-run b { color: #eaedf2; font-weight: 600; }
 .dagu-run:has([aria-pressed="true"]) { border-color: #8b94a0; box-shadow: 0 0 0 1px #8b94a0; }
@@ -36,5 +39,5 @@
 .dagu-run-failed { --dot: #ff6b63; --bg: #3e2424; --edge: #6a3a36; }
 .dagu-run-done { --dot: #81c995; }
 .dagu-run-stopped { --dot: #737b86; }
-.dagu-panel .dagu-clear { margin-left: auto; min-height: 28px; padding: 0 6px; border: 0; background: none; color: #aeb6c2; font: 500 13px system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
+.dagu-panel .dagu-clear { flex: none; margin-left: auto; min-height: 36px; padding: 0 6px; border: 0; background: none; color: #aeb6c2; font: 500 13px system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
 .dagu-panel .dagu-clear:hover { color: #eaedf2; background: none; }

@@ -280,3 +280,53 @@ def test_delegated_by_is_recorded_once_from_the_hook_context(conn):
     assert store.get_agent(conn, "self")["delegated_by"] is None   # never its own supervisor
     store.ingest_hook(conn, hook("SubagentStart", sid="kid", agent_id="a1"), {"delegated_by": "sup"})
     assert store.get_agent(conn, "kid/a1")["delegated_by"] is None   # subagents keep parent_key only
+
+
+def test_an_unloaded_opencode_plugin_keeps_the_session_and_its_pane(conn):
+    # OpenCode 2's server unloads an instance idle for about an hour while its tab runs on: not an end
+    ctx = {"opencode": True, "pid": 4242, "tmux_pane": "%7"}
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_u"), ts=100, ctx=ctx)
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_u", reason="unloaded"), ts=200, ctx=ctx)
+    a = store.get_agent(conn, "ses_u")
+    assert (a["status"], a["ended_at"], a["pid"], a["tmux_pane"]) == ("idle", None, 4242, "%7")
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_u", reason="deleted"), ts=300, ctx=ctx)
+    a = store.get_agent(conn, "ses_u")
+    assert (a["status"], a["end_reason"], a["pid"]) == ("completed", "deleted", None)
+
+
+def test_an_unloaded_headless_opencode_ends(conn):
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_h"), ts=100, ctx={"opencode": True, "pid": None})
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_h", reason="unloaded"), ts=200,
+                      ctx={"opencode": True, "pid": None})
+    assert store.get_agent(conn, "ses_h")["status"] == "completed"
+
+
+def test_another_tabs_opencode_session_keeps_its_own_pid_and_pane(conn):
+    # The overseer prompts a delegated tab's session (tools.opencode.session.prompt): that turn runs on the overseer's
+    # server, whose plugin marks it opencode_elsewhere. Neither session may take the other's pid and pane (2026-12-25:
+    # the child was listed under "overseer" and messages to the overseer landed in the child).
+    own = {"opencode": True, "pid": 100, "tmux_pane": "%1"}
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_boss"), ts=10, ctx=own)
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_kid"), ts=11,
+                      ctx={"opencode": True, "pid": 200, "tmux_pane": "%2", "delegated_by": "ses_boss"})
+    seen_from_boss = {"opencode": True, "pid": None, "tmux_pane": None, "elsewhere": True}
+    for ev, extra in (("UserPromptSubmit", {"prompt": "From the overseer: go"}), ("PreToolUse", {"tool_name": "Bash"}),
+                      ("Stop", {}), ("SessionEnd", {"reason": "unloaded"})):
+        store.ingest_hook(conn, hook(ev, session_id="ses_kid", **extra), ts=20, ctx=seen_from_boss)
+    store.ingest_hook(conn, hook("PreToolUse", session_id="ses_boss", tool_name="Bash"), ts=30, ctx=own)
+    boss, kid = store.get_agent(conn, "ses_boss"), store.get_agent(conn, "ses_kid")
+    assert (boss["pid"], boss["tmux_pane"]) == (100, "%1")
+    assert (kid["pid"], kid["tmux_pane"], kid["ended_at"]) == (200, "%2", None)
+    assert kid["last_prompt"] == "From the overseer: go"   # its activity is still recorded
+
+
+def test_an_opencode_event_without_a_terminal_keeps_the_known_pane(conn):
+    tab = {"opencode": True, "pid": 300, "tmux_pane": "%3"}
+    store.ingest_hook(conn, hook("SessionStart", session_id="ses_t"), ts=10, ctx=tab)
+    store.ingest_hook(conn, hook("UserPromptSubmit", session_id="ses_t", prompt="beat"), ts=20,
+                      ctx={"opencode": True, "pid": None, "tmux_pane": None})   # e.g. a headless `opencode run -s`
+    a = store.get_agent(conn, "ses_t")
+    assert (a["pid"], a["tmux_pane"], a["last_prompt"]) == (300, "%3", "beat")
+    store.ingest_hook(conn, hook("SessionEnd", session_id="ses_t", reason="deleted"), ts=30,
+                      ctx={"opencode": True, "pid": None, "tmux_pane": None})
+    assert store.get_agent(conn, "ses_t")["pid"] is None   # an end still lets go of them

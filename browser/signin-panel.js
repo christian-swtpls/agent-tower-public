@@ -19,11 +19,8 @@
   const chip = make('button', { type: 'button', className: 'questions-chip signin-chip', hidden: true })
   document.body.append(panel, chip)
 
-  const CLOSED = 'signin-closed'   // panels put away with ✕ (the sign-in goes on; the chip brings it back)
-  let closed
-  try { closed = new Set(JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) } catch { closed = new Set() }
-  const keep = () => { try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed].slice(-50))) } catch {} }
-  const met = new Set()
+  // Whether the panel is open, per tab, is side-panel.js's: a new sign-in opens it, ✕ puts it away (the sign-in goes
+  // on; the chip brings it back).
   const keyOf = s => `${s.pane}:${s.since}`
   let tab = null
   let shown = null      // key of the sign-in drawn now
@@ -32,7 +29,8 @@
   let copied = ''
 
   const signins = target => target?.signin ?? []
-  const current = () => signins(tab).find(s => !closed.has(keyOf(s))) ?? null
+  let open = false
+  const current = () => (open && signins(tab)[0]) || null
   const title = s => {
     const c = s.caption || ''
     const kind = /google|gcloud/i.test(c) ? 'Google' : /github/i.test(c) ? 'GitHub' : /directus/i.test(c) ? 'Directus' : /\baws\b/i.test(c) ? 'AWS' : ''
@@ -43,12 +41,18 @@
     return minutes ? `waiting ${minutes} min` : 'waiting for you'
   }
 
-  const side = window.sidePanel.add({
+  window.sidePanel.add({
     name: 'signin', panel, chip,
-    ready: () => Boolean(current()),
-    chipText: () => {
-      const s = signins(tab)[0]
+    chipText: t => {
+      const s = signins(t)[0]
       return s ? `${title(s)} needs you` : ''
+    },
+    items: t => signins(t).map(keyOf),
+    update(t, now) {
+      tab = t
+      open = now
+      const s = current()
+      if (!s || shown !== keyOf(s) || !panel.contains(document.activeElement)) render()
     },
     tone: () => 'you',
     covers() {},
@@ -89,7 +93,7 @@
     if (shown !== keyOf(s)) { shown = keyOf(s); state = 'waiting'; note = ''; copied = '' }
     const shut = make('button', { type: 'button', className: 'questions-close', title: 'Hide (the sign-in keeps waiting)' }, TowerIcons.icon('x'))
     shut.setAttribute('aria-label', shut.title)
-    shut.addEventListener('click', () => { closed.add(keyOf(s)); keep(); render(); window.sidePanel.place(); window.term?.focus() })
+    shut.addEventListener('click', () => window.sidePanel.close('signin'))
     const head = make('header', {}, make('div', {}, make('h2', { id: 'signin-title', textContent: title(s) }),
       make('p', { textContent: s.caption || 'A program here waits for you to sign in.' })), shut)
 
@@ -169,35 +173,9 @@
     if (focused) panel.querySelector(`#${focused}`)?.focus()
   }
 
-  document.addEventListener('phone-tabs:windows', event => {
-    tab = event.detail.find(window => window.active) ?? null
-    const fresh = signins(tab).filter(s => !met.has(keyOf(s)))
-    for (const s of fresh) met.add(keyOf(s))
-    // A new sign-in comes to the front, except over a narrow terminal someone is typing in: the chip says it is there.
-    if (fresh.length) {
-      if (window.sidePanel.narrow() && document.activeElement?.matches?.('#terminal-container textarea')) {
-        for (const s of fresh) closed.add(keyOf(s))
-        keep()
-      } else side.raise()
-    }
-    const s = current()
-    if (!s || shown !== keyOf(s) || !panel.contains(document.activeElement)) render()
-    window.sidePanel.place()
-  })
-  chip.addEventListener('click', () => {
-    for (const s of signins(tab)) closed.delete(keyOf(s))
-    keep()
-    side.raise()
-    render()
-    window.sidePanel.place()
-  })
+  chip.addEventListener('click', () => window.sidePanel.open('signin'))
   window.signinPanel = {
     label: target => (signins(target)[0] ? `${title(signins(target)[0])} needs you` : ''),
-    open(target) {
-      for (const s of signins(target)) closed.delete(keyOf(s))
-      keep()
-      side.raise()
-      if (tab?.id === target.id) { render(); window.sidePanel.place() }
-    },
+    open(target) { window.sidePanel.open('signin', target.id) },
   }
 })()

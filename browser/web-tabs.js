@@ -3,6 +3,10 @@
 // /apps/<port>/ to 127.0.0.1:<port> for the owner only, so the frame is same-origin with this page.
 // Each tab's frame is kept while the tab exists, so switching tabs keeps the page's state (a notebook's scroll,
 // unsaved cells). The tab menu's "Show terminal" swaps to the terminal that runs the server, and back.
+// A page beside its terminal (web_beside: opencode's own web UI, on the session its TUI shows) starts the other way
+// round: the terminal is shown until "Show page".
+// An OpenCode tab opened as a page gets one cover from the click in the new-tab form until OpenCode has drawn its app
+// (phone-tabs:page-coming from window-bar.html): no terminal, white frame or OpenCode boot screen shows in between.
 (() => {
   const toolbar = document.querySelector('.phone-terminal-toolbar')
   if (!toolbar) return
@@ -21,10 +25,14 @@
 
   const frames = new Map()   // window id -> { url, frame, ready, timer, since, phase }
   const KEY = 'webTabsTerminal'
-  let terminalShown
-  try { terminalShown = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')) } catch { terminalShown = new Set() }
+  let flipped   // window ids that show the other view than the one they start with
+  try { flipped = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')) } catch { flipped = new Set() }
   let windows = []
   let shown = null   // window id whose page is on screen
+  let coming = null  // { since, from, coming, phase, timer }: an OpenCode page asked for in the new-tab form, not here yet
+  const COMING_FOR = 25000   // the slow way (no OpenCode kept ready) sets the page once its server is up
+
+  const showsTerminal = id => flipped.has(id) !== Boolean(windows.find(window => window.id === id)?.web_beside)
 
   const prefix = url => url.match(/^\/apps\/[0-9]+\//)?.[0]
   const port = url => prefix(url)?.split('/')[2]
@@ -37,17 +45,33 @@
   // The loader covers the frame from the first request until the page has finished starting: the server answering
   // (phase "server"), the page's files arriving ("page"), and for Jupyter its app and notebook coming up ("app").
   // Jupyter's own page shows a bare menu and "…" for seconds while it does that, which looks broken.
+  // OpenCode's pages (opencode2_page.js, address with ?session=) get one quiet line on OpenCode's own black instead, and
+  // the seconds only once it takes a while.
   const PHASES = { server: 'Starting the server', page: 'Loading the page', app: 'Opening' }
+  const isOpenCode = url => /[?&]session=ses_/.test(url ?? '')
   let ticker = 0
+  let fading = 0
   function showLoader(entry) {
     window.clearInterval(ticker)
     const on = Boolean(entry && entry.phase !== 'done' && message.hidden)
-    loader.hidden = !on
-    if (!on) return
+    if (!on) {
+      // Fade out over the page that has just drawn; at once when nothing is behind it.
+      if (!loader.hidden && entry?.phase === 'done' && !loader.classList.contains('web-loader-out')) {
+        loader.classList.add('web-loader-out')
+        fading = window.setTimeout(() => { loader.hidden = true; loader.classList.remove('web-loader-out') }, 180)
+      } else if (!loader.classList.contains('web-loader-out')) loader.hidden = true
+      return
+    }
+    window.clearTimeout(fading)
+    loader.classList.remove('web-loader-out')
+    loader.hidden = false
+    const quiet = entry.coming || isOpenCode(entry.url)
+    loader.classList.toggle('web-loader-opencode', quiet)
     const name = entry.app || `port ${port(entry.url)}`
     const draw = () => {
-      loaderText.textContent = `${PHASES[entry.phase]}… (${name})`
-      loaderTime.textContent = `${Math.round((Date.now() - entry.since) / 1000)} s`
+      const seconds = Math.round((Date.now() - entry.since) / 1000)
+      loaderText.textContent = quiet ? 'Opening OpenCode…' : `${PHASES[entry.phase]}… (${name})`
+      loaderTime.textContent = quiet && seconds < 3 ? '' : `${seconds} s`
     }
     draw()
     ticker = window.setInterval(draw, 500)
@@ -66,12 +90,27 @@
   async function pageReady(frame, entry) {
     let doc
     try { doc = frame.contentDocument } catch { return }
+    if (doc?.querySelector('iframe[title="OpenCode"]')) return openCodeReady(doc, entry)
     if (!doc?.getElementById('jupyter-config-data')) return
     entry.app = 'Jupyter'
     const ready = /\.ipynb(\?|$)/.test(entry.url) ? '.jp-Notebook .jp-Cell' : '.jp-LabShell, .jp-DirListing, #main .lm-Widget'
     for (let waited = 0; waited < 30000; waited += 200) {
       if (doc.querySelector(ready)) return
       await sleep(200)
+    }
+  }
+
+  // OpenCode's page (opencode2_page.js) holds OpenCode's own in a frame. Its load event comes before the app has
+  // fetched and started its WebAssembly, while OpenCode shows a boot screen (#shell-skeleton) that it removes once
+  // the app has drawn (checked on 2.6.7). Ready then, or with its canvas and no boot screen; capped like Jupyter.
+  async function openCodeReady(doc, entry) {
+    entry.app = 'OpenCode'
+    for (let waited = 0; waited < 30000; waited += 100) {
+      let inner
+      try { inner = doc.querySelector('iframe[title="OpenCode"]')?.contentDocument } catch { return }
+      if (inner && /[?&]inner=1/.test(inner.location?.search ?? '') && inner.readyState !== 'loading' &&
+          !inner.getElementById('shell-skeleton') && inner.querySelector('canvas')) return
+      await sleep(100)
     }
   }
 
@@ -98,11 +137,11 @@
     } catch {}
   }
 
-  function entryFor(id, url) {
+  function entryFor(id, url, since) {
     let entry = frames.get(id)
     if (entry && entry.url === url) return entry
     if (entry) drop(id)
-    entry = { url, frame: null, ready: false, timer: 0, since: Date.now(), phase: 'server', app: '' }
+    entry = { url, frame: null, ready: false, timer: 0, since: since ?? Date.now(), phase: 'server', app: '' }
     frames.set(id, entry)
     return entry
   }
@@ -175,23 +214,39 @@
     window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
   }
 
+  function endComing() {
+    if (!coming) return
+    window.clearTimeout(coming.timer)
+    coming = null
+  }
+
   function apply() {
     const active = windows.find(window => window.active)
-    const want = active?.web && !terminalShown.has(active.id) ? active.id : null
+    // While a new tab's page is coming, the tab it was asked from stays covered too (it is still the active one
+    // until the server answers, and may be a page itself).
+    const arrived = coming && active && active.id !== coming.from
+    const want = active?.web && !showsTerminal(active.id) && (!coming || arrived) ? active.id : null
+    const since = coming?.since
+    if (want) endComing()
     for (const [id, entry] of frames) {
       if (entry.frame) entry.frame.hidden = id !== want
     }
     const before = shown
     shown = want
-    document.body.classList.toggle('web-mode', Boolean(want))
-    view.hidden = !want
+    document.body.classList.toggle('web-mode', Boolean(want || coming))
+    view.hidden = !want && !coming
+    if (!want && coming) {   // the page is on its way: keep the cover over the terminal
+      say('')
+      showLoader(coming)
+      return
+    }
     if (!want) {
       say('')
       showLoader(null)
       if (before) refitTerminal()
       return
     }
-    const entry = entryFor(want, active.web)
+    const entry = entryFor(want, active.web, since)
     if (entry.ready) {
       say('')
       showLoader(entry)
@@ -213,24 +268,35 @@
     for (const [id, entry] of frames) {
       if (live.get(id) !== entry.url) drop(id)
     }
-    for (const id of terminalShown) {
-      if (!live.has(id)) terminalShown.delete(id)
+    for (const id of flipped) {
+      if (!live.has(id)) flipped.delete(id)
     }
     apply()
   })
 
+  document.addEventListener('phone-tabs:page-coming', () => {
+    endComing()
+    coming = { since: Date.now(), from: windows.find(window => window.active)?.id, coming: true, phase: 'server', url: '' }
+    coming.timer = window.setTimeout(() => { coming = null; apply() }, COMING_FOR)
+    apply()
+  })
+  // The tab didn't open, or another tab, Chrome or Tower control was chosen meanwhile.
+  for (const name of ['phone-tabs:page-cancel', 'phone-tabs:terminal']) {
+    document.addEventListener(name, () => { if (coming) { endComing(); apply() } })
+  }
+
   function remember() {
-    try { sessionStorage.setItem(KEY, JSON.stringify([...terminalShown])) } catch {}
+    try { sessionStorage.setItem(KEY, JSON.stringify([...flipped])) } catch {}
   }
 
   window.webTabs = {
-    showsTerminal: id => terminalShown.has(id),
+    showsTerminal,
     toggle(id) {
-      if (terminalShown.has(id)) terminalShown.delete(id)
-      else terminalShown.add(id)
+      if (flipped.has(id)) flipped.delete(id)
+      else flipped.add(id)
       remember()
       apply()
-      if (terminalShown.has(id)) document.querySelector('#terminal-container textarea')?.focus({ preventScroll: true })
+      if (showsTerminal(id)) document.querySelector('#terminal-container textarea')?.focus({ preventScroll: true })
     },
   }
 })()

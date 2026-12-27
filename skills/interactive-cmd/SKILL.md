@@ -1,6 +1,6 @@
 ---
 name: interactive-cmd
-description: DEFAULT for any command the user should see, type into or run themselves. Opens (or reuses) an "IDE" shell pane next to Claude in the current tmux window, stages the command there, and reads the result back. Use without being asked, and suggest it, whenever a command is interactive (prompts, passwords, MFA, y/N, `ssh`, `psql`, REPLs, `npm init`, `git rebase`), long-running or worth watching (dev servers, `tail -f`, deploys, builds, test watchers), needs the user's own creds (production, payment or secret-bearing commands), or when the user says "run it next to me", "open a shell", "give me a terminal", "let me run it", "IDE pane", "interactive". For panes the user opened themselves elsewhere, read them with `tmux capture-pane`.
+description: DEFAULT for any command the user should see, type into or run themselves. Opens (or reuses) an "IDE" shell pane next to Claude in the current tmux window (on an OpenCode 2 page: OpenCode's own terminal beside the chat), stages the command there, and reads the result back. Use without being asked, and suggest it, whenever a command is interactive (prompts, passwords, MFA, y/N, `ssh`, `psql`, REPLs, `npm init`, `git rebase`), long-running or worth watching (dev servers, `tail -f`, deploys, builds, test watchers), needs the user's own creds (production, payment or secret-bearing commands), or when the user says "run it next to me", "open a shell", "give me a terminal", "let me run it", "IDE pane", "interactive". For panes the user opened themselves elsewhere, read them with `tmux capture-pane`.
 ---
 
 Claude already runs inside tmux. Instead of asking the user to copy a command, open a shell pane beside
@@ -19,6 +19,34 @@ Use the IDE pane instead of your own Bash tool when the command:
 
 Keep using your own Bash tool for quick, non-interactive, read-only commands. When the IDE pane would
 help but the user didn't ask, say so in one line ("I'll stage this in a pane next to you") and do it.
+
+## OpenCode 2 page: OpenCode's own terminal instead of a pane
+
+When you run in OpenCode 2 and have the `rune` server's tools (`open_terminal`), the user looks at OpenCode's web
+page, and a tmux pane beside you stays hidden behind it. Use OpenCode's terminal beside the chat instead. The rest of
+this skill applies as written (when to stage, markers, never type secrets); only the commands change:
+
+| tmux pane | OpenCode 2 page |
+|---|---|
+| `ide-pane.sh` (open or reuse) | the `rune` server's `open_terminal` tool (reuses the open terminal; `newTab: true` for another) |
+| `tmux send-keys -l "$CMD"` | `oc-term.mjs stage "$CMD"` |
+| `send-keys "$CMD"` + `Enter` | `oc-term.mjs run "$CMD"` |
+| `send-keys -l y` + `Enter`, `send-keys C-c` | `oc-term.mjs key y` then `oc-term.mjs key Enter`; `oc-term.mjs key C-c` |
+| `capture-pane … \| tail -40` | `oc-term.mjs read [lines]` (wrapped rows joined) |
+| the `until … grep -qx MARKER` watcher | `oc-term.mjs wait TOWER_IDE_STEP_1_DONE [seconds]`, in the background; it prints `WOKE`, or exits 3 when the terminal is gone |
+| `#{pane_current_command}` check | built in: `stage` and `run` refuse (exit 5) unless a shell is in front |
+
+`oc-term.mjs` is `~/.claude/skills/interactive-cmd/scripts/oc-term.mjs`. It finds the session's own server by itself.
+Exit 3 means the session has no terminal yet: call `open_terminal` first. Exit 2 means you are not in OpenCode 2: use
+the tmux pane. `oc-term.mjs status` shows which terminal it uses and what runs in it.
+
+- Typing takes control of the terminal from the page for a moment; the user's next keystroke there is theirs again.
+  Tell them the command is ready in the terminal beside the chat (Ctrl+\` shows or hides it).
+- `stage` and `run` start a watcher that marks the tab "needs input" and pushes to the phone while a staged command
+  or a question waits, like `ide-watch.sh` (no push: `OC_TERM_PUSH=0`).
+- Multi-line text is refused, as in the tmux pane: join with `;` or `&&`, or stage `bash /path/to/script.sh`.
+- The page shows the terminal only while it is on screen. When the user switched the tab to its terminal
+  (`Show terminal`), the `rune` tools go away: use the tmux pane then.
 
 ## Open or reuse the pane
 

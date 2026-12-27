@@ -32,7 +32,7 @@ STATE = {
         "app#2412": {"score": 40, "col": "Building", "next": "proof", "hint": "post proof"},
         "backend#3013": {"score": 100, "col": "Ready for staging", "next": None},
         "backend#9": {"score": 75, "col": "On staging", "next": "stop"},
-        "app#5": {"score": -20, "col": "Blocked", "waiting": None},
+        "app#5": {"score": -20, "col": "Waiting", "waiting": "parked work"},
         "app#6": {"score": None, "col": "", "next": None},
         "app#7": {"score": 10, "col": "Review on test", "waiting": "the owner's OK"},
         "app#8": {"score": 30, "col": "Building", "dropped": True},
@@ -77,7 +77,7 @@ def test_groups_and_low_marks(state_dir):
     assert set(groups) == {"Working", "At its stop", "Waiting"}
     assert set(groups["Working"]) == {"app#2412", "app#6"}
     assert set(groups["At its stop"]) == {"backend#3013", "backend#9"}
-    assert set(groups["Waiting"]) == {"app#5", "app#7", "app#8"}   # Blocked, a waiting reason, dropped
+    assert set(groups["Waiting"]) == {"app#5", "app#7", "app#8"}   # a waiting lane, a waiting reason, dropped
     assert groups["Working"]["app#2412"]["low"] is False
     assert groups["Working"]["app#6"]["low"] is False            # not scored yet is not low
     assert groups["At its stop"]["backend#3013"]["low"] is False  # 100 is done

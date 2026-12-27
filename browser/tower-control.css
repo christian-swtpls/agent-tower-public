@@ -1,6 +1,8 @@
 /* Tower control (tower-control.js): the logo tab shows this page instead of a terminal. */
 .control-mode .phone-tabs button[aria-current]:not(.tower-control-active) { background: #272c34; border-color: #3c424c; color: var(--tab-closed-text); }
 .control-mode #terminal-container { display: none !important; }
+/* The tower tab's terminal (the home pane) is never shown, not even for the moment before Tower control opens. */
+.tower-tab-active #terminal-container { visibility: hidden; }
 .control-mode .phone-terminal-keyboard { display: none; }
 .phone-tabs button:is(.phone-tab-home, .phone-cron-tab).tower-control-active { color: #20291a; background: #b6e3a8; border-color: #b6e3a8; }
 .phone-tabs button.phone-tab-home.tower-control-alert::before {

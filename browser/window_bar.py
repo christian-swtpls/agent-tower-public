@@ -34,7 +34,63 @@ NAME_PATTERN = r"[^;\x00-\x1f\x7f]{1,48}"
 
 
 def run_tmux(*args):
+    if TAB_SWITCHING.intersection(args) or ("new-window" in args and "-d" not in args):
+        tab_trace(f"server {sys._getframe(1).f_code.co_name} {' '.join(args)}")
     return subprocess.check_output([TMUX, *args], text=True, timeout=3, stderr=subprocess.DEVNULL)
+
+
+# Tab-switch trace: one timeline of every change of a tab's active window, to find the switches nobody clicked.
+# Three writers: tmux (a session-window-changed hook in every session, set by ensure_trace_hooks), this server (each
+# tmux command it sends that can move a tab, with the function that sent it) and the page (each change it shows and
+# its cause, via POST /client-log?trace=1). Times are UTC with milliseconds; read it with
+#   tail -f ~/.local/share/browser-tmux/tab-trace.log
+TAB_TRACE = Path.home() / ".local/share/browser-tmux/tab-trace.log"
+TAB_TRACE_MAX = 2_000_000
+TAB_SWITCHING = {"select-window", "switch-client", "kill-window", "next-window", "previous-window", "last-window",
+                 "swap-window", "move-window", "unlink-window"}
+TRACE_HOOK = (f"run-shell -b \"printf '%s tmux %s %s %s\\\\n' \\\"$(date -u +%H:%M:%S.%3N)\\\" "
+              f"#{{q:hook_session_name}} #{{window_id}} #{{q:window_name}} >> {TAB_TRACE}\"")
+TRACE_HOOK_INDEX = 9   # after the hooks a session sets for itself (attach-session.sh sets [0] on each view)
+_trace_hooks_checked = 0.0
+
+
+def tab_trace(line):
+    try:
+        if TAB_TRACE.exists() and TAB_TRACE.stat().st_size > TAB_TRACE_MAX:
+            TAB_TRACE.replace(TAB_TRACE.with_suffix(".old.log"))
+        stamp = time.strftime("%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1000) % 1000:03d}"
+        with TAB_TRACE.open("a") as log:
+            log.write(stamp + " " + line.rstrip("\n").replace("\n", "\n             ") + "\n")
+    except OSError:
+        pass
+
+
+def ensure_trace_hooks():
+    """The trace hook globally and in every session with hooks of its own (a session's own session-window-changed
+    hides the global one, and every view has one). At most every 10 s; new views get it on the next check."""
+    global _trace_hooks_checked
+    if time.monotonic() - _trace_hooks_checked < 10:
+        return
+    _trace_hooks_checked = time.monotonic()
+    hook = f"session-window-changed[{TRACE_HOOK_INDEX}]"
+    try:
+        if str(TAB_TRACE) not in subprocess.check_output([TMUX, "show-hooks", "-g", "session-window-changed"],
+                                                          text=True, timeout=3, stderr=subprocess.DEVNULL):
+            subprocess.run([TMUX, "set-hook", "-g", hook, TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
+        # attach-session.sh copies it into each view it makes, so a view gets it from its first switch.
+        subprocess.run([TMUX, "set-option", "-g", "@tab_trace_hook", TRACE_HOOK], timeout=3, stderr=subprocess.DEVNULL)
+        names = sessions()
+    except (subprocess.SubprocessError, OSError):
+        return
+    for name in names:   # "=name:" (a pane target): show-hooks -t refuses a bare "=name"
+        try:
+            own = subprocess.check_output([TMUX, "show-hooks", "-t", f"={name}:", "session-window-changed"],
+                                          text=True, timeout=3, stderr=subprocess.DEVNULL)
+            if "[" in own and str(TAB_TRACE) not in own:
+                subprocess.run([TMUX, "set-hook", "-t", f"={name}:", hook, TRACE_HOOK], timeout=3,
+                               stderr=subprocess.DEVNULL)
+        except (subprocess.SubprocessError, OSError):
+            continue   # a view that just went away
 
 
 VIEW_SEP = "__"   # attach-session.sh names each browser tab's view "<session>__<view id>"
@@ -86,6 +142,49 @@ def resolve_session(requested, default):
     return requested if isinstance(requested, str) and requested in sessions() else default
 
 
+VIEW_ID = re.compile(r"[a-z0-9]{1,32}")
+
+
+def resolve_view(requested, view, default):
+    """(session, missing view id). A page names its own view (attach-session.sh: "<session>__<view>"); it is gone
+    while the page is away (it goes with its client) and until the terminal attaches again. Meanwhile the page is
+    answered from the base session, with the view's remembered tab as the active one (missing = the view id),
+    never with the base session's own tab: that showed another tab for a moment on every return."""
+    if not (isinstance(view, str) and VIEW_ID.fullmatch(view)):
+        return resolve_session(requested, default), None
+    names = sessions()
+    base = base_session(requested if isinstance(requested, str) and requested in names else default)
+    own = f"{base}{VIEW_SEP}{view}"
+    return (own, None) if own in names else (base, view)
+
+
+def view_tab(view):
+    """The tab a view was last on (attach-session.sh keeps it in @view_tab_<view>), or None."""
+    try:
+        return run_tmux("show-options", "-gqv", f"@view_tab_{view}").strip() or None
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def with_view_tab(result, view):
+    """The tab list with the missing view's remembered tab as the active one, when that tab still exists."""
+    remembered = view_tab(view)
+    if not any(window["id"] == remembered for window in result):
+        return result
+    tab_trace(f"server view {view} missing: showing its tab {remembered}")
+    return [dict(window, active=window["id"] == remembered) for window in result]
+
+
+def select_for_missing_view(view, target, current):
+    """A switch while the page's view is gone: remembered for the view (it opens there when the terminal attaches
+    again), so the base session, which other things show, does not move."""
+    if not any(window["id"] == target for window in current):
+        return HTTPStatus.NOT_FOUND, {"error": "That tab is no longer available."}
+    tab_trace(f"server view {view} missing: select {target} remembered for it")
+    run_tmux("set-option", "-g", f"@view_tab_{view}", target)
+    return HTTPStatus.OK, [dict(window, active=window["id"] == target) for window in current]
+
+
 TOWER = shutil.which("agent-tower") or str(Path.home() / ".local/bin/agent-tower")
 TOWER_CACHE_S = 2.0
 LONG_WAIT_S = 15 * 60   # a dot turns red after waiting this long
@@ -131,8 +230,9 @@ def tower_panes():
                               "running": running_lines(item), "shell": runs_shell(item),
                               "open": [n["body"] for n in notes.get("open") or []],
                               "blockers": blockers, "questions": item.get("questions"), "dagu": item.get("dagu"),
-                              "drafts": item.get("drafts"),
+                              "drafts": item.get("drafts"), "speech": item.get("speech"),
                               "unread": notes.get("unread", 0), "unread_body": notes.get("unread_body"),
+                              "idle_for_s": item.get("idle_for_s"),
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
@@ -189,6 +289,19 @@ SIGNIN_SESSION = "_signins"   # where a sign-in may run out of sight while its p
 SIGNIN_TEXT = {"caption": 300, "code": 64, "hint": 300}
 
 
+def one_per_url(panels):
+    """One panel per sign-in page: the same sign-in started again (an earlier try still waiting) shows once, the newest,
+    with the older panes in "also" (Cancel ends them all)."""
+    kept = {}
+    for panel in sorted(panels, key=lambda p: p["since"], reverse=True):
+        first = kept.get(panel["url"])
+        if first is None:
+            kept[panel["url"]] = {**panel, "also": []}
+        elif panel["pane"] != first["pane"] and panel["pane"] not in first["also"]:
+            first["also"].append(panel["pane"])
+    return list(kept.values())
+
+
 def signin_panel(pane, window, raw):
     """One pane's @signin as the page gets it, or None: unreadable, or its process is gone (killed before it could
     take the option back)."""
@@ -238,7 +351,7 @@ def panes_asking():
         panel = signin_panel(pane, window, raw)
         if panel:
             signins.setdefault(panel["window"], []).append(panel)
-    _signins = signins
+    _signins = {window: one_per_url(panels) for window, panels in signins.items()}
     now = time.time()
     for pane in [p for p in _asking_since if p not in asking]:
         del _asking_since[pane]
@@ -359,6 +472,30 @@ def load_by_tab(session):
 _seen_titles: dict[str, str] = {}
 
 
+USAGE_CACHE_S = 20
+_usage_cache = (0.0, (), {"sessions": {}, "limits": []})
+
+
+def tower_usage(session_ids=()):
+    """`agent-tower usage`: each session's cost at list prices (Claude, Codex and opencode alike, tokens.py) and the
+    subscriptions' limits. Cached USAGE_CACHE_S; empty when the Tower is missing or fails."""
+    global _usage_cache
+    ids = tuple(sorted(session_ids))
+    stamp, cached_ids, data = _usage_cache
+    if time.monotonic() - stamp < USAGE_CACHE_S and set(ids) <= set(cached_ids):
+        return data
+    try:
+        data = json.loads(subprocess.run([TOWER, "usage", *ids], capture_output=True, text=True, timeout=5,
+                                         check=True).stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        data = {"sessions": {}, "limits": []}
+    _usage_cache = (time.monotonic(), ids, data)
+    return data
+
+
+_window_usage = {}   # window id -> {"cost": "$14.80", "tokens": "212K"}, filled by window_models for windows()
+
+
 def window_models(session):
     """Window id -> labels of the models running in its panes, for live sessions the Tower tracks.
 
@@ -371,7 +508,9 @@ def window_models(session):
         return {}
     states = resume.session_states(live)
     pane_session = {pane: sid for sid, pane in live.items() if sid in states}
+    costs = tower_usage(states).get("sessions", {})
     result, agents_in = {}, {}
+    _window_usage.clear()
     rows = run_tmux("list-panes", "-s", "-t", f"={session}", "-F", "#{pane_id}\t#{window_id}\t#{window_name}")
     for row in rows.splitlines():
         pane, window, name = row.split("\t", 2)
@@ -381,11 +520,18 @@ def window_models(session):
         agents_in.setdefault(window, []).append((sid, name))
         model, context = states[sid]["model"], states[sid].get("context")
         tokens = resume.short_tokens(states[sid].get("tokens"))
-        # "Claude Opus 5.5 | 14% | 136K": the model, how full its context window is, and the tokens in it.
-        label = resume.model_label(model) + (f" | {context}%" if context is not None else "") \
-            + (f" | {tokens}" if tokens else "") if model else None
+        cost = (costs.get(sid) or {}).get("text")
+        # "Claude Opus 5.5 · ctx 53% · $14.80": the model, how full its context is (the CLI's own number where it
+        # gives one) and what the session cost so far at list prices. The tokens in context go to the tooltip.
+        label = " · ".join(part for part in (resume.model_label(model), f"ctx {context}%" if context is not None else "",
+                                             cost or "") if part) if model else None
         if label and label not in result.setdefault(window, []):
             result[window].append(label)
+        usage = _window_usage.setdefault(window, {"cost": [], "tokens": []})
+        if cost:
+            usage["cost"].append(cost)
+        if tokens:
+            usage["tokens"].append(tokens)
     for window, agents in agents_in.items():
         for sid, name in agents:
             title = states[sid]["title"] or ""
@@ -582,7 +728,7 @@ def windows(session, viewing=False):
     chrome_counts = chrome_tab_counts()
     rows = run_tmux("list-windows", "-t", f"={session}", "-F",
                     "#{window_id}\t#{window_index}\t#{window_active}\t#{window_panes}\t#{@box}\t"
-                    "#{pane_current_command}\t#{@web}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
+                    "#{pane_current_command}\t#{@web}#{?#{==:#{@web_beside},1}, beside,}\t#{@ungrouped}\t#{@tab_color}\t#{@close_after_learnings}\t#{@cron_by_hand}\t"
                     "#{window_name}")
     learnings = learnings_available()
     for row in rows.splitlines():
@@ -605,12 +751,14 @@ def windows(session, viewing=False):
         result.append(dict(id=item, index=index, active=active == "1", panes=int(panes), name=name,
                            needs_input=item in waiting,
                            long_wait=waiting.get(item, 0) >= LONG_WAIT_S, models=labels, **tab_state(session, item),
+                           cost=" + ".join(_window_usage.get(item, {}).get("cost", [])) or None,
+                           context_tokens=" + ".join(_window_usage.get(item, {}).get("tokens", [])) or None,
                            home=bool(TOWER_TAB.fullmatch(name.strip())) and command not in AGENTS,
                            # By name, not by @cron: a job can type into one of your own tabs, which stays in the bar.
                            cron=name.lstrip().startswith(CRON_CLOCKS),
                            # Reopened by you from Tower control: stays in the bar under the ⏰ tab, never tidied away.
                            cron_by_hand=by_hand == "1",
-                           web=web.strip() if WEB_PATH.fullmatch(web.strip()) else None,
+                           **web_page(web),
                            ungrouped=ungrouped == "1",
                            # Close with learnings: offered when the skill is installed; `closing` while it waits.
                            learnings=learnings, closing=closing == "1",
@@ -629,6 +777,15 @@ def windows(session, viewing=False):
 # keeps running the server, so closing the tab stops it. Any program can mark its own tab:
 #   tmux set-option -w -t "$TMUX_PANE" @web /apps/8899/
 WEB_PATH = re.compile(r"/apps/[1-9][0-9]{3,4}/[^\s\"'<>\\]*")
+
+def web_page(value):
+    """A window's page from its `@web` column. " beside" after it (the window's @web_beside option): the terminal shows
+    first and the page is the other view, as for opencode's own web UI (opencode_plugin.js)."""
+    path, _, beside = value.strip().partition(" ")
+    if not WEB_PATH.fullmatch(path):
+        return {"web": None, "web_beside": False}
+    return {"web": path, "web_beside": beside == "beside"}
+
 
 GROUP_COLORS = 5   # window-bar.css: .phone-tab-group-0 … -4
 TAB_COLORS = tuple(str(color) for color in range(GROUP_COLORS))   # values of a window's @tab_color, picked in its menu
@@ -718,6 +875,7 @@ def cron_tab_name(job):
     return (text[:CRON_TAB_MAX - 1] + "…") if len(text) > CRON_TAB_MAX else text
 
 
+OPENCODE_SPARES = "_opencode"   # as agent_tower.opencode2.SPARE_SESSION: an OpenCode kept ready for the next tab
 PATROL_SESSION = "_patrols"   # as agent_tower.cron.PATROL_SESSION: where patrol runs work, out of your tabs
 
 
@@ -759,6 +917,35 @@ def runs_shell(item):
         or any(runs_shell(child) for child in item.get("children") or [])
 
 
+def short_age(seconds):
+    """'now', '4m', '2h', '3d'."""
+    if not isinstance(seconds, (int, float)) or seconds < 60:
+        return "now"
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit}"
+
+
+DOCK_SEEN_S = 15   # as agent_tower/dock.py SEEN_S
+_dock_cache = (0.0, frozenset())
+
+
+def dock_shown():
+    """Sessions whose OpenCode page draws the Tower's panels itself (agent_tower/dock.py, `dock-seen/<key>`, touched on
+    every poll of its dock): their tabs leave out the HTML panels and pills, which would show the same twice."""
+    global _dock_cache
+    if time.monotonic() - _dock_cache[0] < 1:
+        return _dock_cache[1]
+    folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "agent-tower/dock-seen"
+    now = time.time()
+    try:
+        found = frozenset(p.name for p in folder.iterdir() if now - p.stat().st_mtime < DOCK_SEEN_S)
+    except OSError:
+        found = frozenset()
+    _dock_cache = (time.monotonic(), found)
+    return found
+
+
 def tab_state(session, window):
     """The tab's hook-observed state, over its agent panes: the most urgent of the five tab states (background work
     shows as working, with `background` set), one line (a pane's @needs_you, else the open prompt, else a reported
@@ -768,6 +955,10 @@ def tab_state(session, window):
     found = [info[p] for p in panes if p in info]
     states = [f["state"] for f in found if f.get("state") in STATE_RANK]
     state = min(states, key=STATE_RANK.index) if states else None
+    dagu = [run for f in found for run in f.get("dagu") or ()]
+    # A Dagu run it started wakes it when it ends (`dagu watch`): background work, like a background shell.
+    if state == "idle" and any(run.get("state") in ("queued", "running") for run in dagu):
+        state = "background"
     background = state == "background"
     state = TAB_STATE.get(state, state)
     signin = _signins.get(window)
@@ -782,7 +973,11 @@ def tab_state(session, window):
     # The third line: what runs now; between tool calls of a working turn, the last tool it ran.
     doing = running[0] if running else next(
         (f"⚙ {f['tool'][:RUNNING_CLIP]}" for f in found if f.get("state") == "working" and f.get("tool")), "")
+    # When nothing runs: the last thing it did and how long ago, so an idle tab still says where it got to.
+    last = next((f"✓ {short_age(f.get('idle_for_s'))} · {f['tool'][:RUNNING_CLIP]}" for f in found   # age first: never cut
+                 if f.get("tool") and f.get("state") != "working"), "")
     return {"state": state, "background": background, "line": line, "unread": any(f["unread"] for f in found),
+            "last": last,
             "running": running, "shell": any(f.get("shell") for f in found),
             "doing": doing + (f"  +{len(running) - 1}" if len(running) > 1 else ""),
             "tools": sum(f.get("tools", 0) for f in found), "subagents": sum(f.get("subagents", 0) for f in found),
@@ -790,14 +985,19 @@ def tab_state(session, window):
             "questions": next((f["questions"] for f in found if f.get("questions")), None),
             # Its message drafts, to copy or stage (drafts-panel.js).
             "drafts": _merge_drafts(f.get("drafts") for f in found),
+            # Its newest spoken reply, to read aloud (speech-panel.js): {id, at}.
+            "speech": max((f["speech"] for f in found if f.get("speech")), key=lambda s: s["id"], default=None),
             # Its session score (score-panel.js): the session whose state file the hook wrote, and the total.
             "score": next(filter(None, (score_state.chip(f["key"]) for f in found)), None),
             # The Dagu runs beside it (dagu-panel.js).
-            "dagu": [run for f in found for run in f.get("dagu") or ()] or None,
+            "dagu": dagu or None,
             # A sign-in waiting on the user (signin-panel.js).
             "signin": signin or None,
             "agent": any(f.get("state") != "dead" for f in found),
-            "keys": [f["key"] for f in found if f["unread"]]}
+            "keys": [f["key"] for f in found if f["unread"]]} | (
+        # OpenCode's page shows them in its dock: the state and line stay, the panels and pills go.
+        {**dict.fromkeys(("questions", "drafts", "score", "dagu", "signin")), "dock": True}
+        if dock_shown() & {f["key"] for f in found} else {})
 
 
 _signin_qr_cache: dict[str, bytes] = {}
@@ -827,7 +1027,8 @@ def signin_act(action, pane, text=None):
         return HTTPStatus.GONE, {"text": "This sign-in has ended."}
     try:
         if action == "cancel":
-            run_tmux("send-keys", "-t", pane, "C-c")
+            for each in [pane, *panel.get("also", [])]:
+                run_tmux("send-keys", "-t", each, "C-c")
             return HTTPStatus.OK, {"text": "Sign-in cancelled."}
         # A code has no spaces: whitespace is from the copy (a long AWS code wraps over lines on its page).
         code = "".join(text.split()) if isinstance(text, str) else ""
@@ -1211,6 +1412,11 @@ def read_table(path):
 
 def opencode_models():
     """(the model opencode starts on, favourites then recent ones): its full list is too long for a row of buttons."""
+    two = resume.OPENCODE2
+    if (two / "models.json").exists():   # OpenCode 2 has run here: Claude's short names (opus, sonnet, …)
+        known = read_table(two / "models.json").get("claude-agent") or {}
+        return (read_table(two / "config/opencode.jsonc").get("model"),
+                [f"claude-agent/{name}" for name in CLAUDE_MODELS if name in (known.get("models") or {})])
     state = read_table(OPENCODE_STATE)
     used = {key: [f"{item['providerID']}/{item['modelID']}" for item in state.get(key) or []
                   if isinstance(item, dict) and item.get("providerID") and item.get("modelID")]
@@ -1224,6 +1430,18 @@ def codex_models():
     return read_table(CODEX_DIR / "config.toml").get("model"), [
         item.get("slug") for item in (cached if isinstance(cached, list) else [])
         if isinstance(item, dict) and item.get("visibility") == "list"]
+
+
+def default_agent():
+    """What the new-tab form starts on (agent_tower.opencode2.default_agent, read the same way here): OpenCode, its
+    page first, when OpenCode 2 is installed; `default_agent` in the Tower's config or AGENT_TOWER_DEFAULT_AGENT picks
+    another."""
+    two = os.environ.get("AGENT_TOWER_OPENCODE") != "1" and any(
+        found and os.access(found, os.X_OK) for found in (resume.OPENCODE2 / "app/bin/opencode", shutil.which("opencode2")))
+    chosen = os.environ.get("AGENT_TOWER_DEFAULT_AGENT") or read_table(TOWER_CONFIG).get("default_agent")
+    if chosen in AGENTS and (chosen != "opencode" or two):
+        return chosen
+    return "opencode" if two else "claude"
 
 
 def agent_models():
@@ -1259,7 +1477,7 @@ def model_flag(model):
     return f" --model {shlex.quote(model)}" if model else ""
 
 
-def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None):
+def start_with_prompt(session, window, pane, agent, prompt, provisional, model=None, view=None):
     """Pick the name, put it on the tab (unless renamed meanwhile), then start the agent on the prompt."""
     name = suggest_name(prompt) or provisional
     try:
@@ -1274,7 +1492,7 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         if agent == "claude":
             start_in(pane, f"claude{model_flag(model)} -n {shlex.quote(name)} {text}")
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, text, model))
+            start_in(pane, opencode_command(name, text, model, view))
         else:
             start_in(pane, f"codex{model_flag(model)} {text}")
             # Codex has no launch flag for a name: /rename once its first turn is done.
@@ -1283,21 +1501,65 @@ def start_with_prompt(session, window, pane, agent, prompt, provisional, model=N
         pass
 
 
-def opencode_command(name=None, prompt_expr=None, model=None):
-    """The shell line that starts opencode: the name goes to the Tower's plugin, which titles the new session.
+def opencode_command(name=None, prompt_expr=None, model=None, view=None):
+    """The shell line that starts opencode with its web page (`agent-tower opencode`): the name goes to the Tower's plugin, which titles the new session.
+    `view` "web": the tab shows the web page first, not the terminal (AGENT_TOWER_OPENCODE_VIEW, read by the plugin).
 
     The prompt is attached (`--prompt=<text>`): opencode's argument parser reads a separate value that starts with
     "-" as flags, so a prompt like "- continue the work" would become an empty prompt plus --continue."""
-    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "") + "opencode" + model_flag(model)
+    return ((f"AGENT_TOWER_TITLE={shlex.quote(name)} " if name else "")
+            + ("AGENT_TOWER_OPENCODE_VIEW=web " if view == "web" else "") + "agent-tower opencode" + model_flag(model)
             + (f" --prompt={prompt_expr}" if prompt_expr else ""))
 
 
-def open_prompt_tab(session, address, agent, prompt, model=None):
+def take_opencode(session, address, label, name=None, prompt=None, model=None, view=None):
+    """The OpenCode kept ready (agent_tower.opencode2), as a new tab after `address`: its window id. None without one,
+    or without OpenCode 2; the caller then starts an OpenCode, which takes a few seconds."""
+    asked = dict(tmux=session, after=address, folder=pane_path(address), label=label, title=name, prompt=prompt,
+                 model=model, view=view)
+    try:
+        done = subprocess.run(["agent-tower", "opencode", "--tower-take"], input=json.dumps(asked), capture_output=True,
+                              text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    window = done.stdout.strip()
+    return window if done.returncode == 0 and re.fullmatch(r"@\d+", window) else None
+
+
+def keep_opencode(delay=8):
+    """Have one ready for the next tab, once this one has started (both at once would slow it down)."""
+    def later():
+        time.sleep(delay)
+        try:
+            subprocess.run(["agent-tower", "opencode", "--tower-keep"], capture_output=True, timeout=15)
+        except (subprocess.SubprocessError, OSError):
+            pass
+    Thread(target=later, daemon=True).start()
+
+
+def name_opencode(session, window, prompt, provisional):
+    """A name from the prompt for a tab whose OpenCode is running already, unless it was renamed meanwhile."""
+    name = suggest_name(prompt)
+    try:
+        if name and run_tmux("display", "-p", "-t", f"={session}:{window}", "#{window_name}").strip() == provisional:
+            run_tmux("rename-window", "-t", f"={session}:{window}", "--", name)
+            rename_opencode(f"={session}:{window}", name)
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
+def open_prompt_tab(session, address, agent, prompt, model=None, view=None):
     """Open a tab after `address` that starts `agent` on `prompt`; the tab is named by a model from the prompt."""
     provisional = provisional_name(prompt)
+    if agent == "opencode":
+        keep_opencode()
+        ready = take_opencode(session, address, provisional, prompt=prompt, model=model, view=view)
+        if ready:
+            Thread(target=name_opencode, args=(session, ready, prompt, provisional), daemon=True).start()
+            return HTTPStatus.OK, windows(session)
     created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", "-n", provisional,
                        "-c", pane_path(address), "-t", address).strip()
-    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model),
+    Thread(target=start_with_prompt, args=(session, created, f"={session}:{created}", agent, prompt, provisional, model, view),
            daemon=True).start()
     return HTTPStatus.OK, windows(session)
 
@@ -1632,16 +1894,23 @@ def apply_window_action(session, current, payload):
         model = payload.get("model") or None
         if model is not None and not (agent in AGENTS and isinstance(model, str) and MODEL_ID.fullmatch(model)):
             return HTTPStatus.BAD_REQUEST, {"error": "That model can't be used here."}
+        view = payload.get("show") or None   # `view` is the browser page's own id
+        if view is not None and not (agent == "opencode" and view in ("web", "terminal")):
+            return HTTPStatus.BAD_REQUEST, {"error": "Only OpenCode opens as Web or Terminal."}
         if prompt is not None:
             if agent not in AGENTS:
                 return HTTPStatus.BAD_REQUEST, {"error": "Only Claude, Codex and OpenCode take a prompt."}
             if not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= PROMPT_MAX):
                 return HTTPStatus.BAD_REQUEST, {"error": f"Use a prompt of 1–{PROMPT_MAX} characters."}
-            return open_prompt_tab(session, address, agent, prompt.strip(), model)
+            return open_prompt_tab(session, address, agent, prompt.strip(), model, view)
         if name is not None and not (isinstance(name, str) and re.fullmatch(NAME_PATTERN, name.strip())):
             return HTTPStatus.BAD_REQUEST, {"error": "Use 1–48 characters without semicolons."}
         name = name.strip() if name else None
         label = name or (agent if agent != "shell" else None)
+        if agent == "opencode":
+            keep_opencode()
+            if take_opencode(session, address, label, name, model=model, view=view):
+                return HTTPStatus.OK, windows(session)
         created = run_tmux("new-window", "-a", "-P", "-F", "#{window_id}", *(("-n", label) if label else ()),
                            "-c", pane_path(address), "-t", address).strip()
         pane = f"={session}:{created}"
@@ -1649,7 +1918,7 @@ def apply_window_action(session, current, payload):
         if agent == "claude":
             start_in(pane, "claude" + model_flag(model) + (f" -n {shlex.quote(name)}" if name else ""))
         elif agent == "opencode":
-            start_in(pane, opencode_command(name, model=model))
+            start_in(pane, opencode_command(name, model=model, view=view))
         elif agent == "codex":
             start_in(pane, "codex" + model_flag(model))
             if name:
@@ -1788,9 +2057,29 @@ def apply_window_action(session, current, payload):
     return HTTPStatus.OK, windows(session)
 
 
+def opencode_shown():
+    """OpenCode session id -> a live pane that shows it (its @opencode_session, set when the tab opened it). The Tower's
+    record of a session's pane can be wrong or cleared (another tab's server ran its turn), the pane option is not."""
+    try:
+        out = run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@opencode_session}")
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    shown = {}
+    for line in (out or "").splitlines():
+        pane, _, sid = line.partition("\t")
+        if pane and resume.SESSION_ID.fullmatch(sid.strip()) and sid.strip().startswith("ses_"):
+            shown.setdefault(sid.strip(), pane)
+    return shown
+
+
+def live_sessions():
+    """Session id -> the pane it is open in: the Tower's live sessions, and OpenCode sessions any pane shows."""
+    return {**tower_panes()[1], **opencode_shown()}
+
+
 def resume_sessions(workspace=None):
     """Past Claude and Codex sessions for the Resume picker, from `workspace` only when given; open ones are marked."""
-    items = resume.all_sessions(frozenset(tower_panes()[1]))
+    items = resume.all_sessions(frozenset(live_sessions()))
     if workspace is None:
         return items
     roots = workspace_roots()
@@ -1802,7 +2091,7 @@ def resume_session(session, address, payload):
     tool, session_id = payload.get("tool"), payload.get("id")
     if tool not in AGENTS or not isinstance(session_id, str) or not resume.SESSION_ID.fullmatch(session_id):
         return HTTPStatus.BAD_REQUEST, {"error": "Choose a session to resume."}
-    pane = tower_panes()[1].get(session_id)
+    pane = (live_sessions() if tool == "opencode" else tower_panes()[1]).get(session_id)
     if pane and pane_exists(pane):
         where, window, name = run_tmux("display-message", "-p", "-t", pane,
                                        "#{session_name}\t#{window_id}\t#{window_name}").strip().split("\t")
@@ -1902,7 +2191,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
 
 
 def page_version():
@@ -1925,7 +2214,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "drafts-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "speech-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -1944,8 +2233,8 @@ def page():
                  '<meta name="apple-mobile-web-app-capable" content="yes">')
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
-                                                                         "side-panel.js", "questions-panel.js", "drafts-panel.js", "score-panel.js", "dagu-panel.js",
-                                                                         "signin-panel.js", "phone-bar.js"))
+                                                                         "side-panel.js", "questions-panel.js", "drafts-panel.js", "speech-panel.js", "score-panel.js", "dagu-panel.js",
+                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2056,6 +2345,34 @@ def tower_questions(action, set_id=None, pane=None, answers=None):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer. Your answers are still here."}
     _tower_cache = (0.0, _tower_cache[1])   # the next poll shows the tab without its dot
     return HTTPStatus.OK if data.get("ok") else HTTPStatus.CONFLICT, data
+
+
+def tower_speech(speech_id):
+    """`agent-tower speech show ID --json`: the text of a spoken reply, for the page to read aloud."""
+    try:
+        r = subprocess.run([TOWER, "speech", "show", str(speech_id), "--json"], capture_output=True, text=True,
+                           timeout=10)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"text": "Agent Tower did not answer."}
+    return (HTTPStatus.OK, data) if data.get("ok") else (HTTPStatus.NOT_FOUND, {"text": "That reply is gone."})
+
+
+SPEECH_CLAIM_S = 120
+_speech_claims: dict[int, tuple[str, float]] = {}
+
+
+def claim_speech(speech_id, device, now=None):
+    """(status, body) for POST /speech: only one of the user's open pages reads a reply aloud, the first to claim it.
+    Pages the user touched lately claim at once, the others a little later (speech-panel.js), so it plays where they
+    are. The same page may claim again (Replay)."""
+    if type(speech_id) is not int or speech_id < 1 or not isinstance(device, str) or not re.fullmatch(r"[a-z0-9]{6,32}", device):
+        return HTTPStatus.BAD_REQUEST, {"text": "Unknown spoken reply."}
+    now = now or time.monotonic()
+    for old in [k for k, (_, at) in _speech_claims.items() if now - at > SPEECH_CLAIM_S]:
+        del _speech_claims[old]
+    holder = _speech_claims.setdefault(speech_id, (device, now))[0]
+    return HTTPStatus.OK, {"won": holder == device}
 
 
 def tower_drafts(action, ids=None, text=None):
@@ -2245,6 +2562,8 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.OK, dict(zip(("x", "y", "width", "height"), desktop.workarea())))
                 except (subprocess.SubprocessError, OSError, ValueError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Desktop unavailable"})
+            elif url.path == "/limits":   # the subscriptions' 5-hour and weekly use, any CLI that has them
+                self.send(HTTPStatus.OK, {"limits": tower_usage().get("limits", [])})
             elif url.path == "/system-load":
                 try:
                     by_tab = query.get("by") == ["tab"]
@@ -2285,7 +2604,7 @@ def handler(default_session, origin):
                     spaces = session_workspaces()
                     mine = {name for name, space in spaces.items() if space == spaces.get(current, "")}
                     names = [name for name in names if base_session(name) in mine]
-                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION)]   # patrol runs', sign-ins' own
+                    names = [name for name in names if name not in (PATROL_SESSION, SIGNIN_SESSION, OPENCODE_SPARES)]   # patrol runs', sign-ins' own
                     self.send(HTTPStatus.OK, {"sessions": [name for name in names if VIEW_SEP not in name],
                                               "views": [name for name in names if VIEW_SEP in name],
                                               "default": default_session, **session_attention(mine)})
@@ -2298,7 +2617,8 @@ def handler(default_session, origin):
                 except OSError:
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Sessions unavailable"})
             elif url.path == "/boxes":
-                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models()})
+                self.send(HTTPStatus.OK, {"boxes": box_list(), "file": str(BOXES_FILE), "models": agent_models(),
+                                               "default_agent": default_agent()})
             elif url.path == "/cron":
                 self.send(*tower_cron())
             elif url.path == "/questions":
@@ -2308,6 +2628,10 @@ def handler(default_session, origin):
                 ids = query.get("ids", [""])[0]
                 self.send(*tower_drafts("show", [int(i) for i in ids.split(",")]
                                         if re.fullmatch(r"[0-9]{1,12}(,[0-9]{1,12}){0,39}", ids) else None))
+            elif url.path == "/speech":
+                speech_id = query.get("id", [""])[0]
+                self.send(*(tower_speech(int(speech_id)) if re.fullmatch(r"[0-9]{1,12}", speech_id)
+                            else (HTTPStatus.BAD_REQUEST, {"text": "Unknown spoken reply."})))
             elif url.path == "/score":
                 hours = query.get("hours", ["24"])[0]
                 data = score_state.answer(query.get("session", [""])[0], hours=int(hours) if hours.isdigit() else 24)
@@ -2320,15 +2644,19 @@ def handler(default_session, origin):
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
                             else tower_info(part)))
             elif url.path == "/tmux-windows":
+                ensure_trace_hooks()
                 try:
-                    session = resolve_session(query.get("session", [None])[0], default_session)
+                    session, missing = resolve_view(query.get("session", [None])[0], query.get("view", [None])[0],
+                                                    default_session)
                     if "layout" in query:   # the panes of one tab, for the page's close buttons
                         self.send(HTTPStatus.OK, pane_layout(session, query["layout"][0]))
                         return
                     if "peek" in query:   # the last lines of every tab, for the phone's session grid
                         self.send(HTTPStatus.OK, peek(session))
                         return
-                    self.send(HTTPStatus.OK, windows(session, viewing=query.get("viewing", ["0"])[0] == "1"))
+                    viewing = query.get("viewing", ["0"])[0] == "1" and not missing
+                    result = windows(session, viewing=viewing)
+                    self.send(HTTPStatus.OK, with_view_tab(result, missing) if missing else result)
                 except (subprocess.SubprocessError, OSError):
                     self.send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "tmux session unavailable"})
             else:
@@ -2355,7 +2683,10 @@ def handler(default_session, origin):
             except (ValueError, UnicodeError):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
-            append_client_log(lines)
+            if parse_qs(urlsplit(self.path).query).get("trace") == ["1"]:
+                tab_trace(lines)
+            else:
+                append_client_log(lines)
             self.send(HTTPStatus.OK, {})
 
         def do_POST(self):
@@ -2390,6 +2721,9 @@ def handler(default_session, origin):
             if url.path == "/drafts":
                 self.drafts_action()
                 return
+            if url.path == "/speech":
+                self.speech_action()
+                return
             if url.path == "/dagu":
                 self.dagu_action()
                 return
@@ -2422,12 +2756,21 @@ def handler(default_session, origin):
             except (ValueError, UnicodeError):
                 self.send(HTTPStatus.BAD_REQUEST, {})
                 return
+            agent = self.headers.get("User-Agent", "")
+            device = next((name for name in ("iPhone", "iPad", "Android", "Mac", "Windows", "Linux") if name in agent), "?")
+            tab_trace(f"server request {payload.get('action', 'select')} window={payload.get('window')} "
+                      f"session={payload.get('session')} quick={bool(payload.get('quick'))} device={device}")
             try:
+                session, missing = resolve_view(payload.get("session"), payload.get("view"), default_session)
+                if payload.get("action", "select") == "select" and missing:
+                    status, result = select_for_missing_view(missing, payload.get("window"), windows(session))
+                    self.send(status, {"selected": payload.get("window")} if payload.get("quick") and status == HTTPStatus.OK
+                              else result)
+                    return
                 if payload.get("action") == "select" and payload.get("quick"):
-                    self.send(*quick_select(resolve_session(payload.get("session"), default_session), payload.get("window")))
+                    self.send(*quick_select(session, payload.get("window")))
                     return
                 with WINDOW_ACTION_LOCK:
-                    session = resolve_session(payload.get("session"), default_session)
                     status, result = apply_window_action(session, windows(session), payload)
                 self.send(status, result)
             except (subprocess.SubprocessError, OSError):
@@ -2492,6 +2835,22 @@ def handler(default_session, origin):
                 return
             action = payload.get("action")
             self.send(*tower_drafts(None if action == "show" else action, [payload.get("id")], payload.get("text")))
+
+        def speech_action(self):
+            if not self.origin_ok() or self.headers.get_content_type() != "application/json":
+                self.send(HTTPStatus.FORBIDDEN, {})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, UnicodeError):
+                self.send(HTTPStatus.BAD_REQUEST, {})
+                return
+            self.send(*claim_speech(payload.get("id"), payload.get("device")))
 
         def signin_action(self):
             """The sign-in panel's buttons: paste (type the code into the sign-in's pane, then Enter) and cancel

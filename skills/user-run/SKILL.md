@@ -7,6 +7,10 @@ description: Use whenever you need the USER to run a shell command themselves in
 
 The helper is `~/.claude/skills/user-run/scripts/userpane`.
 
+In OpenCode 2 with the `rune` server's tools (`open_terminal`), the user sees OpenCode's web page and a split stays
+hidden behind it: call `open_terminal`, then `~/.claude/skills/interactive-cmd/scripts/oc-term.mjs stage "<command>"`
+(see the `interactive-cmd` skill, "OpenCode 2 page"), and check the result with `oc-term.mjs read`.
+
 1. **Open the split** with the exact command (one line; join steps with `&&`):
    ```bash
    ~/.claude/skills/user-run/scripts/userpane open -- gh auth login --web --git-protocol https

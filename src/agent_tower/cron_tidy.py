@@ -43,14 +43,14 @@ FOLLOWUP_PROMPT = "[follow-up #"             # cron.decision_message: the user's
 def cron_panes(tmux: cron.Tmux) -> list[dict]:
     """The panes of cron tabs that nobody looks at, only of tabs with a single pane."""
     rows = tmux("list-panes", "-a", "-F", "#{window_id}\t#{window_panes}\t#{window_active_clients}\t#{pane_id}\t"
-                                          "#{@needs_you}\t#{@cron_by_hand}\t#{window_name}").splitlines()
+                                          "#{@needs_you}\t#{@cron_by_hand}\t#{@opencode_session}\t#{window_name}").splitlines()
     out = {}
     for row in rows:   # a window shows once per tmux session of the group (one per open browser page)
-        window, panes, viewers, pane, needs_you, by_hand, name = (row.split("\t", 6) + [""] * 7)[:7]
+        window, panes, viewers, pane, needs_you, by_hand, session, name = (row.split("\t", 7) + [""] * 8)[:8]
         # A tab you reopened from Tower control (@cron_by_hand) is yours: it stays until you close it.
         if name.lstrip().startswith(cron.CLOCKS) and panes == "1" and viewers == "0" and not needs_you.strip() \
                 and by_hand.strip() != "1":
-            out[pane] = {"window": window, "pane": pane, "name": name}
+            out[pane] = {"window": window, "pane": pane, "name": name, "session": session.strip()}
     return list(out.values())
 
 
@@ -80,11 +80,20 @@ def run_of(state: dict, session: str, removed: dict | None = None) -> tuple[str 
 
 
 def finished_run(conn: sqlite3.Connection, pane: str, state: dict, removed: dict | None = None,
-                 modes: dict | None = None) -> dict | None:
-    """The finished run in a pane, or None while it works, waits for the user, or is the user's own by now."""
+                 modes: dict | None = None, session: str | None = None) -> dict | None:
+    """The finished run in a pane, or None while it works, waits for the user, or is the user's own by now.
+
+    An OpenCode tab may have a record without its pane (started from a spare, or ended when its server unloaded the
+    plugin): then the session the pane shows (`session`, its @opencode_session), an ended record counting as idle."""
     row = conn.execute("SELECT * FROM agents WHERE tmux_pane=? AND kind='session' AND parent_key IS NULL"
                        " AND ended_at IS NULL ORDER BY last_activity_at DESC LIMIT 1", (pane,)).fetchone()
-    if not row or row["status"] != "idle" or row["background"] or row["waiting_for"]:
+    shown = None
+    if row is None and session:
+        shown = conn.execute("SELECT *, CASE WHEN ended_at IS NULL THEN status ELSE 'idle' END AS shown_status"
+                             " FROM agents WHERE key=? AND kind='session' AND parent_key IS NULL", (session,)).fetchone()
+        row = shown
+    status = row and (row["shown_status"] if shown else row["status"])
+    if not row or status != "idle" or row["background"] or row["waiting_for"]:
         return None
     key = row["key"]
     if inbox.by_session(conn, [key]).get(key, {}).get("open") or taken_over(conn, key):
@@ -96,7 +105,7 @@ def finished_run(conn: sqlite3.Connection, pane: str, state: dict, removed: dict
     waits = bool(report) and bool(cron.open_choices((state or {}).get(job) or {}, offered=report["at"]))
     if turn and turn["created_at"] < cron._num(run.get("at")):
         turn = None   # of an earlier run in the same session; this one was cut off (a restart)
-    return {"pid": row["pid"], "job": job, "status": report["status"] if report else None,
+    return {"pid": row["pid"], "by_session": shown is not None, "job": job, "status": report["status"] if report else None,
             "mode": run.get("mode") or (modes or {}).get(job),
             "finished": turn["created_at"] if turn else row["last_activity_at"],
             "read": turn["read_at"] if turn else None,
@@ -139,9 +148,11 @@ def tidy(home: Path, db_path: Path, tmux: cron.Tmux, now: float,
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)) as conn:
         conn.row_factory = sqlite3.Row
         for pane in panes:
-            run = None if pane["pane"] in busy else finished_run(conn, pane["pane"], state, removed, modes)
-            # Pane ids start again after a restart, so the recorded pane alone could be another tab's.
-            if run and in_pane(run["pid"], pane["pane"], tmux):
+            run = None if pane["pane"] in busy else finished_run(conn, pane["pane"], state, removed, modes,
+                                                                  pane.get("session"))
+            # Pane ids start again after a restart, so the recorded pane alone could be another tab's (a session found
+            # through the pane's own @opencode_session is that pane's).
+            if run and (run["by_session"] or in_pane(run["pid"], pane["pane"], tmux)):
                 runs.append({**pane, **run, "job": run["job"] or pane["name"]})
     closed, kept = [], {}
     for run in sorted(runs, key=lambda r: -r["finished"]):

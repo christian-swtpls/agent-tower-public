@@ -1038,3 +1038,56 @@ def test_the_short_lived_items_become_focusons(cfg, jobs):
     assert fs["oleksii"]["state"] == "closed" and fs["oleksii"]["closed_by"] == "user"
     assert fs["oleksii"]["actions"][0]["kind"] == "drop"
     assert [a["label"] for a in st["job_actions"]] == ["Dashboard"]
+
+
+def _work_session_ready(cfg, monkeypatch):
+    raised(cfg, [F("jason", "Jason: cube metrics as marts?", [ACTIONS[0]])], 1000.0)
+    calls, spawn = spawned()
+    assert cron.choose(cfg.home, "hi", "jason", cron.SESSION, now=1100.0, spawn=spawn)["ok"]
+    monkeypatch.setattr(cron, "current_session", lambda tmux: "main")
+
+
+def _fake_tmux(typed, session=None):
+    def fake(*args):
+        if args[0] == "new-window":
+            return "@9\t%9"
+        if args[0] == "show-options":
+            return session or ""
+        typed.append(args)
+        return ""
+    return fake
+
+
+def test_work_on_it_of_an_opencode_patrol_opens_opencode_on_its_web_page_and_learns_its_session(
+        cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), agent="opencode", model="sonnet")
+    _work_session_ready(cfg, monkeypatch)
+    typed = []
+    assert cron.open_work_session(cfg.home, "hi", 1, _fake_tmux(typed, "ses_0123456789abcdefABCDEF")) == "sent"
+    command = next(a[-1] for a in typed if a[0] == "send-keys" and a[-1] != "Enter")
+    assert command.startswith("AGENT_TOWER_OPENCODE_VIEW=web AGENT_TOWER_TITLE='◷ Jason' agent-tower opencode"
+                              " -m claude-agent/sonnet --prompt \"$(cat ")
+    assert "claude --session-id" not in command
+    d = cron.find_decision(cfg.home, "hi", 1)
+    assert d["status"] == "sent" and d["pane"] == "%9" and d["session"] == "ses_0123456789abcdefABCDEF"
+
+
+def test_work_on_it_of_an_opencode_patrol_without_a_session_yet_still_opens(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_JOBS", str(tmp_path / "jobs.toml"))
+    cron.add_job("hi", "0 8 * * *", "say hi and stop", folder=str(tmp_path), agent="opencode")
+    _work_session_ready(cfg, monkeypatch)
+    assert cron.open_work_session(cfg.home, "hi", 1, _fake_tmux([]), wait=0) == "sent"
+    d = cron.find_decision(cfg.home, "hi", 1)
+    assert d["status"] == "sent" and not d.get("session")
+
+
+def test_work_on_it_of_a_patrol_gone_from_jobs_toml_takes_the_towers_default(cfg, jobs, monkeypatch):
+    _work_session_ready(cfg, monkeypatch)
+    jobs.write_text("")
+    monkeypatch.setenv("AGENT_TOWER_DEFAULT_AGENT", "opencode")
+    monkeypatch.setattr("agent_tower.opencode2.binary", lambda: "/bin/true")
+    typed = []
+    assert cron.open_work_session(cfg.home, "hi", 1, _fake_tmux(typed), wait=0) == "sent"
+    command = next(a[-1] for a in typed if a[0] == "send-keys" and a[-1] != "Enter")
+    assert command.startswith("AGENT_TOWER_OPENCODE_VIEW=web AGENT_TOWER_TITLE=")

@@ -44,6 +44,18 @@ Images before `agent-wrapper.sh` ran the live copy keep their own wrapper until 
 4. For image changes, pull it where towers run (`docker pull ghcr.io/<owner>/agent-tower:vX.Y.Z`), then recreate each tower that should
    move (`docker compose up -d` with the new tag in `compose.yaml`/`TOWER_IMAGE`).
 
+## browse (OpenCode in the user's own Chrome)
+
+The image pins `browse` (`BROWSE_VERSION` in `docker/Dockerfile`, auto-update off); the extension in the user's Chrome
+updates itself from the Chrome Web Store. They speak a protocol version (3 on 0.5.2): while it matches, a newer
+extension works with an older relay. `agent-tower doctor --browse` says when npm has a newer browse, and the My Chrome
+panel says when the two stop matching (and which side to update).
+
+To raise it: set `BROWSE_VERSION` to the npm version (`npm view @opencode/browse-linux-x64 version`), merge (CI builds the
+image), recreate the towers. Pairings stay (they live in the volume: `~/.local/share/browse`, `~/.local/state/browse`).
+Check with `agent-tower doctor --browse --open`. Until the image is out, a tower can run the new binary from
+`~/.local/bin/browse` (it wins on PATH) and restart the relay.
+
 ## Rules learned the hard way
 
 - **Never build the image on a shared or busy machine.** CI builds; machines pull. A local `docker build` costs CPU and

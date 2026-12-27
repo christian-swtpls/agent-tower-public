@@ -20,6 +20,9 @@
     <button type="button" data-action="regroup" data-key="o" aria-keyshortcuts="O" hidden><span>Back to its group</span><kbd>O</kbd></button>
     <button type="button" data-action="questions" data-key="q" aria-keyshortcuts="Q" hidden><span>Ask for open questions</span><kbd>Q</kbd></button>
     <button type="button" data-action="drafts" hidden><span>Message drafts</span></button>
+    <!-- Phone only: the sheet's Dagu and Score pills click these (phone-bar.js); the strip's menu has chips for them. -->
+    <button type="button" class="pb-menu-only" data-action="score" hidden><span>Session score</span></button>
+    <button type="button" class="pb-menu-only" data-action="dagu" hidden><span>Workflow</span></button>
     <button type="button" data-action="keep-open" data-key="l" aria-keyshortcuts="L" hidden><span>Keep tab open (stop closing)</span><kbd>L</kbd></button>
     <div class="phone-tab-chrome" hidden></div>
     <div class="phone-tab-closing">
@@ -43,9 +46,9 @@
     </div>
     <p class="phone-tab-new-hint" aria-live="polite" hidden></p>
     <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
+      <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="false"><span>OpenCode</span><kbd>O</kbd></button>
       <button type="button" data-agent="claude" data-key="c" aria-keyshortcuts="Control+Alt+C" aria-pressed="true"><span>Claude</span><kbd>C</kbd></button>
       <button type="button" data-agent="codex" data-key="x" aria-keyshortcuts="Control+Alt+X" aria-pressed="false"><span>Codex</span><kbd>X</kbd></button>
-      <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="false"><span>OpenCode</span><kbd>O</kbd></button>
       <button type="button" data-agent="shell" data-key="s" aria-keyshortcuts="Control+Alt+S" aria-pressed="false"><span>Shell</span><kbd>S</kbd></button>
       <button type="button" data-agent="sandboxes" data-key="k" aria-keyshortcuts="Control+Alt+K" aria-pressed="false" aria-expanded="false" hidden><span>Sandboxes</span><kbd>K</kbd></button>
       <button type="button" data-agent="jupyter" data-key="j" aria-keyshortcuts="Control+Alt+J" aria-pressed="false" title="JupyterLab in this tab's folder, shown as a page"><span>Jupyter</span><kbd>J</kbd></button>
@@ -56,10 +59,15 @@
     <ul class="phone-tab-resume phone-tab-boxes" role="listbox" aria-label="Sandboxes" hidden></ul>
     <ul class="phone-tab-resume" role="listbox" aria-label="Past sessions" hidden></ul>
     <div class="phone-tab-models" role="group" aria-label="Model" hidden></div>
+    <div class="phone-tab-models phone-tab-views" role="group" aria-label="Show OpenCode as" hidden>
+      <button type="button" data-view="web" data-key="w" aria-keyshortcuts="Control+Alt+W" aria-pressed="true" title="OpenCode's own web page"><span>Web</span><kbd>W</kbd></button>
+      <button type="button" data-view="terminal" data-key="m" aria-keyshortcuts="Control+Alt+M" aria-pressed="false" title="OpenCode in the terminal"><span>Terminal</span><kbd>M</kbd></button>
+    </div>
     <button type="submit">Open tab</button>
   </form>
   <div class="phone-tab-confirm" hidden>
     <p>Closing this tab ends its processes if the window is linked only here, and closes the Chrome tabs its agents opened<span class="phone-tab-confirm-chrome"></span>.</p>
+    <p class="phone-tab-confirm-learn">Its agent saves what it learned first, then the tab closes.</p>
     <button type="button" class="phone-tab-danger" data-action="close-learnings" hidden>Close with learnings (it saves what it learned first)</button>
     <button type="button" class="phone-tab-danger" data-action="confirm">Close now</button>
   </div>
@@ -123,7 +131,61 @@
   const viewId = new URLSearchParams(location.search).getAll('arg')[1]
   let baseSession = requestedSession
   let session = requestedSession
-  const sessionQuery = () => session ? '?session=' + encodeURIComponent(session) : ''
+  // Tab-switch trace (~/.local/share/browser-tmux/tab-trace.log, with the tmux and server lines): every change of
+  // the tab this page shows, its cause, and whether the user had just clicked or typed (gesture=1), to find the
+  // switches nobody asked for. Lines are sent once a second and when the page goes away.
+  const traceTag = (viewId || 'noview').slice(0, 8)
+  const traceLines = []
+  let traceCause = 'first-load'
+  const traceName = tab => tab ? `${tab.id}(${tab.name.trim().slice(0, 24)})` : '-'
+  const traceCaller = () => (new Error().stack ?? '').split('\n').slice(3, 6)
+    .map(line => line.trim().replace(/^at /, '').replace(/ \(.*:(\d+):\d+\)$/, '@$1').replace(/^.*:(\d+):\d+$/, '@$1'))
+    .join('<')
+  function tabTrace(...parts) {
+    traceLines.push(`page ${traceTag} at=${new Date().toISOString().slice(11, 23)} ${parts.join(' ')}`)
+  }
+  function flushTrace() {
+    if (traceLines.length) fetch('/client-log?trace=1', { method: 'POST', body: traceLines.splice(0).join('\n'), keepalive: true }).catch(() => {})
+  }
+  window.setInterval(flushTrace, 1000)
+  const gesture = () => navigator.userActivation?.isActive ? 1 : 0
+  tabTrace('load', `session=${session}`, `hash=${location.hash || '-'}`, `visible=${!document.hidden}`,
+    `nav=${performance.getEntriesByType?.('navigation')?.[0]?.type ?? '?'}`)
+  document.addEventListener('visibilitychange', () => { tabTrace(document.hidden ? 'hidden' : 'visible'); if (document.hidden) flushTrace() })
+  window.addEventListener('pageshow', event => { if (event.persisted) tabTrace('pageshow from cache') })
+  window.addEventListener('pagehide', () => { tabTrace('pagehide'); flushTrace() })
+  // What is green on screen: the tabs whose button has aria-current (window-bar.css), whoever set it. Logged as
+  // "green A -> B" whenever that set changes, so a green tab never changes without a line, even one no code path
+  // above traces. Checked on every change of the bar's buttons.
+  let traceGreen = ''
+  new MutationObserver(() => {
+    const green = [...bar.querySelectorAll('button[aria-current]')]
+      .map(button => {
+        const tab = button.dataset.window && windows.find(window => window.id === button.dataset.window)
+        return tab ? traceName(tab) : button.dataset.window || button.className.split(' ')[0] || 'button'
+      })
+      .join(',') || 'none'
+    if (green === traceGreen) return
+    tabTrace('green', `${traceGreen || '-'} -> ${green}`, `gesture=${gesture()}`, `session=${session}`,
+      `visible=${!document.hidden}`)
+    traceGreen = green
+  }).observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-current'] })
+  // The 🌐 Chrome view greys the terminal tabs out without changing tmux: log it too, it looks like a switch.
+  let traceChrome = false
+  new MutationObserver(() => {
+    const on = document.body.classList.contains('chrome-mode')
+    if (on !== traceChrome) { traceChrome = on; tabTrace('chrome-view', on ? 'on' : 'off', `gesture=${gesture()}`) }
+  }).observe(document.body, { attributeFilter: ['class'] })
+  // The page always names its view too: while the view is gone (the page was away, the terminal is reattaching) the
+  // server answers with the view's remembered tab, not the base session's (window_bar.py resolve_view).
+  const sessionQuery = () => {
+    const params = new URLSearchParams()
+    if (session) params.set('session', session)
+    if (viewId) params.set('view', viewId)
+    const text = params.toString()
+    return text ? '?' + text : ''
+  }
+  const sessionFields = () => ({ ...(session ? { session } : {}), ...(viewId ? { view: viewId } : {}) })
   const sessionSelect = document.createElement('select')
   sessionSelect.className = 'phone-session-select'
   sessionSelect.setAttribute('aria-label', 'tmux session')
@@ -143,7 +205,10 @@
   const layout = document.createElement('button')
   layout.type = 'button'
   layout.className = 'phone-tabs-layout'
-  toolbar.append(sessionSelect, bar, offscreen, load, layout, keyboard)
+  // The subscriptions' 5-hour and weekly use (Claude, Codex: whichever CLI has a subscription), once for all tabs.
+  const limits = document.createElement('div')
+  limits.className = 'phone-terminal-limits'
+  toolbar.append(sessionSelect, bar, offscreen, load, layout, keyboard, limits)
   const LAYOUT_KEY = 'tower-tabs-layout'
   const wideScreen = window.matchMedia('(min-width: 1100px)')
   let tabsOnTop = false
@@ -189,6 +254,33 @@
   }
   loadSystem()
   window.setInterval(() => { if (!document.hidden) loadSystem() }, 3000)
+  async function loadLimits() {
+    try {
+      const response = await fetch('/limits', { cache: 'no-store' })
+      if (!response.ok) return
+      const subscriptions = (await response.json()).limits ?? []
+      const rows = subscriptions.map(sub => {
+        const shown = (sub.limits ?? []).filter(lim => lim.stale !== 'reset')
+        if (!shown.length) return null
+        const row = document.createElement('span')
+        const name = document.createElement('b')
+        name.textContent = sub.name === 'claude' ? 'Claude' : sub.name === 'codex' ? 'Codex' : sub.name
+        row.append(name)
+        for (const lim of shown) {
+          const part = document.createElement('span')
+          part.textContent = `${lim.name} ${Math.round(lim.used_pct)}%${lim.stale ? '?' : ''}`
+          part.className = lim.used_pct >= 90 ? 'high' : lim.used_pct >= 75 ? 'raised' : ''
+          if (lim.stale) part.title = 'Not live: from the last time that CLI reported it'
+          row.append(part)
+        }
+        return row
+      }).filter(Boolean)
+      limits.replaceChildren(...rows)
+      limits.title = 'Subscription use: the 5-hour and weekly limits of each coding CLI with a subscription'
+    } catch {}
+  }
+  loadLimits()
+  window.setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
   let otherSessionsWaiting = 0
 
   async function loadSessions() {
@@ -200,7 +292,9 @@
       // Same fallback as attach-session.sh: an unknown session shows the default one.
       baseSession = data.sessions.includes(requestedSession) ? requestedSession : data.default
       const view = viewId && `${baseSession}__${viewId}`
-      session = view && (data.views ?? []).includes(view) ? view : baseSession
+      const nextSession = view && (data.views ?? []).includes(view) ? view : baseSession
+      if (nextSession !== session) tabTrace('session', `${session}->${nextSession}`, `views=${(data.views ?? []).length}`)
+      session = nextSession
       const waiting = new Set(data.needs_input ?? [])
       const label = name => name !== baseSession && waiting.has(name) ? name + ' ●' : name
       const names = data.sessions.map(label).join('\n')
@@ -326,6 +420,18 @@
   // The models each agent can start on (window_bar.py agent_models): the first is the agent's own default, with an
   // empty id. A pick counts for this one tab: opening the form again starts on the default.
   const modelRow = newForm.querySelector('.phone-tab-models')
+  // How an OpenCode tab shows first: its web page or its terminal. The tab menu switches later; the last pick stays.
+  const viewRow = newForm.querySelector('.phone-tab-views')
+  const VIEW_KEY = 'agent-tower-opencode-view'
+  let openView = 'web'
+  try { if (localStorage.getItem(VIEW_KEY) === 'terminal') openView = 'terminal' } catch {}
+  function renderViews() {
+    viewRow.hidden = newAgent !== 'opencode'
+    for (const button of viewRow.children) {
+      button.hidden = viewRow.hidden   // its shortcut too
+      button.setAttribute('aria-pressed', String(button.dataset.view === openView))
+    }
+  }
   let models = {}
   let pickedModels = {}
   function renderModels() {
@@ -355,6 +461,10 @@
       const data = await response.json()
       boxes = data.boxes
       models = data.models ?? {}
+      if (['claude', 'codex', 'opencode'].includes(data.default_agent)) {
+        try { localStorage.setItem(DEFAULT_AGENT_KEY, data.default_agent) } catch {}
+        if (!agentPicked) newAgent = data.default_agent
+      }
     } catch { return }
     boxSlot.replaceChildren(...boxes.map(box => {
       const row = document.createElement('li')
@@ -384,7 +494,12 @@
   let resumeSessions
   let resumeMatches = []
   let resumeIndex = 0
+  // The Tower's default agent (window_bar.default_agent: OpenCode, its page first, when installed) until the user picks
+  // another in this page; remembered so the form opens on it before /boxes answers.
+  const DEFAULT_AGENT_KEY = 'agent-tower-default-agent'
   let newAgent = 'claude'
+  try { newAgent = localStorage.getItem(DEFAULT_AGENT_KEY) || 'claude' } catch {}
+  let agentPicked = false
   const feedback = menu.querySelector('.phone-tab-menu-status')
   const buttons = new Map()
   let windows = []
@@ -529,6 +644,8 @@
         try { last = Number(sessionStorage.getItem('tower-reconnect-reload')) || 0 } catch {}
         if (Date.now() - last < 15000) { node.style.visibility = ''; return }   // reloaded just now: ask after all
         try { sessionStorage.setItem('tower-reconnect-reload', String(Date.now())) } catch {}
+        tabTrace('reload reconnect')
+        flushTrace()
         location.reload()
       }
       connection.timer = window.setTimeout(reload, 1000)
@@ -735,16 +852,33 @@
     confirmGroup.hidden = mode !== 'close-group'
     newForm.hidden = mode !== 'new'
     feedback.textContent = ''
+    menu.dataset.mode = mode
+    menu.dispatchEvent(new CustomEvent('tab-menu:mode', { detail: mode }))   // phone-bar.js draws the phone's sheet
   }
 
   // The tabs of `tab`'s group (a /delegate group), in the order shown; [] when it is in none.
   const groupOf = tab => tab?.group ? windows.filter(other => other.group === tab.group) : []
+
+  function showColors(tab) {
+    // The picked colour; in a group it is the whole group's, kept on its supervisor's tab ("no colour" there is automatic).
+    const colors = menu.querySelector('.phone-tab-colors')
+    const inGroup = Boolean(tab.group)
+    const picked = (inGroup ? windows.find(other => other.id === tab.group) : tab)?.color ?? null
+    colors.hidden = Boolean(tab.home)
+    colors.querySelector('span').textContent = inGroup ? 'Group colour' : 'Tab colour'
+    for (const swatch of colors.querySelectorAll('button'))
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.color === String(picked ?? '')))
+    const noColor = colors.querySelector('[data-color=""]')
+    noColor.setAttribute('aria-label', inGroup ? 'Automatic colour' : 'No colour')
+    noColor.title = noColor.getAttribute('aria-label') + ' (0)'
+  }
 
   function openMenu(id) {
     if (menu.open || switching || drag) return
     const index = windows.findIndex(window => window.id === id)
     if (index < 0) return
     menuId = id
+    delete menu.dataset.direct
     menu.querySelector('h2').textContent = TowerIcons.name(windows[index].name)
     // Phones have no hover, so the tab's model (its hover text on desktop) shows here too.
     const model = menu.querySelector('.phone-tab-model')
@@ -764,22 +898,14 @@
     const draftsButton = menu.querySelector('[data-action="drafts"]')
     draftsButton.hidden = !windows[index].drafts
     draftsButton.querySelector('span').textContent = window.draftsPanel?.label(windows[index]) ?? ''
+    menu.querySelector('[data-action="score"]').hidden = !windows[index].score   // phone sheet only
+    menu.querySelector('[data-action="dagu"]').hidden = !windows[index].dagu
     // A web tab (web-tabs.js) shows its page or, on request, the terminal running its server.
     const webButton = menu.querySelector('[data-action="web-view"]')
     webButton.hidden = !windows[index].web
     webButton.querySelector('span').textContent = window.webTabs?.showsTerminal(id) ? 'Show page' : 'Show terminal'
     const grouped = groupOf(windows[index])
-    // The picked colour; in a group it is the whole group's, kept on its supervisor's tab ("no colour" there is automatic).
-    const colors = menu.querySelector('.phone-tab-colors')
-    const inGroup = Boolean(windows[index].group)
-    const picked = (inGroup ? windows.find(tab => tab.id === windows[index].group) : windows[index])?.color ?? null
-    colors.hidden = Boolean(windows[index].home)
-    colors.querySelector('span').textContent = inGroup ? 'Group colour' : 'Tab colour'
-    for (const swatch of colors.querySelectorAll('button'))
-      swatch.setAttribute('aria-pressed', String(swatch.dataset.color === String(picked ?? '')))
-    const noColor = colors.querySelector('[data-color=""]')
-    noColor.setAttribute('aria-label', inGroup ? 'Automatic colour' : 'No colour')
-    noColor.title = noColor.getAttribute('aria-label') + ' (0)'
+    showColors(windows[index])
     const foldButton = menu.querySelector('[data-action="fold-group"]')
     foldButton.hidden = grouped.length < 2
     foldButton.querySelector('span').textContent = collapsedGroups.has(windows[index].group) ? 'Show group' : 'Fold group'
@@ -788,6 +914,7 @@
     const closeGroup = menu.querySelector('[data-action="close-group"]')
     closeGroup.hidden = grouped.length < 1
     closeGroup.disabled = grouped.length >= windows.length
+    pushWhy = ''   // a failed try from last time
     refreshPushState()
     nameInput.value = windows[index].name
     // The Chrome tabs this tab's agents opened (chrome-window.js fills the section and the close warning).
@@ -799,6 +926,7 @@
     window.chromeTabs?.forTab(id, chromeSection, count => {
       if (menuId === id) chromeCount.textContent = count ? ` (${count} now)` : ''
     }, () => menu.close())
+    menu.dispatchEvent(new CustomEvent('tab-menu:tab', { detail: { id, group: grouped.length } }))
     setMenuMode('options')
     menu.showModal()
   }
@@ -813,6 +941,7 @@
     const where = menu.querySelector('.phone-tab-model')
     where.textContent = `After “${TowerIcons.name(active.name)}”, in its folder`
     where.hidden = false
+    menu.dataset.direct = '1'   // nothing to go back to
     options.querySelector('[data-action="new-form"]').click()
   }
   plus.addEventListener('click', openNewTab)
@@ -826,6 +955,21 @@
       return
     }
     window.questionsPanel.open(tab)
+    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
+  }
+
+  // Another tab's workflow or score opens once that tab is selected (the phone sheet's pills).
+  function openWorkflow(tab) {
+    if (menu.open) menu.close()
+    if (!tab?.dagu) return
+    window.daguPanel.open(tab)
+    if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
+  }
+
+  function openScore(tab) {
+    if (menu.open) menu.close()
+    if (!tab?.score) return
+    window.scorePanel.open(tab)
     if (!tab.active || document.body.classList.contains('chrome-mode')) perform(tab.id, 'select')
   }
 
@@ -873,6 +1017,7 @@
     newForm.querySelector('[type="submit"]').hidden = resuming
     if (resuming) loadResumeSessions()
     renderModels()
+    renderViews()
     updateNewHint()
   }
 
@@ -956,6 +1101,7 @@
     const row = event.target.closest('[role="option"]')
     if (!row || row.getAttribute('aria-disabled') === 'true') return
     event.stopPropagation()
+    agentPicked = true
     chooseAgent(row.dataset.agent)
     newName.focus()
   })
@@ -994,6 +1140,7 @@
     if (event.target === menu) { menu.close(); return }   // a click on the backdrop, outside the menu
     const agent = event.target.closest('button')?.dataset.agent
     if (agent) {
+      agentPicked = true
       chooseAgent(agent)
       newName.focus()
       return
@@ -1002,6 +1149,14 @@
     if (model !== undefined) {
       pickedModels[newAgent] = model
       renderModels()
+      newName.focus()
+      return
+    }
+    const view = event.target.closest('button')?.dataset.view
+    if (view) {
+      openView = view
+      try { localStorage.setItem(VIEW_KEY, view) } catch {}
+      renderViews()
       newName.focus()
       return
     }
@@ -1014,6 +1169,8 @@
     if (!action) return
     if (action === 'cancel') {
       menu.close()
+    } else if (action === 'options') {
+      setMenuMode('options')   // back, on a phone
     } else if (action === 'rename') {
       setMenuMode('rename')
       nameInput.focus()
@@ -1035,6 +1192,10 @@
       perform(menuId, 'close', { confirmed: true })
     } else if (action === 'questions') {
       openQuestions(windows.find(window => window.id === menuId))
+    } else if (action === 'dagu') {
+      openWorkflow(windows.find(window => window.id === menuId))
+    } else if (action === 'score') {
+      openScore(windows.find(window => window.id === menuId))
     } else if (action === 'drafts') {
       openDrafts(windows.find(window => window.id === menuId))
     } else if (action === 'web-view') {
@@ -1088,15 +1249,26 @@
     }
     const box = boxOf(newAgent)
     const agent = box ? { agent: 'box', box: box.id }
-      : { agent: newAgent, ...(pickedModels[newAgent] ? { model: pickedModels[newAgent] } : {}) }
+      : { agent: newAgent, ...(pickedModels[newAgent] ? { model: pickedModels[newAgent] } : {}),
+        ...(newAgent === 'opencode' ? { show: openView } : {}) }
     if (isPrompt(name)) {
-      perform(menuId, 'new', { ...agent, prompt: name })
+      openTab(agent, { prompt: name })
       return
     }
     newName.setCustomValidity(name.includes(';') ? 'Enter a name without semicolons.' : '')
     if (!newName.reportValidity()) return
-    perform(menuId, 'new', { ...agent, ...(name ? { name } : {}) })
+    openTab(agent, name ? { name } : {})
   })
+  // An OpenCode tab shown as its page: the form closes at once and web-tabs.js covers the view until OpenCode has
+  // drawn, so neither the wait for the server nor the new tab's terminal shows. A failure is said in the status line.
+  function openTab(agent, fields) {
+    if (switching) return   // as perform would
+    const page = agent.agent === 'opencode' && agent.show === 'web'
+    const id = menuId
+    if (page) menu.close()
+    perform(id, 'new', { ...agent, ...fields })
+    if (page) document.dispatchEvent(new Event('phone-tabs:page-coming'))   // after perform's phone-tabs:terminal
+  }
   newName.addEventListener('input', () => {
     newName.setCustomValidity('')
     updateNewHint()
@@ -1259,6 +1431,11 @@
   function render(nextWindows) {
     const previousActive = windows.find(window => window.active)
     const active = nextWindows.find(window => window.active)
+    if (previousActive?.id !== active?.id) {
+      tabTrace('active', `${traceName(previousActive)}->${traceName(active)}`, `cause=${traceCause}`, `session=${session}`,
+        `gesture=${gesture()}`, `chrome=${document.body.classList.contains('chrome-mode') ? 1 : 0}`)
+    }
+    traceCause = 'poll'
     windows = nextWindows
     setKeyboardWindow(active)
     const activeIds = new Set(windows.map(window => window.id))
@@ -1292,7 +1469,7 @@
       const home = Boolean(window.home)
       button.classList.toggle('phone-tab-home', home)
       button.classList.toggle('phone-tab-home-update', home && (window.models ?? []).length > 0)
-      button.setAttribute('aria-label', home ? 'Tower home' : '')
+      button.setAttribute('aria-label', home ? 'Tower control' : '')
       if (!home) button.removeAttribute('aria-label')
       const label = home ? '' : window.index + ' ' + TowerIcons.name(window.name)
       const title = button.firstElementChild
@@ -1302,8 +1479,12 @@
         logo.src = '/icon.svg'
         logo.alt = ''
         title.replaceChildren(logo)
-      } else if (!home && title.firstChild?.nodeValue !== label) {
-        title.replaceChildren(label, title.querySelector('.phone-tab-mark') ?? '', title.querySelector('.phone-tab-count') ?? '',
+      } else if (!home && title.querySelector('.phone-tab-label')?.textContent !== label) {
+        // The name in a span of its own: the side list keeps it to one line ("…") beside its badges (window-bar.css).
+        const name = document.createElement('span')
+        name.className = 'phone-tab-label'
+        name.textContent = label
+        title.replaceChildren(name, title.querySelector('.phone-tab-mark') ?? '', title.querySelector('.phone-tab-count') ?? '',
           title.querySelector('small') ?? '', title.querySelector('.phone-tab-doing') ?? '')
       }
       // A scheduled (cron) tab: the clock after its name, which tmux carries as a mark in front of it.
@@ -1316,7 +1497,9 @@
       }
       if (mark && (home || !window.cron)) mark.remove()
       // What runs now, from hooks: tool calls and background shells (⚙), subagents (🤖).
-      const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '']
+      // Chrome pages its agent opened (🌐n, sent among the models) go in the same pill.
+      const pages = (window.models ?? []).find(name => name.startsWith('🌐')) ?? ''
+      const count = home ? '' : [window.tools ? '⚙' + window.tools : '', window.subagents ? '🤖' + window.subagents : '', pages]
         .filter(Boolean).join(' ')
       let badge = title.querySelector('.phone-tab-count')
       if (count && !badge) {
@@ -1327,7 +1510,8 @@
       if (badge) TowerIcons.set(badge, count)
       if (badge && !count) badge.remove()
       const runningLines = window.running ?? []
-      if (badge) badge.title = runningLines.join('\n')
+      title.querySelector('.phone-tab-cost')?.remove()
+      if (badge) badge.title = [...runningLines, pages ? `${pages.slice(2)} Chrome page${pages.slice(2) === '1' ? '' : 's'} its agent opened` : ''].filter(Boolean).join('\n')
       // Third line, on every agent tab so the bar never changes height: what runs now (blank when nothing does).
       let doing = title.querySelector('.phone-tab-doing')
       if (!home && !doing) {
@@ -1336,12 +1520,14 @@
         title.append(doing)
       }
       if (doing && home) doing.remove()
-      else if (doing) TowerIcons.set(doing, window.doing || '\u00a0') 
+      // Third line: what runs now, else the agent's status message, else the last thing it did and how long ago.
+      else if (doing) TowerIcons.set(doing, window.doing || window.line || window.last || '\u00a0') 
       // The model, shortened ("Claude Opus 5.5" -> "Opus 5.5").
-      const model = (window.models ?? []).map(name => name.replace(/^Claude /, '')).join(' · ')
+      const model = (window.models ?? []).filter(name => home || !name.startsWith('🌐'))
+        .map(name => name.replace(/^Claude /, '')).join(' · ')
       let small = title.querySelector('small')
-      // Under the name: what the session wants or is doing (hooks), else the model.
-      const sub = home ? '' : window.line || model
+      // Under the name: always the model, its context and cost (the status message is on the third line).
+      const sub = home ? '' : model || '\u00a0'   // kept when blank: every tab has three lines
       if (sub && !small) {
         small = document.createElement('small')
         title.insertBefore(small, title.querySelector('.phone-tab-doing'))
@@ -1357,7 +1543,8 @@
       button.classList.toggle('phone-tab-working', window.state === 'working' && !window.needs_input)
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
         window.subagents ? `${window.subagents} subagent${window.subagents > 1 ? 's' : ''} running` : ''].filter(Boolean).join(', ')
-      button.title = home ? ['Tower home', ...(window.models ?? [])].join('\n') : [window.line, runningText, window.models?.map(name => name.replace(/ \| (\d+)%$/, ', $1% of context used')).join(' · '), window.long_wait ? 'Waiting for your input for a long time'
+      button.title = home ? ['Tower control', ...(window.models ?? [])].join('\n') : [label, window.line, runningText, window.models?.map(name => name.replace(/ · ctx (\d+)%/, ', $1% of context used').replace(/ · (\$[\d.,]+\+?\??)$/, ', $1 so far at list prices')).join(' · '),
+        window.context_tokens ? `${window.context_tokens} tokens in context` : '', window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
             stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
@@ -1519,11 +1706,14 @@
       const served = response.headers.get('X-Page-Version')
       if (served && window.pageVersion && served !== window.pageVersion && !menu.open && !drag
         && !document.querySelector('dialog[open]')) {
+        tabTrace('reload new-page-version', served)
+        flushTrace()
         window.location.reload()
         return
       }
       const nextWindows = await response.json()
       if (!switching && !selectsInFlight && !menu.open && !drag && started === revision) {
+        traceCause = `poll(${query || 'no-session'})`
         render(nextWindows)
       }
       missedRefreshes = 0
@@ -1552,6 +1742,10 @@
   // Switching tabs shows at once: the tab lights up, the keyboard and focus move, and only then does the server switch
   // tmux (quick: no tab list in the answer, no queue behind slower actions). The newest click wins; a failure puts the
   // server's view back and says why. Timings go to the client log ("tabs select ...") to see where a slow switch goes.
+  // A phone just back from sleep may have no connection yet: the switch then waits at most SELECT_WAIT_MS and is sent
+  // once more (the tap still counts once the page is back); otherwise the bar would keep the tapped tab while the
+  // terminal, reattached on its remembered tab, shows another, and ignore every refresh while the request hangs.
+  const SELECT_WAIT_MS = 6000
   let selectSeq = 0
   let selectsInFlight = 0   // refreshes are ignored meanwhile: tmux may not have switched yet
   async function quickSelect(id) {
@@ -1559,8 +1753,10 @@
     if (!tab) return
     document.dispatchEvent(new Event('phone-tabs:terminal'))
     const seq = ++selectSeq
+    const before = windows.find(window => window.active)?.id
     const clicked = performance.now()
     revision += 1   // a refresh already on its way shows the old tab: drop it
+    traceCause = 'select'
     render(windows.map(window => ({ ...window, active: window.id === id })))
     const shown = performance.now()
     const switched = menu.open
@@ -1568,23 +1764,40 @@
     let firstOutput = 0
     const watch = window.term?.onWriteParsed?.(() => { firstOutput ||= performance.now(); watch?.dispose() })
     selectsInFlight += 1
+    let failed = false
+    const send = () => fetch('/tmux-windows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ window: id, action: 'select', quick: true, ...sessionFields() }),
+      signal: AbortSignal.timeout?.(SELECT_WAIT_MS),
+    })
     try {
-      const response = await fetch('/tmux-windows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action: 'select', quick: true, ...(session ? { session } : {}) }),
-      })
+      let response
+      try {
+        response = await send()
+      } catch (error) {   // no answer (no connection yet, or it timed out): once more, unless a newer tap came
+        if (seq !== selectSeq) throw error
+        tabTrace('select retry', id, String(error?.name ?? error))
+        response = await send()
+      }
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not switch tabs')
       if (seq === selectSeq) { revision += 1; clearStatusOf('error') }   // refreshes sent before the switch are stale
     } catch (error) {
       if (seq === selectSeq) {
         revision += 1
-        setStatus(error instanceof Error ? error.message : 'Could not switch tabs', 'error')
-        update()
+        tabTrace('select failed', id, String(error?.message ?? error))
+        setStatus(error?.name === 'TimeoutError' ? 'No connection: the tab did not switch'
+          : error instanceof Error ? error.message : 'Could not switch tabs', 'error')
+        failed = true
+        // Back to the tab tmux still shows at once: with no connection the refresh below can't say so
+        if (before && windows.some(window => window.id === before))
+          render(windows.map(window => ({ ...window, active: window.id === before })))
       }
     } finally {
       selectsInFlight -= 1
+      // The bar shows the server's tab again; only now, as refreshes are dropped while a switch is in flight
+      if (failed && !selectsInFlight) update()
       const answered = performance.now()
       window.setTimeout(() => {
         watch?.dispose()
@@ -1596,6 +1809,9 @@
   }
 
   async function perform(id, action, fields = {}) {
+    if (['select', 'bring', 'resume'].includes(action) || action.startsWith('new') || action.startsWith('split')) {
+      tabTrace('perform', action, id, `gesture=${gesture()}`, `from=${traceCaller()}`)
+    }
     if (action === 'select' && !Object.keys(fields).length) return quickSelect(id)
     if (switching) return
     // Anything that shows a terminal tab leaves the browser view first, so focus lands in a visible terminal.
@@ -1613,18 +1829,25 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: id, action, ...fields, ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: id, action, ...fields, ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not update the tab')
+      traceCause = action
       render(data)
       clearStatusOf('error')
       const switched = action === 'select' || action.startsWith('new') || action === 'resume' || action.startsWith('split')
       if (switched && menu.open) focusTerminalOnClose = true
-      if (menu.open) menu.close()
+      // On a phone the menu stays after a colour, to see it and pick another.
+      if (menu.open && action === 'color' && document.body.classList.contains('phone-compact')) {
+        const tab = windows.find(window => window.id === id)
+        if (tab) showColors(tab)
+        feedback.textContent = ''
+      } else if (menu.open) menu.close()
       else if (switched) focusTerminal()
       if (action === 'reorder') revealTab(id)
     } catch (error) {
+      document.dispatchEvent(new Event('phone-tabs:page-cancel'))
       setKeyboardWindow(windows.find(window => window.active))
       const message = error instanceof Error ? error.message : 'Could not update the tab'
       if (menu.open) feedback.textContent = message
@@ -1969,7 +2192,7 @@
       const response = await fetch('/tmux-windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ window: target.id, action: 'bottom', ...(session ? { session } : {}) }),
+        body: JSON.stringify({ window: target.id, action: 'bottom', ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2162,7 +2385,7 @@
     const response = await fetch('/tmux-windows', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...(session ? { session } : {}) }),
+      body: JSON.stringify({ window: target.id, action: 'voice', ...fields, ...sessionFields() }),
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Could not reach the tab')
@@ -2358,14 +2581,14 @@
   })
 
   // An image pasted into the new tab's prompt is saved on this machine and its path goes into the prompt,
-  // so the agent starts with it (Claude Code and Codex read an image from its path).
+  // so the agent starts with it (Claude Code and Codex read an image from its path; OpenCode 2 gets it attached).
   newName.addEventListener('paste', async event => {
     const image = pastedImage(event)
     if (!image) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (newAgent !== 'claude' && newAgent !== 'codex') {
-      feedback.textContent = 'Images can be pasted into a Claude or Codex prompt.'
+    if (!['claude', 'codex', 'opencode'].includes(newAgent)) {
+      feedback.textContent = 'Images can be pasted into a Claude, Codex or OpenCode prompt.'
       return
     }
     const start = newName.selectionStart, end = newName.selectionEnd
@@ -2676,14 +2899,20 @@
   }
   let pushKey = null        // the Tower's key, fetched when the menu opens so a tap can subscribe straight away
   let pushOn = false
+  let pushWhy = ''          // why notifications can't be turned on here, or why the last try failed
   let pushChecked = false   // this page has re-registered its subscription with the Tower once
   let pushState = Promise.resolve()   // the queue of showPushState() runs
   function refreshPushState() {
     // One check at a time.
     pushState = pushState.then(showPushState).catch(error => console.warn('push state', error))
-      .then(() => window.syncBell?.())
+      .then(() => {
+        window.syncBell?.()
+        document.dispatchEvent(new Event('tower-push'))
+      })
     return pushState
   }
+  // For the phone's tab menu (phone-bar.js), which has a switch instead of the bell.
+  window.towerPush = { on: () => pushOn, why: () => pushWhy, usable: () => pushSupported, toggle: togglePush }
   async function fetchPushKey() {
     const response = await fetch('/push/key', { cache: 'no-store' })
     const data = await response.json().catch(() => ({}))
@@ -2716,6 +2945,8 @@
       if (isIOS && window.isSecureContext) {
         label.textContent = 'Notifications: add this page to the Home Screen first'
       }
+      pushWhy = isIOS && window.isSecureContext ? 'Add this page to the Home Screen first'
+        : window.isSecureContext ? 'Not supported in this browser' : 'Needs an https address'
       return
     }
     const registration = await swReady
@@ -2731,10 +2962,20 @@
       } catch (error) { console.warn('push refresh', error) }
     }
     pushOn = Boolean(subscription) && Notification.permission === 'granted'
+    if (pushOn) pushWhy = ''
+    else if (Notification.permission === 'denied') pushWhy = PUSH_BLOCKED
+    else if (pushWhy === PUSH_BLOCKED) pushWhy = ''   // allowed again since
     button.disabled = false
     label.textContent = pushOn ? 'Turn off notifications on this device' : 'Turn on notifications on this device'
   }
+  const PUSH_BLOCKED = 'Blocked in this browser\'s site settings'
+  function pushFailed(words) {
+    pushWhy = words
+    flash(words)
+    return refreshPushState()
+  }
   function togglePush() {
+    pushWhy = ''
     if (pushOn) return turnOffPush()
     // Ask before any await: Safari only shows the permission prompt straight from the tap.
     const asked = Notification.permission === 'granted' ? Promise.resolve('granted') : Notification.requestPermission()
@@ -2748,22 +2989,24 @@
       await existing.unsubscribe()
     }
     flash('Notifications off on this device')
-    refreshPushState()
+    return refreshPushState()
   }
   async function turnOnPush(asked) {
     const permission = await asked
-    if (permission !== 'granted') return flash('Notifications are blocked in this browser\'s site settings')
+    if (permission === 'default') return pushFailed('Allow notifications when the browser asks')
+    if (permission !== 'granted') return pushFailed(PUSH_BLOCKED)
     const registration = await swReady
-    if (!registration) return flash('Notifications are not available on this page')
+    if (!registration) return pushFailed('Notifications are not available on this page')
     try {
       const key = pushKey || await fetchPushKey()
       const data = await subscribeDevice(registration, await registration.pushManager.getSubscription(), key)
       pushChecked = true
-      flash(data.ok ? 'Notifications on: agents ping this device (try /pingme)' : (data.error || 'Could not subscribe'))
+      if (!data.ok) return pushFailed(data.error || 'Could not subscribe')
+      flash('Notifications on: agents ping this device (try /pingme)')
     } catch (error) {
-      flash('Could not turn on notifications: ' + error.message)
+      return pushFailed('Could not turn on notifications: ' + error.message)
     }
-    refreshPushState()
+    return refreshPushState()
   }
   // Check once at load (it re-registers this device with the Tower), so the menu usually opens with T already shown.
   refreshPushState()
@@ -2780,6 +3023,7 @@
       const id = pendingWindow
       if (windows.some(window => window.id === id)) {
         pendingWindow = null
+        tabTrace('pending-window', id, 'from a notification or #window=')
         if (!windows.find(window => window.id === id).active) perform(id, 'select')
       }
     }
@@ -2879,7 +3123,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ window: active.id, action: 'close-pane', pane: pane.id, confirmed: pane.agent,
-                               ...(session ? { session } : {}) }),
+                               ...sessionFields() }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not close the pane')

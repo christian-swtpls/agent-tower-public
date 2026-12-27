@@ -44,7 +44,43 @@ the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub logi
   that has `read:packages`. Most updates don't need a new image: `docker exec <tower> tower-update vX` swaps the tower
   code in place and running sessions survive. Releasing: [docs/releasing.md](docs/releasing.md).
 - On an EC2 host, block the instance role for towers that shouldn't have it (see the network note in `compose.yaml`).
+- **Your own Chrome for OpenCode** (optional; [below](#your-own-chrome-for-opencode)).
 - Plan and later phases (sandboxed tabs, a Chrome per sandbox): [docs/docker-plan.md](docs/docker-plan.md).
+
+### Your own Chrome for OpenCode
+
+Agents in the tower drive the tower's own Chrome (the 🌐 tab). OpenCode sessions can also drive a tab in the Chrome
+on your own computer, the one the tower page is open in, as Claude does with Claude in Chrome. It goes through
+[OpenCode Browse](https://chromewebstore.google.com/detail/opencode-browse/mfnicocicmmlkpjnaffgihfjhdgjkdjg): the
+extension in your Chrome connects to `browse`'s relay in the tower, and OpenCode gets its tools (`browse_navigate`,
+`browse_snapshot`, `browse_click`, `browse_handoff`, …). The extension connects out to the tower, so your computer
+opens no port; the tower publishes one, and your tailnet carries it.
+
+```
+your Chrome ── browse extension ── ws:// over your tailnet ── host :19988 ── container :19988 ── browse relay ── OpenCode
+```
+
+Once per tower:
+
+1. **Publish the relay's port** on the host's 127.0.0.1, **the same port outside and in** (the compose files do:
+   `127.0.0.1:19988:19988` for `work`; a second tower sets `TOWER_BROWSE_PORT=19989` and publishes `19989:19989`), and
+   recreate the container: `docker compose up -d`. The extension's pairing proof names the port it connects to: a relay
+   on 19988 behind a host's 19981 refuses every code as "wrong pairing code".
+2. **Put it on your tailnet**, on the host: `tailscale serve --bg --tcp 19988 tcp://127.0.0.1:19988`. Only your
+   tailnet reaches it; WireGuard encrypts it, as browse's own connection is plain `ws://`.
+3. **Add the extension** to your Chrome from the Chrome Web Store link above.
+4. **Pair it:** in the tower's shell tab run `browse pair` (or ask an OpenCode session to). It prints a one-time code
+   (10 minutes). In the extension: Extensions menu → browse → Options → *Pair with a code*, enter the code and the
+   address `<host's tailnet name>:19988`, then Connect. The panel shows that address once it's in
+   `~/.config/agent-tower/browse-address` (or `TOWER_BROWSE_ADDRESS` in the env file). `browse pair --list` shows paired browsers, `browse pair
+   --revoke <browser>` unpairs one.
+
+Then ask an OpenCode tab to "open … in my browser". Its tabs go into one group in your Chrome and close after 10 idle
+minutes; click the extension's toolbar button on a tab of yours to lend it to the agent (click again to take it back);
+logins and 2FA are handed back to you. Something in the way (a port that differs outside, versions that stopped
+matching, a refused pairing, the relay down) shows in the panel with its fix; `agent-tower doctor --browse` checks the
+same, and `--open` opens and closes a real tab in your Chrome.
+`TOWER_BROWSE=off` in the tower's env file keeps the relay from starting. More: `docs/opencode.md`, "Your own Chrome".
 
 ## Install
 
@@ -102,6 +138,10 @@ reports opencode's events to `agent-tower hook --opencode`, and registers the `a
 `~/.claude/CLAUDE.md` when there is no global `~/.config/opencode/AGENTS.md`; with one, the block goes there. Sessions
 show up with status, tools, permission waits, plan and subagents, and their pane. `agent-tower uninstall --opencode`
 removes it. Event mapping, what was checked and the gaps: `docs/opencode.md`.
+
+With OpenCode 2 installed (the image has it), OpenCode with its web page is the Tower's default agent: new tabs, new
+patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent = "claude"` in
+`~/.config/agent-tower/config.toml` turns that back (`docs/opencode.md`, "OpenCode 2").
 
 ## Dagu workflows
 
@@ -246,7 +286,20 @@ Sessions that started before the install appear on their first hook event.
 (`delegate.sh` reads it with `agent-tower whoami`), and the hooks record it once as `delegated_by`. `status --json`
 gives each session `delegated_by` and `delegated` (the tabs it started: key, name, kind `delegated`, status, state,
 nav_pane), kept apart from `children` (its subagents). The browser terminal groups those tabs after their
-supervisor's tab. Tabs not started by `/delegate` are not linked (cross-session messages name a session, not a key).
+supervisor's tab. Tabs not started by `/delegate` are not linked (a message between sessions makes no such link).
+
+**Messages between sessions.** Any agent can write to the one in another tab, whether that runs Claude Code, Codex or
+OpenCode (its web page too): `list_sessions` shows who is there, `message_session(to, text)` sends (`agent-tower messages
+sessions | send TO | show ID` in a shell). It arrives once the receiver is idle, as a prompt starting `[message #12 from
+"collections" (opencode), another agent, not the user]`; the Tower does not count it as a turn of yours. If it can't be
+delivered (tab closed, or not idle for 4 h) the sender is told. Two sessions can exchange 30 messages an hour. Not covered:
+reaching an agent in the middle of its turn. Claude Code's own SendMessage keeps working between Claude sessions.
+
+**Claude's artifacts in OpenCode and Codex.** Claude Code makes artifacts (live pages at claude.ai/artifact/…) with its
+own `claude-artifacts` tools; other agents don't have them. Their Tower MCP server adds `claude_artifacts(tool,
+arguments)`, which makes that one call through a headless `claude -p` on the user's claude.ai login and returns the raw
+result: `publish_files` to create or update a page from files, `get_artifact`, `list_files`, `read_file`, `guide`, …
+(`artifacts.py`; details in `docs/opencode.md`).
 
 ### Signals (⚑)
 
@@ -508,7 +561,7 @@ short and specific.
   sub-tabs: **Overview** (what needs you, filled up to ten rows with recent sessions and their estimated cost, tokens and estimated cost per live session, day and closed session, the tower's code, seed and sign-ins, Claude and Codex subscription usage, the next cron
   runs, sessions without a tab), **Cron**, **Changes** (skills and other changes of the last 14 days, by source), **Repos** (the workspace
   checkouts) and **System** (`agent-tower system`). It reads `agent-tower home --json`, `tokens --json` and `system --json --offline`;
-  the release and sign-in checks themselves stay with the terminal home pane, which refreshes them. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the
+  the release and sign-in checks themselves stay with the home pane in the tower tab, which refreshes them. The browser never shows that pane: Tower control opens whenever the tower tab is the active one. In a Tower from the image, the Tower card has **Pull newest master**: it runs `tower-update master` (the
   tower then runs master and follows it), shows its last line, and the page reloads itself when the update restarts
   the window bar.
 
@@ -519,9 +572,9 @@ short and specific.
   report's actions and **Follow up…**. Click the line to open the job: **Now** (the digest, with its age) beside the
   actions and Follow up (stacked on a phone), then its runs grouped by status, and folded: the task (prompt), how it
   runs, the model, the schedule and the handover notes. **+ New job** opens the form. The form shows the next three runs as you type the schedule. Below the table are the
-  problems in `jobs.toml` and the run log. **Terminal home pane** opens the old home pane. The logo gets a red dot
+  problems in `jobs.toml` and the run log. The logo gets a red dot
   when a run failed in the last day, a job's latest report is warn or fail, `jobs.toml` has a bad entry, or no
-  scheduler runs. The terminal home pane's SCHEDULED section shows the next runs and recent failures.
+  scheduler runs. The home pane's SCHEDULED section shows the next runs and recent failures.
 
   **Run reports:** at the end of a scheduled run the agent posts
   `cron_jobs(action="report", name="<job>", status="ok"|"warn"|"fail", message="…", summary="…", digest="…", notes="…")`:

@@ -190,7 +190,8 @@ window.SlackPreview = (() => {
 // beside its terminal, newest first, each with its text to edit and Copy, Stage and Done. Stage has the Tower type
 // "[stage draft #12] …" into the session once it is idle, and the agent stages it with its Slack tool and reports back;
 // the panel shows how it went. It opens by itself on the tab whose agent drafts, without taking the keyboard, and stays
-// closed once the user closed it until a new draft comes (a chip brings it back). Edits are kept per browser
+// closed once the user closed it until a new draft comes (a chip brings it back; which panel is open, per tab, is
+// side-panel.js's). Edits are kept per browser
 // (localStorage) until the draft is put away or the agent rewrites it.
 (() => {
   if (!document.getElementById('terminal-container')) return
@@ -209,24 +210,20 @@ window.SlackPreview = (() => {
   document.body.append(panel, chip, note)
 
   const EDIT = 'drafts-edit-'
-  const CLOSED = 'drafts-closed'
   const OPENED = 'drafts-opened'   // the agents' open requests this browser has acted on
   const handledOpens = () => { try { return JSON.parse(localStorage.getItem(OPENED) || '[]') } catch { return [] } }
-  const closed = new Set()    // draft ids on screen when the user closed the panel: a new one opens it again
-  try { for (const id of JSON.parse(sessionStorage.getItem(CLOSED) || '[]')) closed.add(id) } catch {}
   const finished = new Set()  // put away here; a poll that started before may still list them
   let tab = null              // the active tab, from the last poll
   let shownKey = ''           // the tab's drafts.key the list on screen was loaded for
   let list = []               // the drafts on screen, newest first
-  let wanted = false          // opened from the menu or the chip: also when closed before
-  let pending = null          // a tab whose drafts were asked for from its menu: open them once it is selected
+  let showing = false         // the panel is the one open for the tab on screen
   let loading = null
   const fields = new Map()    // draft id -> its textarea, kept over redraws so the cursor stays
   const busy = new Set()
   const editing = new Set()   // drafts whose text field is open under the preview
 
-  const offered = () => {
-    const d = tab?.drafts
+  const offered = (t = tab) => {
+    const d = t?.drafts
     if (!d) return null
     const ids = d.ids.filter(id => !finished.has(id))
     return ids.length ? { ...d, ids, count: ids.length } : null
@@ -397,15 +394,34 @@ window.SlackPreview = (() => {
 
   // ---------------------------------------------------------------- showing and placing
 
-  const isOpen = () => list.length > 0 && (wanted || list.some(d => !closed.has(d.id)))
-  const side = window.sidePanel.add({
+  window.sidePanel.add({
     name: 'drafts', panel, chip,
     tone: () => list.some(x => x.state === 'failed') ? 'failed' : 'you',
-    ready: isOpen,
-    chipText() {
-      const d = offered()
+    chipText(t) {
+      const d = offered(t)
       if (!d) return ''
       return list.some(x => x.state === 'failed') ? 'Draft needs a look' : plural(d.count)
+    },
+    // A new draft opens it, and so does an agent's request to open it again (`agent-tower drafts open`): once per
+    // request and browser, recent ones only.
+    items(t) {
+      const d = offered(t)
+      if (!d) return []
+      const keys = [...d.ids]
+      const asked = t.drafts.open
+      if (asked && Date.now() / 1000 - asked < 600 && !handledOpens().includes(asked)) {
+        try { localStorage.setItem(OPENED, JSON.stringify([...handledOpens(), asked].slice(-50))) } catch {}
+        keys.push(`open:${asked}`)
+      }
+      return keys
+    },
+    update(t, open) {
+      const other = t?.id !== tab?.id
+      tab = t
+      showing = open
+      const d = open ? offered() : null
+      if (!d || other) { if (list.length) hide() }
+      if (d && d.key !== shownKey) load(d, false)
     },
     covers() { if (list.length) render() },
   })
@@ -425,7 +441,7 @@ window.SlackPreview = (() => {
     try {
       const response = await fetch(`/drafts?ids=${d.ids.join(',')}`, { cache: 'no-store' })
       const data = await response.json()
-      if (offered()?.key !== d.key) return   // another tab, or changed, by now: the next poll loads it
+      if (offered()?.key !== d.key || !showing) return   // another tab, closed or changed by now: the next poll loads it
       if (!response.ok) {
         if (focus) say(data.text || 'Could not load the drafts.')
         return
@@ -441,9 +457,7 @@ window.SlackPreview = (() => {
         at.focus({ preventScroll: true })
         at.setSelectionRange(from, to)
       } else render()
-      if (focus) side.raise()
       place()
-      if (focus) panel.focus({ preventScroll: true })
     } catch {
       if (focus) say('Could not load the drafts.')
     } finally {
@@ -460,47 +474,6 @@ window.SlackPreview = (() => {
     if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
   }
 
-  function sync() {
-    const d = offered()
-    if (!d) {
-      if (list.length) hide()
-      wanted = false
-      place()
-      return
-    }
-    if (d.key !== shownKey) {
-      const covers = window.sidePanel.narrow()
-      const typing = document.activeElement?.matches?.('#terminal-container textarea')
-      const fresh = d.ids.some(id => !closed.has(id))
-      // Never cover the terminal under someone's fingers with a draft they did not ask for.
-      if (list.length || wanted || !(covers && typing && fresh)) load(d, wanted)
-    }
-    place()
-  }
-  let lastTab = null
-  document.addEventListener('phone-tabs:windows', event => {
-    tab = event.detail.find(window => window.active) ?? null
-    if (tab?.id !== lastTab) {   // another tab: its own drafts
-      lastTab = tab?.id ?? null
-      if (list.length) hide()
-      wanted = false
-    }
-    // An agent asked for the panel to open again (`agent-tower drafts open`): once per request and browser, recent ones only.
-    const asked = tab?.drafts?.open
-    if (asked && Date.now() / 1000 - asked < 600 && !handledOpens().includes(asked)) {
-      try { localStorage.setItem(OPENED, JSON.stringify([...handledOpens(), asked].slice(-50))) } catch {}
-      wanted = true
-      for (const id of tab.drafts.ids) closed.delete(id)
-      try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed])) } catch {}
-      if (list.length) { side.raise(); place() }
-    }
-    if (pending && pending === tab?.id) {
-      pending = null
-      wanted = true
-      for (const id of tab.drafts?.ids ?? []) closed.delete(id)
-    }
-    sync()
-  })
   chip.addEventListener('click', () => { if (tab) api.open(tab) })
 
   // ---------------------------------------------------------------- acting
@@ -528,7 +501,7 @@ window.SlackPreview = (() => {
       finished.add(d.id)
       dropEdit(d.id)
       list = list.filter(x => x.id !== d.id)
-      if (!list.length) hide()
+      if (!list.length) { hide(); window.sidePanel.sync() }
       else render()
     } else if (result.ok) {
       const now = list.find(x => x.id === d.id)
@@ -546,14 +519,8 @@ window.SlackPreview = (() => {
 
   const api = {
     label: tab => tab.drafts ? `Message drafts (${tab.drafts.count})` : '',
-    shown: () => !panel.hidden,
-    open(target) {
-      if (tab?.id !== target.id) { pending = target.id; return }
-      wanted = true
-      for (const id of target.drafts?.ids ?? []) closed.delete(id)
-      if (list.length) { side.raise(); place(); panel.focus({ preventScroll: true }) }
-      else sync()
-    },
+    shown: () => window.sidePanel.isOpen('drafts'),
+    open(target) { window.sidePanel.open('drafts', target.id) },
     // Put away the drafts this panel has loaded (those of the tab on screen), never others by id: false when there
     // are none, and the chip's ✕ then only hides.
     discard() {
@@ -563,15 +530,7 @@ window.SlackPreview = (() => {
       for (const d of all) act('done', d)
       return true
     },
-    close() {
-      if (!list.length) return
-      for (const d of list) closed.add(d.id)
-      try { sessionStorage.setItem(CLOSED, JSON.stringify([...closed].slice(-500))) } catch {}
-      wanted = false
-      const focused = panel.contains(document.activeElement)
-      place()
-      if (focused && !window.matchMedia('(pointer: coarse)').matches) window.term?.focus()
-    },
+    close() { window.sidePanel.close('drafts') },
   }
   window.draftsPanel = api
 })()

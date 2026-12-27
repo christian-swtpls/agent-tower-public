@@ -1,5 +1,6 @@
 """Browser terminal (browser/): input validation and tab actions, with tmux and X stubbed out."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -16,11 +17,17 @@ WINDOWS = [dict(id="@1", index="0", active=True, panes=1, name="bash"),
            dict(id="@2", index="1", active=False, panes=2, name="claude")]
 
 
+REAL_TAKE = window_bar.take_opencode
+
+
 @pytest.fixture(autouse=True)
 def no_opencode_catalog(tmp_path, monkeypatch):
     """Model names (resume.model_label) never come from the real ~/.cache/opencode/models.json."""
     monkeypatch.setattr(resume, "OPENCODE_MODELS", tmp_path / "no-models.json")
     monkeypatch.setattr(resume, "_models_cache", [None, {}])
+    monkeypatch.setattr(resume, "OPENCODE2", tmp_path / "opencode2")
+    monkeypatch.setattr(window_bar, "take_opencode", lambda *a, **k: None)   # never this machine's own spare
+    monkeypatch.setattr(window_bar, "keep_opencode", lambda *a: None)
 
 
 @pytest.fixture
@@ -72,10 +79,22 @@ def test_new_opencode_tab_passes_its_name_to_the_tower_plugin(tmux):
     new_window = next(call for call in tmux if call[0] == "new-window")
     assert new_window[new_window.index("-n") + 1] == "it's mine"
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call]
-    assert typed[0][-1] == "AGENT_TOWER_TITLE='it'\"'\"'s mine' opencode"
+    assert typed[0][-1] == "AGENT_TOWER_TITLE='it'\"'\"'s mine' agent-tower opencode"
     tmux.clear()
     assert act({"action": "new", "window": "@1", "agent": "opencode"})[0] == HTTPStatus.OK
-    assert [call for call in tmux if "-l" in call][0][-1] == "opencode"
+    assert [call for call in tmux if "-l" in call][0][-1] == "agent-tower opencode"
+
+
+def test_new_opencode_tab_opens_as_web_or_terminal(tmux):
+    for view, typed in (("web", "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode"), ("terminal", "agent-tower opencode")):
+        tmux.clear()
+        assert act({"action": "new", "window": "@1", "agent": "opencode", "show": view, "view": "z4ody7pc"})[0] == HTTPStatus.OK
+        assert [call for call in tmux if "-l" in call][0][-1] == typed
+    assert window_bar.opencode_command("x", '"p"', view="web") == \
+        'AGENT_TOWER_TITLE=x AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode --prompt="p"'
+    for bad in ({"agent": "claude", "show": "web"}, {"agent": "opencode", "show": "web; rm"}):
+        assert act({"action": "new", "window": "@1", **bad})[0] == HTTPStatus.BAD_REQUEST
+    assert act({"action": "new", "window": "@1", "agent": "claude", "view": "z4ody7pc"})[0] == HTTPStatus.OK   # the page's id
 
 
 def test_opencode_takes_a_prompt_through_a_file(tmux, monkeypatch, tmp_path):
@@ -86,14 +105,14 @@ def test_opencode_takes_a_prompt_through_a_file(tmux, monkeypatch, tmp_path):
     assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": "Fix the feed cache\nand test it"})[0] \
         == HTTPStatus.OK
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call][0][-1]
-    assert typed.startswith("AGENT_TOWER_TITLE=fix-the-feed opencode --prompt=\"$(cat ")
+    assert typed.startswith("AGENT_TOWER_TITLE=fix-the-feed agent-tower opencode --prompt=\"$(cat ")
     prompt_file = next(tmp_path.iterdir())
     assert prompt_file.read_text() == "Fix the feed cache\nand test it" and str(prompt_file) in typed
 
 
 def test_command_builder_for_opencode():
-    assert window_bar.opencode_command() == "opencode"
-    assert window_bar.opencode_command("a b", '"$(cat f)"') == "AGENT_TOWER_TITLE='a b' opencode --prompt=\"$(cat f)\""
+    assert window_bar.opencode_command() == "agent-tower opencode"
+    assert window_bar.opencode_command("a b", '"$(cat f)"') == "AGENT_TOWER_TITLE='a b' agent-tower opencode --prompt=\"$(cat f)\""
 
 
 @pytest.fixture
@@ -133,7 +152,7 @@ def test_models_from_the_config_replace_the_list_and_broken_files_are_ignored(mo
 
 
 @pytest.mark.parametrize("agent,typed", [("claude", "claude --model sonnet -n x"), ("codex", "codex --model sonnet"),
-                                         ("opencode", "AGENT_TOWER_TITLE=x opencode --model sonnet")])
+                                         ("opencode", "AGENT_TOWER_TITLE=x agent-tower opencode --model sonnet")])
 def test_a_new_tab_starts_on_the_picked_model(tmux, monkeypatch, tmp_path, agent, typed):
     monkeypatch.setattr(window_bar, "Thread", lambda target, args=(), **kw: type(
         "T", (), {"start": lambda self: target(*args)})())
@@ -164,7 +183,7 @@ def test_an_opencode_prompt_starting_with_a_dash_stays_one_attached_value(tmux, 
     prompt = "- continue the work\n- then run the tests"
     assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": prompt})[0] == HTTPStatus.OK
     typed = [call for call in tmux if call[:1] == ("send-keys",) and "-l" in call][0][-1]
-    args = typed.split(" ", 2)[2]   # after "AGENT_TOWER_TITLE=... opencode"
+    args = typed.split(" ", 3)[3]   # after "AGENT_TOWER_TITLE=... agent-tower opencode"
     assert args.startswith("--prompt=") and " --prompt " not in typed
     # what the shell hands opencode: one argument, the whole prompt, attached to --prompt=
     argv = subprocess.run(["bash", "-c", f'printf "%s\\0" {args}'], capture_output=True, text=True).stdout.split("\0")[:-1]
@@ -584,8 +603,20 @@ def test_tab_shows_the_models_context_use(monkeypatch):
     monkeypatch.setattr(resume, "session_states",
                         lambda ids: {CLAUDE_ID: {"model": "claude-opus-5-5", "title": None, "context": 14,
                                                  "tokens": 136_141}})
+    monkeypatch.setattr(window_bar, "tower_usage",
+                        lambda ids=(): {"sessions": {CLAUDE_ID: {"usd": 14.8, "text": "$14.80"}}, "limits": []})
     monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
-    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 | 14% | 136K"]}
+    assert window_bar.window_models("s") == {"@2": ["Claude Opus 5.5 · ctx 14% · $14.80"]}
+    assert window_bar._window_usage["@2"] == {"cost": ["$14.80"], "tokens": ["136K"]}   # the tokens: tooltip only
+
+
+def test_tab_without_a_known_cost_shows_model_and_context(monkeypatch):
+    monkeypatch.setattr(window_bar, "tower_panes", lambda: ({}, {CLAUDE_ID: "%5"}))
+    monkeypatch.setattr(resume, "session_states",
+                        lambda ids: {CLAUDE_ID: {"model": "gpt-6.2-sol", "title": None, "context": 68, "tokens": 324_004}})
+    monkeypatch.setattr(window_bar, "tower_usage", lambda ids=(): {"sessions": {}, "limits": []})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "%5\t@2\tt\n" if args[0] == "list-panes" else "")
+    assert window_bar.window_models("s") == {"@2": ["gpt-6.2-sol · ctx 68%"]}
 
 
 def test_short_tokens_are_whole_numbers():
@@ -659,8 +690,25 @@ def test_a_signin_shows_its_panel_in_the_tab_it_names(monkeypatch):
     tab = window_bar.tab_state("s", "@2")
     assert tab["state"] == "needs_you" and tab["line"] == "⏳ Google sign-in"
     assert tab["signin"] == [{"pane": "%7", "window": "@2", "url": "https://accounts.google.com/o/oauth2/auth?x=1",
-                              "paste": True, "since": 100, "caption": "Google sign-in", "code": "AB-12", "hint": "x y"}]
+                              "paste": True, "since": 100, "caption": "Google sign-in", "code": "AB-12", "hint": "x y",
+                              "also": []}]
     assert window_bar.tab_state("s", "@1")["signin"] is None
+
+
+def test_the_same_signin_started_twice_shows_one_panel_and_cancel_ends_both():
+    a = {"pane": "%7", "url": "https://x.example/device", "since": 100}
+    b = {"pane": "%8", "url": "https://x.example/device", "since": 200}
+    c = {"pane": "%9", "url": "https://y.example/", "since": 150}
+    panels = window_bar.one_per_url([a, c, b, b])   # b twice: a window listed once per grouped session
+    assert [(p["pane"], p["also"]) for p in panels] == [("%8", ["%7"]), ("%9", [])]
+
+
+def test_cancel_ends_every_pane_of_a_doubled_signin(monkeypatch):
+    calls = []
+    monkeypatch.setattr(window_bar, "signin_of", lambda pane: {"pane": "%8", "paste": False, "also": ["%7"]})
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: calls.append(args) or "")
+    assert window_bar.signin_act("cancel", "%8")[0] == HTTPStatus.OK
+    assert calls == [("send-keys", "-t", "%8", "C-c"), ("send-keys", "-t", "%7", "C-c")]
 
 
 def test_signin_attention_goes_to_the_agents_tab_not_the_hidden_session(monkeypatch):
@@ -710,6 +758,49 @@ def test_tab_shows_five_states_background_as_working(monkeypatch):
     assert window_bar.tab_state("s", "@3")["background"] is False     # a live turn outranks background work
 
 
+def test_a_tab_whose_opencode_page_shows_the_dock_leaves_out_the_html_panels(monkeypatch):
+    """agent_tower/dock.py touches dock-seen/<key> on every poll of OpenCode's page: that tab's questions, drafts, score,
+    Dagu and sign-in show there, not twice; its state and line stay."""
+    base = {"open": [], "unread": 0, "unread_body": None, "tool": "", "tools": 0, "subagents": 0, "running": [],
+            "state": "idle", "questions": {"id": 3, "count": 2}, "drafts": {"count": 1, "ids": [7], "key": "k"}}
+    monkeypatch.setattr(window_bar, "_pane_info", {"%1": {**base, "key": "ses_a"}, "%2": {**base, "key": "ses_b"}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    monkeypatch.setattr(window_bar, "_signins", {"@1": [{"pane": "%1", "caption": "gcloud", "since": 1}]})
+    monkeypatch.setattr(window_bar, "_dock_cache", (time.monotonic() + 60, frozenset({"ses_a"})))
+    shown, plain = window_bar.tab_state("s", "@1"), window_bar.tab_state("s", "@2")
+    assert shown["questions"] is shown["drafts"] is shown["signin"] is None
+    assert shown["state"] == "needs_you" and shown["line"] == "⏳ gcloud"
+    assert shown["dock"] is True and "dock" not in plain
+    assert plain["questions"] == {"id": 3, "count": 2} and plain["drafts"]["count"] == 1
+
+
+def test_dock_shown_reads_the_recent_dock_seen_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(window_bar, "_dock_cache", (0.0, frozenset()))
+    folder = tmp_path / "agent-tower/dock-seen"
+    folder.mkdir(parents=True)
+    (folder / "ses_new").touch()
+    (folder / "ses_old").touch()
+    os.utime(folder / "ses_old", (time.time() - 60, time.time() - 60))
+    assert window_bar.dock_shown() == {"ses_new"}
+
+
+def test_tab_with_running_dagu_run_shows_as_background_work(monkeypatch):
+    """An idle turn whose Dagu run still goes gets the working dot: the run wakes it when it ends."""
+    base = {"open": [], "unread": 0, "unread_body": None, "tool": "", "tools": 0, "subagents": 0, "running": []}
+    monkeypatch.setattr(window_bar, "_pane_info", {
+        "%1": {**base, "key": "a", "state": "idle", "dagu": [{"id": 1, "state": "running"}]},
+        "%2": {**base, "key": "b", "state": "idle", "dagu": [{"id": 2, "state": "succeeded"}]},
+        "%3": {**base, "key": "c", "state": "idle", "dagu": [{"id": 3, "state": "queued"}]}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    assert {k: window_bar.tab_state("s", "@1")[k] for k in ("state", "background")} == {"state": "working",
+                                                                                         "background": True}
+    assert window_bar.tab_state("s", "@2")["state"] == "idle"          # an ended run is not work
+    assert window_bar.tab_state("s", "@3")["state"] == "working"
+
+
 def test_a_reported_blocker_needs_the_user_only_while_idle(monkeypatch):
     """An agent's open blocker makes its tab need you, with the blocker as the line, but not while it works on."""
     def status(state):
@@ -735,8 +826,8 @@ def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_pa
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body><script>ttyd()</script></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "score-panel.js", "score-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css",
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -755,7 +846,7 @@ def test_prompt_tab_opens_with_a_provisional_name_and_names_it_in_the_background
     new_window = next(call for call in tmux if call[0] == "new-window")
     assert new_window[new_window.index("-n") + 1] == "fix-the-flaky-resume"
     assert started == [(window_bar.start_with_prompt,
-                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume", None))]
+                        ("s", "@9", "=s:@9", "claude", "Fix the flaky\nresume test!", "fix-the-flaky-resume", None, None))]
 
 
 @pytest.fixture
@@ -964,8 +1055,8 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "score-panel.js", "score-panel.css",
-                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css",
+                 "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
     html = window_bar.page().decode()
@@ -1358,7 +1449,7 @@ def test_opencode_sessions_can_be_resumed(tmp_path, monkeypatch):
     monkeypatch.setattr(resume, "OPENCODE_DB", path)
     assert [item["id"] for item in resume.opencode_sessions()] == ["ses_a1"]
     item = resume.find("opencode", "ses_a1")
-    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "opencode -s ses_a1")
+    assert (resume.tab_name(item), resume.resume_command(item)) == ("Fix it", "AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode -s ses_a1")
     assert resume.SESSION_ID.fullmatch("ses_a1") and not resume.SESSION_ID.fullmatch("ses_a1; rm")
 
 
@@ -1648,3 +1739,78 @@ def test_quick_select_switches_without_the_tab_list(monkeypatch):
     assert window_bar.quick_select("s", "@404")[0] == HTTPStatus.NOT_FOUND
     for bad in (None, "2", "@2;kill-server", "=s:@2"):
         assert window_bar.quick_select("s", bad)[0] == HTTPStatus.BAD_REQUEST
+
+
+def test_an_idle_tab_says_what_it_did_last_and_how_long_ago(monkeypatch):
+    base = {"open": [], "unread": 0, "unread_body": None, "tools": 0, "subagents": 0, "running": []}
+    monkeypatch.setattr(window_bar, "_pane_info", {
+        "%1": {**base, "key": "a", "state": "idle", "tool": "Edit window_bar.py", "idle_for_s": 250},
+        "%2": {**base, "key": "b", "state": "working", "tool": "Bash pytest", "idle_for_s": 0},
+        "%3": {**base, "key": "c", "state": "idle", "tool": "", "idle_for_s": 9}})
+    monkeypatch.setattr(window_bar, "_window_panes", lambda s: {"@1": ["%1"], "@2": ["%2"], "@3": ["%3"]})
+    monkeypatch.setattr(window_bar, "_asking", {})
+    assert window_bar.tab_state("s", "@1")["last"] == "✓ 4m · Edit window_bar.py"
+    assert window_bar.tab_state("s", "@2")["last"] == ""          # working: the doing line says what runs
+    assert window_bar.tab_state("s", "@3")["last"] == ""          # nothing done yet
+    assert [window_bar.short_age(s) for s in (None, 30, 60, 7200, 200000)] == ["now", "now", "1m", "2h", "2d"]
+
+
+def test_a_page_beside_its_terminal_is_marked_in_the_web_column():
+    assert window_bar.web_page("/apps/41234/?token=ab beside") == {"web": "/apps/41234/?token=ab", "web_beside": True}
+    assert window_bar.web_page("/apps/41234/lab") == {"web": "/apps/41234/lab", "web_beside": False}
+    assert window_bar.web_page(" beside") == window_bar.web_page("//evil") == {"web": None, "web_beside": False}
+
+
+def test_a_new_opencode_tab_takes_the_one_kept_ready(tmux, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window_bar, "take_opencode", lambda *a, **k: asked.append((a, k)) or "@9")
+    kept = []
+    monkeypatch.setattr(window_bar, "keep_opencode", lambda *a: kept.append(1))
+    assert act({"action": "new", "window": "@1", "agent": "opencode", "name": "Pay", "show": "web"})[0] == HTTPStatus.OK
+    assert asked[0][0][2:] == ("Pay", "Pay") and asked[0][1] == {"model": None, "view": "web"} and kept == [1]
+    assert not [call for call in tmux if "-l" in call or call[0] == "new-window"]   # nothing typed, nothing started
+    assert act({"action": "new", "window": "@1", "agent": "opencode", "prompt": "Fix it"})[0] == HTTPStatus.OK
+    assert asked[1][1]["prompt"] == "Fix it"
+
+
+def test_only_a_window_id_counts_as_taken(monkeypatch):
+    take = REAL_TAKE
+    monkeypatch.setattr(window_bar, "pane_path", lambda address: "/w")
+    for code, out, found in ((0, "@12\n", "@12"), (1, "", None), (0, "usage: agent-tower", None)):
+        monkeypatch.setattr(window_bar.subprocess, "run",
+                            lambda *a, **k: window_bar.subprocess.CompletedProcess(a, code, out, ""))
+        assert take("main", "=main:@1", "x") == found
+
+
+def test_opencode2_sessions_models_and_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(resume, "OPENCODE_DB", tmp_path / "opencode.db")
+    with sqlite3.connect(tmp_path / "opencode.db") as old:
+        old.execute("CREATE TABLE session (id, directory, title, time_updated, parent_id, time_archived)")
+        old.executemany("INSERT INTO session VALUES (?, '/w', ?, 1000, NULL, NULL)", [("ses_a", "Old name"), ("ses_b", "Only in 1.x")])
+    two = tmp_path / "opencode2"
+    (two / "config").mkdir(parents=True)
+    (two / "config/opencode.jsonc").write_text('{"model": "claude-agent/opus"}')
+    (two / "models.json").write_text(json.dumps({"claude-agent": {"models": {
+        "opus": {"name": "Claude Opus 5.5", "limit": {"context": 1000}}, "sonnet": {"name": "Claude Sonnet 5.5"}}}}))
+    with sqlite3.connect(two / "opencode.db") as new:
+        new.execute("CREATE TABLE session_v2 (id, directory, title, time_updated, parent_id, time_archived, model)")
+        new.executemany("INSERT INTO session_v2 VALUES (?, '/w', ?, 2000, NULL, NULL, NULL)", [("ses_a", "New name"), ("ses_c", "Fresh")])
+        new.execute("CREATE TABLE session_message (session_id, type, seq, data)")
+        used = {"model": {"providerID": "claude-agent", "id": "opus"}, "tokens": {"input": 2, "output": 8, "cache": {"read": 90, "write": 0}}}
+        new.executemany("INSERT INTO session_message VALUES ('ses_a', 'assistant', ?, ?)",
+                        [(1, json.dumps(used)), (2, json.dumps({**used, "tokens": {"input": 0}}))])   # the latest still runs
+    assert {s["id"]: s["title"] for s in resume.opencode_sessions()} == {
+        "ses_a": "New name", "ses_b": "Only in 1.x", "ses_c": "Fresh"}
+    assert resume.opencode2_states(["ses_a", "ses_c", "ses_b"]) == {
+        "ses_a": ("claude-agent/opus", None, 10, 100), "ses_c": ("claude-agent/opus", None, None, None)}
+    assert resume.model_label("claude-agent/opus") == "Claude Opus 5.5"
+    assert window_bar.opencode_models() == ("claude-agent/opus", ["claude-agent/opus", "claude-agent/sonnet"])
+
+
+def test_claude_working_for_opencode_is_not_a_session_to_resume(tmp_path):
+    path = tmp_path / "x.jsonl"
+    entry = {"type": "user", "cwd": "/w", "message": {"content": "hello"}}
+    path.write_text(json.dumps(entry) + "\n")
+    assert resume._read_claude(path)["first_prompt"] == "hello"
+    path.write_text(json.dumps({**entry, "entrypoint": "opencode"}) + "\n")
+    assert resume._read_claude(path) is None

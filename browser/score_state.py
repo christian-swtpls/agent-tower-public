@@ -17,7 +17,6 @@ from pathlib import Path
 DAY_S = 24 * 3600
 NO_BEAT_PENALTY = 10
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")   # a session id: never a path
-WAITING_COLS = ("Blocked", "Needs you")
 WORKING_COLS = ("Building", "Backlog", "", None)
 STOP_SCORE = 100   # a card at its stop below this is not finished
 GROUPS = ("Working", "At its stop", "Waiting")
@@ -138,7 +137,8 @@ def series(state, now, window=DAY_S, marks=None):
 
 def group_of(card):
     col = card.get("col")
-    if card.get("dropped") or col in WAITING_COLS or card.get("waiting"):
+    # Which board columns mean "waiting" is the scorer's business: it sets `waiting` on those cards.
+    if card.get("dropped") or card.get("waiting"):
         return "Waiting"
     return "Working" if col in WORKING_COLS else "At its stop"
 

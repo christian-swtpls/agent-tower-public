@@ -18,6 +18,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["hook"]:
         from .hook import main as hook_main
         return hook_main(codex=argv[1:] == ["--codex"], opencode=argv[1:] == ["--opencode"])
+    if argv[:1] == ["opencode"]:   # everything after it is opencode's own
+        from .opencode_launch import main as opencode_main
+        return opencode_main(argv[1:])
 
     ap = argparse.ArgumentParser(prog="agent-tower",
                                  description="Local supervisor for Claude Code, Codex and opencode sessions")
@@ -43,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="include finished sessions")
     p = sub.add_parser("whoami", help="the session key of the Claude session this command runs under (/delegate)")
     p.add_argument("--pane", help="tmux pane to look up instead (default: the calling claude process, then $TMUX_PANE)")
+    sub.add_parser("default-agent", help="what a new tab, patrol or /delegate starts when nothing says: opencode when "
+                   "OpenCode 2 is installed, else claude (default_agent in config.toml picks another)")
     p = sub.add_parser("browser-calls", help="Chrome tool calls since a time, as JSON (the browser terminal's tab owners)")
     p.add_argument("--since", type=float, required=True, help="unix time")
     p = sub.add_parser("browser-sessions", help="whether sessions ended and when they last used Chrome, as JSON "
@@ -89,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("doctor", help="check paths, database, hooks and MCP registration")
     p.add_argument("--codex", action="store_true", help="check Codex hooks and MCP registration")
     p.add_argument("--opencode", action="store_true", help="check the opencode plugin and MCP registration")
+    p.add_argument("--browse", action="store_true",
+                   help="check OpenCode in the user's own Chrome: relay, port, address, browser, versions")
+    p.add_argument("--open", action="store_true", help="with --browse: also open about:blank in that Chrome and close it")
     sub.add_parser("backup", help="write a DB backup now")
     p = sub.add_parser("system", help="tower version and updates, seed repos, skills, memory, sign-ins (the System tab)")
     p.add_argument("--json", action="store_true")
@@ -141,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("keys", nargs="*", help="read: session keys whose notifications the user has seen")
     p.add_argument("--unread", action="store_true", help="list: only unread or still open")
     p.add_argument("-n", type=int, default=30)
+    p = sub.add_parser("messages", help="messages between sessions (the message_session tool): sessions, "
+                                        "send TO (text on stdin), show ID")
+    p.add_argument("action", choices=("sessions", "send", "show", "deliver"))
+    p.add_argument("target", nargs="?", help="send: a tab name or session key; show: the message's id")
+    p.add_argument("--session", help="the sending session's key (default: the calling session)")
     p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
                                          "show ID, or ask (JSON list on stdin)")
     p.add_argument("action", choices=("ask", "show", "send", "resend", "dismiss", "deliver", "request", "request-worker"))
@@ -148,6 +161,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="show: as JSON")
     p.add_argument("--replace", action="store_true", help="ask: instead of the open ones, not added to them")
     p.add_argument("--session", help="ask: session key (default: the calling session)")
+    p = sub.add_parser("dock", help="the Tower's panels in OpenCode 2's dock (opencode2_gui): state SESSION, or act "
+                                    "SESSION with the action as JSON on stdin")
+    p.add_argument("action", choices=("state", "act"))
+    p.add_argument("session", help="the session key (OpenCode's session id)")
+    p = sub.add_parser("speech", help="spoken replies the browser reads aloud (the speak tool): say TEXT (or stdin), "
+                                      "show ID")
+    p.add_argument("action", choices=("say", "show"))
+    p.add_argument("args", nargs="*", help="say: the text; show: the spoken reply's id")
+    p.add_argument("--json", action="store_true", help="show: as JSON")
+    p.add_argument("--session", help="say: session key (default: the calling session)")
     p = sub.add_parser("drafts", help="message drafts beside the session, to copy or stage (the draft_message tool): "
                                       "show ID, add (JSON list on stdin), open, result ID --staged|--failed")
     p.add_argument("action", choices=("add", "show", "open", "stage", "shorten", "done", "result", "deliver"))
@@ -168,11 +191,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tab-rename", help="type /rename NAME into an agent pane once it is idle (agent_set_tab's worker)")
     p.add_argument("pane")
     p.add_argument("name")
+    sub.add_parser("opencode", help="start opencode with its web page beside it; arguments are opencode's own")
     p = sub.add_parser("plan", help="the plan pane: an agent's steps, live (off until you open it)")
     p.add_argument("session", nargs="?", help="session key (default: the agent in --pane or this tmux pane)")
     p.add_argument("--pane", help="tmux pane of the agent (default: $TMUX_PANE)")
     p.add_argument("--toggle", action="store_true", help="open the pane beside the agent, or close it if open")
     p.add_argument("--width", type=int, default=46, help="pane width in columns (default 46)")
+    p = sub.add_parser("usage", help="cost of sessions (any CLI, at list prices) and subscription limits, as JSON "
+                                     "(the browser terminal's tabs)")
+    p.add_argument("sessions", nargs="*", help="session ids")
     p = sub.add_parser("tokens", help="token use of Claude, Codex and opencode sessions (tokens.py)")
     p.add_argument("--by", choices=("session", "day", "model"), default="session")
     p.add_argument("--days", type=float, default=7, help="how far back (default 7; 0 = everything)")
@@ -216,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="claude --model for every run: opus, sonnet, haiku, fable or a model id "
                                    "(default: the user's default model)")
     p.add_argument("--paused", action="store_true", help="add it paused")
+    p.add_argument("--agent", choices=("claude", "opencode"), help="what every run starts: claude or opencode (an "
+                   "OpenCode 2 tab; default: the Tower's default agent, `agent-tower default-agent`; a bare --model such as sonnet is Claude Code's through it)")
     p = sub.add_parser("confirm", help="a yes only the user can give, with a passkey on their phone: ask TEXT --key KEY; add NAME "
                        "sets a phone up; keys lists them (docs/confirm.md)")
     p.add_argument("action", choices=("ask", "add", "keys", "show", "answer"))
@@ -272,9 +301,21 @@ def main(argv: list[str] | None = None) -> int:
             payload = {}
         try:
             subscriptions.save_claude_limits(payload)
+            subscriptions.save_claude_context(payload)
         except OSError:
             pass   # a status line must always print
         print(subscriptions.statusline_text(payload))
+    elif args.cmd == "usage":
+        from . import db, subscriptions, tokens
+        conn = db.connect(cfg.db)
+        found = tokens.by_session(conn, args.sessions)
+        print(json.dumps({
+            "sessions": {sid: {"usd": round(tokens.usd(total), 4), "text": tokens.cost_text(total)}
+                         for sid, total in found.items()},
+            "limits": [{"name": sub["name"], "level": sub.get("level"),
+                        "limits": [{"name": lim["name"], "used_pct": lim["used_pct"], "stale": lim.get("stale")}
+                                   for lim in sub["limits"]]}
+                       for sub in subscriptions.collect() if sub.get("signed_in") and sub["limits"]]}))
     elif args.cmd == "tokens":
         from . import db, tokens
         conn = db.connect(cfg.db)
@@ -289,12 +330,21 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "cron":
         from . import cron
         return cron.cli(cfg, args)
+    elif args.cmd == "messages":
+        from . import messages
+        return messages.cli(cfg, args)
     elif args.cmd == "questions":
         from . import questions
         return questions.cli(cfg, args)
     elif args.cmd == "drafts":
         from . import drafts
         return drafts.cli(cfg, args)
+    elif args.cmd == "dock":
+        from . import dock
+        return dock.cli(cfg, args)
+    elif args.cmd == "speech":
+        from . import speech
+        return speech.cli(cfg, args)
     elif args.cmd == "dagu":
         from . import dagu
         return dagu.cli(cfg, args)
@@ -308,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"read": inbox.mark_read(conn, args.keys, time.time())}))
         else:
             print(json.dumps(inbox.recent(conn, args.n, unread_only=args.unread), indent=1))
+    elif args.cmd == "default-agent":
+        from .opencode2 import default_agent
+        print(default_agent())
     elif args.cmd == "whoami":
         from . import db
         key = whoami(db.connect(cfg.db), args.pane)
@@ -397,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
         from . import db, logwatch
         print(f"{logwatch.scan(db.connect(cfg.db), cfg.watches)} new points")
     elif args.cmd == "doctor":
+        if args.browse:
+            return doctor_browse(cfg, open_tab=args.open)
         if args.opencode:
             return doctor_opencode(cfg)
         return doctor(cfg, codex=args.codex)
@@ -426,11 +481,12 @@ def whoami(conn, pane: str | None = None) -> str | None:
 
 def snapshot(conn, cfg, roots, include_finished=False) -> dict:
     """Everything a supervisor needs in one read: sessions (observed vs reported), signals, background work, runs."""
-    from . import codex_panes, dagu, drafts, inbox, questions, runs, view
+    from . import codex_panes, dagu, drafts, inbox, questions, runs, speech, view
     now = time.time()
     notes = inbox.by_session(conn)
     asked = questions.by_session(conn)
     drafted = drafts.by_session(conn)
+    said = speech.by_session(cfg.home)
     flows = dagu.by_session(cfg.home)
 
     def agent(v):
@@ -467,6 +523,7 @@ def snapshot(conn, cfg, roots, include_finished=False) -> dict:
             "notifications": notes.get(v.key) if r["kind"] == "session" else None,
             "questions": asked.get(v.key) if r["kind"] == "session" else None,
             "drafts": drafted.get(v.key) if r["kind"] == "session" else None,
+            "speech": said.get(v.key) if r["kind"] == "session" else None,
             "dagu": flows.get(v.key) if r["kind"] == "session" else None,
         }
     sessions = [agent(v) for v in roots if include_finished or v.is_active]
@@ -639,6 +696,52 @@ def doctor_opencode(cfg) -> int:
                        input=json.dumps({"hook_event_name": "Doctor"}), capture_output=True, text=True)
     print(f"hook run  exit={r.returncode} {1000 * (time.time() - t0):.0f}ms")
     return 0 if current and registered else 1
+
+
+def _browse_latest() -> str | None:
+    """The newest browse on npm, which the Chrome Web Store's extension follows; None offline."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen("https://registry.npmjs.org/@opencode%2fbrowse-linux-x64", timeout=5) as r:
+            return json.load(r).get("dist-tags", {}).get("latest")
+    except Exception:
+        return None
+
+
+def doctor_browse(cfg, *, open_tab: bool = False) -> int:
+    """OpenCode in the user's own Chrome (dock.py's My Chrome): what the panel checks, and with --open a real tab."""
+    from . import dock
+    b = dock._browse(cfg.home)
+    if b is None:
+        print("browse    not installed (or TOWER_BROWSE=off)")
+        return 1
+    v = b.get("versions") or {}
+    print(f"relay     {'running' if b['relay'] else 'NOT RUNNING'}" + (f" on port {b.get('port')}, browse {v.get('relay')}"
+                                                                        if b["relay"] else ""))
+    print(f"address   {b.get('address') or 'not set'}")
+    names = ", ".join(x["name"] + ("" if x["connected"] else " (offline)") for x in b.get("browsers", [])) or "none"
+    print(f"browser   {'connected' if b['connected'] else 'NOT CONNECTED'}: {names}"
+          + (f", extension {v.get('extension')}" if v.get("extension") else ""))
+    print(f"tabs      {len(b.get('tabs', []))} agent or lent tabs")
+    latest = _browse_latest()
+    if latest and v.get("relay") and latest != v["relay"]:
+        print(f"update    browse {latest} is out (the tower has {v['relay']}): raise BROWSE_VERSION in docker/Dockerfile "
+              "(docs/releasing.md, \"browse\"); the extension updates itself from the Chrome Web Store")
+    for problem in b.get("problems", []):
+        print(f"problem   {problem}")
+    ok = b["relay"] and b["connected"] and not b.get("problems")
+    if open_tab and b["connected"]:
+        t0 = time.time()
+        code, out = dock._browse_run("navigate", "about:blank", "--json", json.dumps({"group": "tower check"}), timeout=30)
+        try:
+            tab = json.loads(out).get("tab") if code == 0 else None
+        except ValueError:
+            tab = None
+        closed = tab is not None and dock._browse_run("tabs", "--json", json.dumps({"action": "close", "tab": tab}))[0] == 0
+        print(f"open      {'opened and closed a tab' if closed else 'FAILED: ' + dock._short(out, 200)}"
+              f" ({1000 * (time.time() - t0):.0f}ms)")
+        ok &= closed
+    return 0 if ok else 1
 
 
 def doctor(cfg, *, codex: bool = False) -> int:
