@@ -160,3 +160,110 @@ def test_the_claude_desktop_bundle_runs_the_bridge_with_this_tower(cfg):
                                                 "TOWER_CLIENT": "Claude Desktop"}
     assert [t["name"] for t in m["tools"]] == list(mcp_remote.TOOLS) and all(t["description"] for t in m["tools"])
     assert z.read("server/index.js") == mcp_remote.BRIDGE.read_bytes()
+
+
+# ---------------------------------------------------------------- Claude's connectors: OAuth (mcp_oauth.py)
+
+PUBLIC = "https://tower-mcp.example.ts.net"
+CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+
+
+@pytest.fixture
+def public(cfg, tower, monkeypatch):
+    from agent_tower import push
+    pushed = []
+    monkeypatch.setattr(push, "notify", lambda conn, home, body, **kw: pushed.append(body) or {"ok": True})
+    assert mcp_remote.set_public(cfg.home, PUBLIC + "/mcp")["public_url"] == PUBLIC
+    with TestClient(mcp_remote.app(cfg), base_url=PUBLIC) as c:
+        yield c, pushed
+
+
+def sign_in(c, cfg, allow=True):
+    """What Claude does: discover, register, send the user to approve, swap the code for tokens."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    from agent_tower import mcp_oauth
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 401 and f'resource_metadata="{PUBLIC}/.well-known/oauth-protected-resource/mcp"' in r.headers["www-authenticate"]
+    meta = c.get("/.well-known/oauth-protected-resource/mcp").json()
+    assert meta["resource"] == PUBLIC + "/mcp" and meta["authorization_servers"] == [PUBLIC]
+    server = c.get("/.well-known/oauth-authorization-server").json()
+    assert server["registration_endpoint"] == PUBLIC + "/register" and "S256" in server["code_challenge_methods_supported"]
+    client = c.post("/register", json={"client_name": "Claude", "redirect_uris": [CALLBACK],
+                                       "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"],
+                                       "response_types": ["code"]}).json()
+    verifier = "v" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": CALLBACK,
+                                    "code_challenge": challenge, "code_challenge_method": "S256", "state": "st8",
+                                    "resource": PUBLIC + "/mcp"}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith(PUBLIC + "/mcp/approve?id=")
+    rid = parse_qs(urlsplit(r.headers["location"]).query)["id"][0]
+    assert "Approve in your tower" in c.get("/mcp/approve", params={"id": rid}).text
+    waiting = c.get("/mcp/approve/status", params={"id": rid}).json()
+    assert waiting["state"] == "pending" and waiting["client"] == "Claude"
+    [ask] = mcp_oauth.pending(cfg.home)
+    assert ask["code"] == waiting["code"] and ask["id"] == rid
+    assert mcp_oauth.decide(cfg.home, rid, allow)["ok"]
+    back = c.get("/mcp/approve/status", params={"id": rid}).json()
+    query = parse_qs(urlsplit(back["redirect"]).query)
+    assert back["redirect"].startswith(CALLBACK) and query["state"] == ["st8"]
+    assert c.get("/mcp/approve/status", params={"id": rid}).json()["state"] == "done"   # handed back once
+    if not allow:
+        return client, query, None
+    tokens = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                    "client_id": client["client_id"], "code_verifier": verifier})
+    assert tokens.status_code == 200, tokens.text
+    return client, query, tokens.json()
+
+
+def test_claude_signs_in_once_the_user_approves_its_code(cfg, public):
+    c, pushed = public
+    client, query, tokens = sign_in(c, cfg)
+    assert len(pushed) == 1 and "Claude wants to use your tower, code" in pushed[0]
+    auth = {"Authorization": f"Bearer {tokens['access_token']}", "Accept": "application/json, text/event-stream"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sessions", "arguments": {}}},
+               headers=auth)
+    assert r.status_code == 200 and json.loads(r.json()["result"]["content"][0]["text"])["ok"]
+    assert mcp_remote.calls(cfg.home)[0]["client"] == "Claude"
+    # the code works once
+    again = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                   "client_id": client["client_id"], "code_verifier": "v" * 64})
+    assert again.status_code == 400
+    # refresh: new tokens, the old refresh token is spent
+    fresh = c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                   "client_id": client["client_id"]})
+    assert fresh.status_code == 200 and fresh.json()["refresh_token"] != tokens["refresh_token"]
+    assert c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                  "client_id": client["client_id"]}).status_code == 400
+    # the laptop token still works on the same endpoint
+    assert c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                  headers=auth | {"Authorization": f"Bearer {token(cfg)}"}).status_code == 200
+    # revoking the connection stops its tokens at once
+    from agent_tower import mcp_oauth
+    [grant] = mcp_oauth.grants(cfg.home)
+    assert grant["client"] == "Claude" and mcp_oauth.revoke(cfg.home, grant["id"])["ok"]
+    assert c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                  headers=auth | {"Authorization": f"Bearer {fresh.json()['access_token']}"}).status_code == 401
+
+
+def test_a_denied_sign_in_gets_no_code(cfg, public):
+    c, _ = public
+    _, query, _ = sign_in(c, cfg, allow=False)
+    assert query["error"] == ["access_denied"] and "code" not in query
+
+
+def test_only_claudes_callback_may_register(cfg, public):
+    c, _ = public
+    r = c.post("/register", json={"client_name": "x", "redirect_uris": ["https://evil.example/cb"],
+                                  "token_endpoint_auth_method": "none"})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
+
+
+def test_the_public_address_is_an_https_origin(cfg):
+    assert mcp_remote.set_public(cfg.home, "http://x.ts.net")["ok"] is False
+    assert mcp_remote.set_public(cfg.home, "https://x.ts.net:8443")["ok"] is False
+    assert mcp_remote.set_public(cfg.home, "https://tower-mcp.example.ts.net/mcp")["connector_url"] == PUBLIC + "/mcp"
+    assert mcp_remote.set_public(cfg.home, "")["public_url"] == ""

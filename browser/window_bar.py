@@ -2450,11 +2450,22 @@ def tower_info(part):
     return HTTPStatus.OK, {"rows": data} if part == "system" else data
 
 
-def tower_mcp(action, mode=""):
-    """Tower control → MCP: the remote MCP's mode (act, read, off) or a new token (`agent-tower mcp-remote`)."""
-    if action == "mcp-mode" and mode not in ("act", "read", "off"):
+MCP_ACTIONS = {"mcp-mode": "mode", "mcp-rotate": "rotate", "mcp-public": "public", "mcp-approve": "approve",
+               "mcp-deny": "deny", "mcp-revoke": "revoke"}
+
+
+def tower_mcp(action, value=""):
+    """Tower control → MCP (`agent-tower mcp-remote`): the mode (act, read, off), a new token, the public address for
+    Claude's connectors, a connector's sign-in approved or denied, a connection revoked."""
+    if action not in MCP_ACTIONS:
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown action."}
+    if action == "mcp-mode" and value not in ("act", "read", "off"):
         return HTTPStatus.BAD_REQUEST, {"error": "Unknown mode."}
-    args = ["mode", mode] if action == "mcp-mode" else ["rotate"]
+    if action in ("mcp-approve", "mcp-deny", "mcp-revoke") and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown id."}
+    if action == "mcp-public" and value and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/mcp)?/?", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "An https address, e.g. https://tower-mcp.example.ts.net"}
+    args = [MCP_ACTIONS[action]] + ([] if action == "mcp-rotate" else [value])
     try:
         r = subprocess.run([TOWER, "mcp-remote", *args, "--json"], capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL)
@@ -2801,8 +2812,8 @@ def handler(default_session, origin):
                 except ValueError:
                     body = {}
                 action = str(body.get("action") or "update")
-                if action in ("mcp-mode", "mcp-rotate"):   # Tower control → MCP
-                    self.send(*tower_mcp(action, str(body.get("mode") or "")))
+                if action in MCP_ACTIONS:   # Tower control → MCP
+                    self.send(*tower_mcp(action, str(body.get("mode") or body.get("value") or "")))
                 else:
                     self.send(*start_update(str(body.get("ref") or "latest")))
                 return

@@ -24,7 +24,6 @@ from __future__ import annotations
 import contextvars
 import fcntl
 import functools
-import hmac
 import inspect
 import json
 import logging
@@ -96,6 +95,22 @@ def _write(path: Path, data: dict) -> None:
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, path)
+
+
+PUBLIC = re.compile(r"https://[a-z0-9.-]+\.[a-z]{2,}")
+
+
+def set_public(home: Path, url: str) -> dict:
+    """The public address Claude's connectors (and so the phone apps) reach the tower at, e.g.
+    https://tower-mcp.example.ts.net: their OAuth sign-in is issued for it. Empty: none."""
+    url = (url or "").strip().rstrip("/").removesuffix("/mcp")
+    if url and not PUBLIC.fullmatch(url):
+        return {"ok": False, "error": "an https address with no port and no path, e.g. https://tower-mcp.example.ts.net"}
+    data = settings(home)
+    data["public_url"] = url
+    _write(Path(home) / SETTINGS_FILE, data)
+    return {"ok": True, "public_url": url, "connector_url": f"{url}{PATH}" if url else None,
+            "note": "the server picks it up within a minute"}
 
 
 def set_mode(home: Path, mode: str) -> dict:
@@ -179,7 +194,7 @@ def build(cfg):
     from . import db, drafts, messages, questions, store, view
 
     home = Path(cfg.home)
-    server = MCPServer("agent-tower", instructions=(
+    server = MCPServer("agent-tower", **_auth(cfg), instructions=(
         "The user's Agent Tower: the coding agents (Claude Code, Codex, OpenCode) running in its tabs. You act for the "
         "user from outside the tower. Start with `sessions` or `waiting_on_me`. To get something done, write to a "
         "session with `message` (it arrives once that session is idle), then `wait_for_reply` or read it later with "
@@ -413,7 +428,49 @@ def build(cfg):
         with conn() as c:
             return push.notify(c, home, message, title=title or "Chat bot", kind="manual")
 
+    from starlette.responses import HTMLResponse, JSONResponse
+
+    from . import mcp_oauth
+
+    @server.custom_route(PATH + "/approve", methods=["GET"])
+    async def approve_page(request):
+        return HTMLResponse(mcp_oauth.PAGE, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
+                                                     "Referrer-Policy": "no-referrer"})
+
+    @server.custom_route(PATH + "/approve/status", methods=["GET"])
+    async def approve_status(request):
+        rid = request.query_params.get("id", "")
+        return JSONResponse(mcp_oauth.answer_for(home, rid) if rid else {"state": "gone"},
+                            headers={"Cache-Control": "no-store"})
+
     return server
+
+
+def issuer(cfg) -> str:
+    return settings(Path(cfg.home)).get("public_url") or "http://localhost"
+
+
+def _auth(cfg) -> dict:
+    """The library's OAuth (mcp_oauth.py) for Claude's connectors; the laptop token is accepted by the same check."""
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+
+    from . import mcp_oauth
+    home = Path(cfg.home)
+    base = issuer(cfg)
+
+    def asked(code: str, client: str) -> None:
+        from . import db, push
+        with closing(db.connect(cfg.db)) as c:
+            push.notify(c, home, f"{client} wants to use your tower, code {code}: approve in Tower control → MCP",
+                        title="Approve a connection", kind="manual", force=True)
+
+    provider = mcp_oauth.Provider(home, base, lambda: settings(home)["token"], on_request=asked,
+                                  on_client=lambda name: _client.set(name))
+    return {"auth_server_provider": provider, "auth": AuthSettings(
+        issuer_url=base, resource_server_url=base + PATH, validate_token_resource=False,
+        client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=mcp_oauth.SCOPES,
+                                                              default_scopes=mcp_oauth.SCOPES),
+        revocation_options=RevocationOptions(enabled=True))}
 
 
 def _patrols(cfg) -> list[dict]:
@@ -479,7 +536,8 @@ def _tmux(*args: str) -> str:
 
 
 class Gate:
-    """ASGI in front of the MCP app: the token, the mode, the client's name."""
+    """ASGI in front of the MCP app: the mode and the client's name. The token (or an OAuth one) is checked by the
+    library, through mcp_oauth.Provider.load_access_token."""
 
     def __init__(self, app, home: Path):
         self.app, self.home = app, Path(home)
@@ -488,13 +546,8 @@ class Gate:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
-        st = settings(self.home)
-        given = headers.get("authorization", "")
-        given = given[7:].strip() if given[:7].lower() == "bearer " else ""
-        if st["mode"] == "off":
+        if settings(self.home)["mode"] == "off":
             return await _refuse(send, 503, "The Tower's MCP is off (Tower control → MCP).")
-        if not given or not hmac.compare_digest(given.encode(), st["token"].encode()):
-            return await _refuse(send, 401, "Send the token from Tower control → MCP: Authorization: Bearer <token>.")
         _client.set(client_name(headers, (scope.get("query_string") or b"").decode("latin-1")))
         return await self.app(scope, receive, send)
 
@@ -502,8 +555,7 @@ class Gate:
 async def _refuse(send, status: int, text: str) -> None:
     body = json.dumps({"error": text}).encode()
     await send({"type": "http.response.start", "status": status, "headers": [
-        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-        *([(b"www-authenticate", b'Bearer realm="agent-tower"')] if status == 401 else [])]})
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
     await send({"type": "http.response.body", "body": body})
 
 
@@ -538,11 +590,22 @@ def serve(cfg, path: Path | None = None) -> None:
     sock.bind(str(path))
     os.chmod(path, 0o600)
     server = uvicorn.Server(uvicorn.Config(app(cfg), log_level="warning", lifespan="on", access_log=False))
-    log.info("remote MCP on %s", path)
+    served = issuer(cfg)
+
+    def watch():   # a new public address: stop, and loop() starts again with it
+        while not server.should_exit:
+            time.sleep(5)
+            if issuer(cfg) != served:
+                log.info("public address changed: restarting the remote MCP")
+                server.should_exit = True
+    threading.Thread(target=watch, name="mcp-remote-watch", daemon=True).start()
+    log.info("remote MCP on %s (issuer %s)", path, served)
     try:
         server.run(sockets=[sock])
     finally:
         sock.close()
+        if path.exists():
+            path.unlink()
 
 
 def _hold_lock(home: Path):
@@ -567,7 +630,7 @@ def loop(cfg, stop: threading.Event | None = None) -> None:
                 serve(cfg)
         except Exception:   # noqa: BLE001
             log.exception("remote MCP stopped")
-        stop.wait(5 if lock is not None else 30)
+        stop.wait(1 if lock is not None else 30)
 
 
 def start_background(cfg) -> threading.Thread | None:
@@ -588,7 +651,11 @@ def status(cfg) -> dict:
     st = settings(home)
     if not TOOLS:
         build(cfg)
+    from . import mcp_oauth
+    public = st.get("public_url") or ""
     return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH,
+            "public_url": public, "connector_url": f"{public}{PATH}" if public else None,
+            "pending": mcp_oauth.pending(home), "grants": mcp_oauth.grants(home),
             "running": listening(), "socket": str(socket_path()),
             "tools": [{"name": n, "kind": k} for n, k in TOOLS.items()], "calls": calls(home)}
 
@@ -647,12 +714,20 @@ def cli(cfg, args) -> int:
             print("another process serves the remote MCP already (the home pane)")
             return 1
         settings(home)
-        serve(cfg)
-        return 0
+        while True:
+            serve(cfg)   # returns when the public address changed
     if args.action == "mode":
         out = set_mode(home, args.value or "")
     elif args.action == "rotate":
         out = rotate(home)
+    elif args.action == "public":
+        out = set_public(home, args.value or "")
+    elif args.action in ("approve", "deny"):
+        from . import mcp_oauth
+        out = mcp_oauth.decide(home, args.value or "", args.action == "approve")
+    elif args.action == "revoke":
+        from . import mcp_oauth
+        out = mcp_oauth.revoke(home, args.value or "")
     elif args.action == "calls":
         out = {"ok": True, "calls": calls(home)}
     else:

@@ -7,6 +7,7 @@ so its tools are your view of the tower and a few of your actions.
 ## Contents
 - [Definitions](#definitions): the terms used here.
 - [Connect](#connect): where the config comes from.
+- [Phone and claude.ai](#phone-and-claudeai): Claude's connectors, OAuth and the approval.
 - [Tools](#tools): what a client can read and do.
 - [How it runs](#how-it-runs): the server, the route, the sign-in.
 - [Safety](#safety): what it never does.
@@ -15,6 +16,10 @@ so its tools are your view of the tower and a few of your actions.
 - **Client**: any MCP client that speaks Streamable HTTP, or a local-only one through `mcp-remote`.
 - **Token**: `atw_…` in `~/.local/share/agent-tower/mcp-remote.json` (mode 600). It is the only sign-in for `/mcp`.
 - **Mode**: `act` (default), `read` (the act tools refuse) or `off` (every request is refused, 503).
+- **Public address**: the https origin on port 443 that reaches this tower's `/mcp` from the internet (Tailscale
+  Funnel), e.g. `https://tower-mcp.<tailnet>.ts.net`. Claude's connectors sign in with OAuth issued for it.
+- **Connection (grant)**: one connector the user approved. Its tokens last an hour, and its refresh token (60 days)
+  is replaced on every use. Revoke it in Tower control.
 
 ## Connect
 Tower control → MCP → Connect a client has one way in per client, with this page's address and the token:
@@ -34,6 +39,28 @@ A client names itself with `?client=<name>` (or an `X-Tower-Client` header). The
 show that name.
 
 CLI: `agent-tower mcp-remote [status|mode act|read|off|rotate|calls|serve|bundle --url URL]`.
+
+## Phone and claude.ai
+Claude's custom connectors, and with them the Claude app on the phone, connect from Anthropic's cloud. They need a public
+https address on port 443, and they sign in with OAuth (they can't send a header). `mcp_oauth.py` is the provider
+behind the MCP library's OAuth routes: Dynamic Client Registration (only Claude's callback,
+`https://claude.ai/api/mcp/auth_callback`), PKCE, and the discovery metadata (`/.well-known/…`). The laptop token is
+accepted on the same endpoint.
+
+1. Set the public address in Tower control → MCP (`agent-tower mcp-remote public https://…`).
+2. On claude.ai, go to Settings → Connectors → Add custom connector, and give it the connector URL (`<public address>/mcp`).
+3. Press Connect. The browser waits on `/mcp/approve`, which shows a code such as `K7P-4QX`, and the tower sends a push.
+4. In Tower control → MCP, check that the code matches and press Approve (`agent-tower mcp-remote approve ID`). Only
+   then is an authorization code made, and the page sends the browser back to Claude. Deny sends `access_denied`.
+
+The connector then shows in the Claude app on the phone. Tower control lists connections with when they were last used,
+and Revoke stops one at once.
+
+**Only /mcp goes public**: the container's Caddyfile answers 404 to every request that carries
+`Tailscale-Funnel-Request`, except the MCP and its OAuth paths. Tailscale sets that header on Funnel traffic and strips it
+from what clients send. ttyd's own `GET /token` stays the terminal's; OAuth's token endpoint is `POST /token`.
+Approvals happen in Tower control, which only the owner reaches. An agent driving the tower's Chrome could in principle
+click Approve, so a passkey approval (confirm.py) would close that.
 
 ## Tools
 | Read | Act |
