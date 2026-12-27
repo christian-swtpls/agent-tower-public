@@ -299,7 +299,7 @@ MIGRATIONS: list[str] = [
         session_key TEXT NOT NULL,
         created_at REAL NOT NULL,
         questions TEXT NOT NULL,            -- JSON [{question, title, why, options: [{label, detail, recommended}], multi}]
-        answers TEXT,                       -- JSON, one per question: {choice: you|skip} or {picked: [index], text}
+        answers TEXT,                       -- JSON, one per question: {choice: you|skip}, {choice: more, text} or {picked: [index], text}
         state TEXT NOT NULL,                -- open | answered | delivered | failed | closed
         answered_at REAL,
         delivered_at REAL,
