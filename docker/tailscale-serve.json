@@ -1,0 +1,23 @@
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/mcp": { "Proxy": "http://127.0.0.1:8080/mcp" },
+        "/authorize": { "Proxy": "http://127.0.0.1:8080/authorize" },
+        "/token": { "Proxy": "http://127.0.0.1:8080/token" },
+        "/register": { "Proxy": "http://127.0.0.1:8080/register" },
+        "/revoke": { "Proxy": "http://127.0.0.1:8080/revoke" },
+        "/.well-known/oauth-authorization-server": { "Proxy": "http://127.0.0.1:8080/.well-known/oauth-authorization-server" },
+        "/.well-known/oauth-protected-resource": { "Proxy": "http://127.0.0.1:8080/.well-known/oauth-protected-resource" }
+      }
+    }
+  },
+  "AllowFunnel": {
+    "${TS_CERT_DOMAIN}:443": true
+  }
+}

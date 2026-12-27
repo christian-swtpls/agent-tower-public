@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# tower-phone: give a tower a public address for Claude's connectors and the Claude phone app (docs/phone.md).
+# Run it on the host, in this repo (where compose.yaml is).
+#
+#   scripts/tower-phone up [TOWER]       start TOWER's Tailscale sidecar (TOWER-mcp), tell the tower its address,
+#                                        check it from the internet, print the connector URL. Default TOWER: work
+#   scripts/tower-phone status [TOWER]   the sidecar, its address, the tower's MCP mode and connections
+#   scripts/tower-phone check [TOWER]    only the check from the internet
+#   scripts/tower-phone down [TOWER]     stop the sidecar; the address stops answering (connections stay, revoke
+#                                        them in Tower control → MCP)
+#
+# Needs: docker compose, curl. The auth key comes from docker/TOWER-mcp.env, or TS_AUTHKEY in the environment
+# (then written there, mode 600). Make it once per tailnet: docs/phone.md, "Once per tailnet".
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+action=${1:-}
+tower=${2:-work}
+side="$tower-mcp"
+env_file="docker/$side.env"
+compose=(docker compose --profile phone)
+
+say() { printf '\033[1m[tower-phone]\033[0m %s\n' "$*"; }
+die() { printf '\033[31m[tower-phone]\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+need_service() {
+  "${compose[@]}" config --services 2>/dev/null | grep -qx "$tower" || die "no service '$tower' in compose.yaml"
+  if ! "${compose[@]}" config --services 2>/dev/null | grep -qx "$side"; then
+    cat >&2 <<EOF
+[tower-phone] compose.yaml has no '$side' yet. Add it under services (next to '$tower'):
+
+  $side:
+    <<: *tower-mcp
+    network_mode: service:$tower
+    env_file: [{path: docker/$side.env, required: false}]
+    environment: {<<: *tower-mcp-env, TS_HOSTNAME: $side}
+    volumes: ["./docker/tailscale-serve.json:/config/serve.json:ro", "$side-state:/var/lib/tailscale"]
+
+and '$side-state:' under volumes, then run this again.
+EOF
+    exit 1
+  fi
+}
+
+need_key() {
+  if [ -n "${TS_AUTHKEY:-}" ] && ! grep -qs '^TS_AUTHKEY=tskey-' "$env_file"; then
+    (umask 077; printf 'TS_AUTHKEY=%s\n' "$TS_AUTHKEY" > "$env_file")
+    say "wrote the auth key to $env_file"
+  fi
+  grep -qs '^TS_AUTHKEY=tskey-auth-' "$env_file" && ! grep -qs 'REPLACE-ME' "$env_file" && return
+  die "no auth key: put TS_AUTHKEY=tskey-auth-… in $env_file (see docker/tower-mcp.env.example), or run
+  TS_AUTHKEY=tskey-auth-… $0 up $tower
+Make the key in the Tailscale admin console → Settings → Keys → Generate auth key: Reusable, Tags: tag:tower-mcp."
+}
+
+# The sidecar's own name on the tailnet, e.g. work-mcp.tail1234.ts.net (empty until it is up).
+dns_name() {
+  "${compose[@]}" exec -T "$side" tailscale status --json --peers=false 2>/dev/null \
+    | grep -o '"DNSName": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/; s/\.$//'
+}
+
+# The public check: Funnel's DNS record (asked of a public resolver, not MagicDNS), then the OAuth discovery document
+# and a page path, from the internet. Waits up to $1 seconds for the DNS record.
+check() {
+  local host=$1 wait=${2:-600} ip="" i=0
+  while [ $i -lt "$wait" ]; do
+    ip=$(curl -fsS -m 5 "https://dns.google/resolve?name=$host&type=A" 2>/dev/null \
+      | grep -o '"data": *"[0-9.]*"' | tail -1 | sed 's/.*"\([0-9.]*\)"/\1/') || true
+    [ -n "$ip" ] && break
+    [ $i -eq 0 ] && say "waiting for the public DNS record of $host (Tailscale makes it, up to ~10 min)…"
+    sleep 10; i=$((i + 10))
+  done
+  [ -n "$ip" ] || die "$host has no public DNS record: is Funnel allowed for tag:tower-mcp (docs/phone.md, policy)?"
+  local meta page
+  meta=$(curl -sS -m 20 --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' "https://$host/.well-known/oauth-protected-resource/mcp" || true)
+  page=$(curl -sS -m 20 --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' "https://$host/" || true)
+  say "from the internet: sign-in discovery $meta (want 200), the tower's page $page (want 404)"
+  [ "$meta" = 200 ] || die "the discovery document does not answer: is the tower's address set (scripts/tower-phone status)?"
+  [ "$page" = 404 ] || die "the tower's page answers publicly ($page): stop now with '$0 down $tower' and check docker/tailscale-serve.json"
+}
+
+case "$action" in
+  up)
+    need_service
+    need_key
+    say "starting $side…"
+    "${compose[@]}" up -d "$side"
+    host=""
+    for _ in $(seq 1 30); do host=$(dns_name); [ -n "$host" ] && break; sleep 2; done
+    [ -n "$host" ] || die "$side did not come up: ${compose[*]} logs $side"
+    say "$side is on the tailnet as $host"
+    "${compose[@]}" exec -T "$tower" agent-tower mcp-remote public "https://$host" --json >/dev/null
+    say "told $tower its public address"
+    check "$host"
+    cat <<EOF
+
+Connector URL:  https://$host/mcp
+
+On claude.ai (or in the Claude app): Settings → Connectors → Add custom connector, name it, paste the URL, Add.
+Press Connect: your browser shows a code. Approve the same code in the tower: Tower control → MCP.
+EOF
+    ;;
+  status)
+    need_service
+    "${compose[@]}" ps "$side"
+    host=$(dns_name) || true
+    say "address: ${host:-not up}"
+    "${compose[@]}" exec -T "$tower" agent-tower mcp-remote status --json 2>/dev/null \
+      | grep -o '"\(mode\|public_url\|connector_url\|running\)": *[^,]*' || say "the tower's MCP did not answer"
+    ;;
+  check)
+    need_service
+    host=$(dns_name)
+    [ -n "$host" ] || die "$side is not up: $0 up $tower"
+    check "$host" 60
+    ;;
+  down)
+    need_service
+    "${compose[@]}" stop "$side"
+    "${compose[@]}" exec -T "$tower" agent-tower mcp-remote public "" --json >/dev/null || true
+    say "$side stopped; the public address no longer answers. The tailnet device stays (remove it in the admin console)."
+    ;;
+  *) usage ;;
+esac

@@ -47,7 +47,8 @@ behind the MCP library's OAuth routes: Dynamic Client Registration (only Claude'
 `https://claude.ai/api/mcp/auth_callback`), PKCE, and the discovery metadata (`/.well-known/…`). The laptop token is
 accepted on the same endpoint.
 
-1. Set the public address in Tower control → MCP (`agent-tower mcp-remote public https://…`).
+1. Give the tower a public address: a Tailscale sidecar, set up with `scripts/tower-phone up <tower>` on the host
+   ([docs/phone.md](phone.md)). That sets it in the tower too (`agent-tower mcp-remote public https://…`).
 2. On claude.ai, go to Settings → Connectors → Add custom connector, and give it the connector URL (`<public address>/mcp`).
 3. Press Connect. The browser waits on `/mcp/approve`, which shows a code such as `K7P-4QX`, and the tower sends a push.
 4. In Tower control → MCP, check that the code matches and press Approve (`agent-tower mcp-remote approve ID`). Only
