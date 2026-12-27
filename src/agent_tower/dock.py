@@ -295,7 +295,8 @@ def _score(key: str) -> dict | None:
 def _dagu(home: Path, key: str) -> list[dict]:
     from . import dagu
     try:
-        runs = dagu.by_session(home).get(key) or []
+        # newest first: the run that just started (or ended) on top, older ones below
+        runs = list(reversed(dagu.by_session(home).get(key) or []))
     except (sqlite3.Error, OSError):
         return []
     out = []
