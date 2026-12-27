@@ -45,6 +45,8 @@ the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub logi
   code in place and running sessions survive. Releasing: [docs/releasing.md](docs/releasing.md).
 - On an EC2 host, block the instance role for towers that shouldn't have it (see the network note in `compose.yaml`).
 - **Your own Chrome for OpenCode** (optional; [below](#your-own-chrome-for-opencode)).
+- **From the Claude phone app** (optional): a Tailscale sidecar per tower gives it a public address for Claude's
+  connectors, with only `/mcp` public. `scripts/tower-phone up work`: [docs/phone.md](docs/phone.md).
 - Plan and later phases (sandboxed tabs, a Chrome per sandbox): [docs/docker-plan.md](docs/docker-plan.md).
 
 ### Your own Chrome for OpenCode
@@ -148,7 +150,8 @@ patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent
 Claude Desktop, Claude Code on your laptop, Codex, Cursor, LM Studio, VS Code or any other MCP client can use the tower
 at `<tower address>/mcp`: see the sessions and what waits on you, write to a tab, answer its questions, stage its
 drafts, open a tab, notify you. Tower control → **MCP** has the token, a config to copy per client, read-only and off
-switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md).
+switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md). From the Claude phone app:
+[docs/phone.md](docs/phone.md).
 
 ## Dagu workflows
 
