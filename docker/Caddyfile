@@ -4,10 +4,22 @@
 	admin off
 	auto_https off
 	grace_period 2s
+	# The route with the MCP and the sign-in (below) runs before everything else.
+	order route before basic_auth
 }
 
 :{$TOWER_PORT} {
-	import {$TOWER_STATE}/auth.caddy
+	# The Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py) checks its own token, so it goes
+	# past the page's sign-in: a client sends one Authorization header. reverse_proxy ends the route there.
+	@mcp path /mcp /mcp/*
+	route {
+		handle @mcp {
+			reverse_proxy unix/{$TOWER_STATE}/mcp.sock {
+				flush_interval -1
+			}
+		}
+		import {$TOWER_STATE}/auth.caddy
+	}
 	# The tower's own pages are never cached. Web tabs (/apps/<port>/) keep their app's own caching: JupyterLab's
 	# ~17 MB of versioned scripts were otherwise fetched in full on every open.
 	@not_app not path_regexp ^/apps/[1-9][0-9]{3,4}/

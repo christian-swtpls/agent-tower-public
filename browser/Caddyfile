@@ -39,6 +39,13 @@ http://:80 {
 				header_up -Tailscale-*
 			}
 		}
+		# The Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py), which also checks its token.
+		handle /mcp {
+			reverse_proxy unix/${HOME}/.local/share/browser-tmux/mcp.sock {
+				flush_interval -1
+				header_up -Tailscale-*
+			}
+		}
 		# Shared Chrome's DevTools endpoint, for the browser tabs. Chrome only accepts a local Host.
 		handle_path /cdp/* {
 			reverse_proxy 127.0.0.1:9222 {

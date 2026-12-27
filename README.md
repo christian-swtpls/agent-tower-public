@@ -143,6 +143,13 @@ With OpenCode 2 installed (the image has it), OpenCode with its web page is the 
 patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent = "claude"` in
 `~/.config/agent-tower/config.toml` turns that back (`docs/opencode.md`, "OpenCode 2").
 
+## Your own chat bot (remote MCP)
+
+Claude Desktop, Claude Code on your laptop, Codex, Cursor, LM Studio, VS Code or any other MCP client can use the tower
+at `<tower address>/mcp`: see the sessions and what waits on you, write to a tab, answer its questions, stage its
+drafts, open a tab, notify you. Tower control → **MCP** has the token, a config to copy per client, read-only and off
+switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md).
+
 ## Dagu workflows
 
 With a workflow file for [Dagu](https://github.com/dagucloud/dagu) (in the image, idle until there is one), an agent starts a prepared workflow and the user

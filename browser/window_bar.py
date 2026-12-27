@@ -2434,7 +2434,7 @@ def tower_dagu(action, panel):
 
 
 TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"],
-               "tokens": ["tokens", "--json"]}
+               "tokens": ["tokens", "--json"], "mcp": ["mcp-remote", "status", "--json"]}
 
 
 def tower_info(part):
@@ -2448,6 +2448,20 @@ def tower_info(part):
     except (subprocess.SubprocessError, OSError, ValueError):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"agent-tower {part} is unavailable (an older Tower?)"}
     return HTTPStatus.OK, {"rows": data} if part == "system" else data
+
+
+def tower_mcp(action, mode=""):
+    """Tower control → MCP: the remote MCP's mode (act, read, off) or a new token (`agent-tower mcp-remote`)."""
+    if action == "mcp-mode" and mode not in ("act", "read", "off"):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown mode."}
+    args = ["mode", mode] if action == "mcp-mode" else ["rotate"]
+    try:
+        r = subprocess.run([TOWER, "mcp-remote", *args, "--json"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower mcp-remote is unavailable (an older Tower?)"}
+    return (HTTPStatus.OK if data.get("ok") else HTTPStatus.BAD_REQUEST), data
 
 
 UPDATE_LOG = Path.home() / ".local/share/agent-tower/update-button.log"
@@ -2760,7 +2774,11 @@ def handler(default_session, origin):
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
                 except ValueError:
                     body = {}
-                self.send(*start_update(str(body.get("ref") or "latest")))
+                action = str(body.get("action") or "update")
+                if action in ("mcp-mode", "mcp-rotate"):   # Tower control → MCP
+                    self.send(*tower_mcp(action, str(body.get("mode") or "")))
+                else:
+                    self.send(*start_update(str(body.get("ref") or "latest")))
                 return
             if self.path != "/tmux-windows":
                 self.send(HTTPStatus.NOT_FOUND, {})

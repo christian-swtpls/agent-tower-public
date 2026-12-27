@@ -14,6 +14,8 @@
 //             delete with a two-step confirm.
 //             A push of a run's actions opens the job here (#cron=<job>, or the service worker's tower-open-cron).
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
+//   MCP       the Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py): on, read-only or off, the
+//             address and token, a config to copy per client, its tools and its recent calls
 //   System    the rows of `agent-tower system`
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
 // `tokens --json` (/tower?part=…).
@@ -266,16 +268,18 @@
     { id: 'changes', label: 'Changes' },
     { id: 'repos', label: 'Repos' },
     { id: 'system', label: 'System' },
+    { id: 'mcp', label: 'MCP' },
   ]
   let tab = 'overview'
   try { tab = localStorage.getItem('towerControlTab') || tab } catch {}
   if (!TABS.some(t => t.id === tab)) tab = 'overview'
-  const info = { home: null, system: null, tokens: null }          // the other sections' data, with when it was loaded
-  const loaded = { home: 0, system: 0, tokens: 0 }
-  const infoError = { home: '', system: '', tokens: '' }
+  const info = { home: null, system: null, tokens: null, mcp: null }   // the other sections' data, with when it was loaded
+  const loaded = { home: 0, system: 0, tokens: 0, mcp: 0 }
+  const infoError = { home: '', system: '', tokens: '', mcp: '' }
+  const FRESH_MS = { mcp: 8000 }   // the MCP tab's call log follows the calls closely
 
   async function loadInfo(part, force) {
-    if (!force && Date.now() - loaded[part] < 30000) return
+    if (!force && Date.now() - loaded[part] < (FRESH_MS[part] ?? 30000)) return
     loaded[part] = Date.now()
     try {
       const response = await fetch('/tower?part=' + part, { cache: 'no-store' })
@@ -407,7 +411,7 @@
   }
 
   function needs() {
-    return { overview: ['home', 'tokens'], changes: ['home'], repos: ['home'], system: ['system'], cron: [] }[tab]
+    return { overview: ['home', 'tokens'], changes: ['home'], repos: ['home'], system: ['system'], mcp: ['mcp'], cron: [] }[tab]
   }
   function switchTab(id) {
     tab = id
@@ -430,7 +434,7 @@
     }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
       t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
-      system: systemSection }[tab]()
+      system: systemSection, mcp: mcpSection }[tab]()
     const keep = view.scrollTop
     const oldPeek = view.querySelector('.tc-peek-screen')
     const peekScroll = oldPeek ? { top: oldPeek.scrollTop } : null
@@ -787,6 +791,117 @@
           r.level === 'warn' ? '!' : r.level === 'ok' ? '✓' : '·')),
         h('td', {}, h('b', {}, r.item)),
         h('td', { class: 'tc-muted' }, r.detail, r.updated_at ? ` · ${ago(r.updated_at)}` : ''))))))))
+  }
+
+  // ---- MCP: the Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py) --------------------------
+  let mcpShowToken = false
+  let mcpClient = 'claude-desktop'
+  let mcpBusy = ''
+  let mcpCopied = ''
+  async function mcpAction(body) {
+    mcpBusy = body.action === 'mcp-mode' ? body.mode : body.action
+    draw()
+    try {
+      const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body) })
+      const out = await response.json().catch(() => ({}))
+      if (!response.ok) infoError.mcp = out.error || 'The Tower did not answer'
+    } catch (failure) {
+      infoError.mcp = String(failure.message || failure)
+    }
+    mcpBusy = ''
+    await loadInfo('mcp', true)
+  }
+  function copyText(text, what) {
+    navigator.clipboard?.writeText(text).then(() => {
+      mcpCopied = what
+      draw()
+      window.setTimeout(() => { if (mcpCopied === what) { mcpCopied = ''; draw() } }, 1500)
+    })
+  }
+  const MCP_MODES = [
+    { id: 'act', label: 'Read + act', title: 'Your chat bot sees the sessions and can write to tabs, answer their questions, stage drafts, open tabs and notify you' },
+    { id: 'read', label: 'Read only', title: 'It sees the sessions, what waits on you and the patrols; every action is refused' },
+    { id: 'off', label: 'Off', title: 'Every request is refused' },
+  ]
+  // One config per client, with this page's address and the token. `shown` is the token as displayed (masked or not).
+  function mcpClients(url, token) {
+    const at = name => `${url}?client=${encodeURIComponent(name)}`
+    const json = value => JSON.stringify(value, null, 2)
+    return [
+      { id: 'claude-desktop', label: 'Claude Desktop', where: 'Settings → Developer → Edit Config (claude_desktop_config.json), then quit and reopen Claude. Needs Node.js on that computer (npx); mcp-remote bridges Claude Desktop, which starts only local servers, to this address.',
+        code: json({ mcpServers: { tower: { command: 'npx', args: ['-y', 'mcp-remote', at('Claude Desktop'), '--header', 'Authorization:${TOWER_AUTH}'],
+          env: { TOWER_AUTH: `Bearer ${token}` } } } }) },
+      { id: 'claude-code', label: 'Claude Code', where: 'In a terminal on that computer:',
+        code: `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${token}"` },
+      { id: 'codex', label: 'Codex', where: '~/.codex/config.toml, with TOWER_TOKEN set in your shell to the token:',
+        code: `[mcp_servers.tower]\nurl = "${at('Codex')}"\nbearer_token_env_var = "TOWER_TOKEN"` },
+      { id: 'cursor', label: 'Cursor · LM Studio', where: 'mcp.json (Cursor: Settings → MCP → Add; LM Studio: Program → Install → Edit mcp.json):',
+        code: json({ mcpServers: { tower: { url: at('Cursor'), headers: { Authorization: `Bearer ${token}` } } } }) },
+      { id: 'vscode', label: 'VS Code', where: '.vscode/mcp.json, or MCP: Add Server…',
+        code: json({ servers: { tower: { type: 'http', url: at('VS Code'), headers: { Authorization: `Bearer ${token}` } } } }) },
+      { id: 'other', label: 'Any other', where: 'Any MCP client that speaks Streamable HTTP. Name it with ?client= so the log below shows it; one that starts only local commands goes through mcp-remote, as Claude Desktop does.',
+        code: `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${token}` },
+    ]
+  }
+  function mcpSection() {
+    const st = info.mcp
+    if (!st) return h('div', {}, pending('mcp'))
+    const url = location.origin + (st.path || '/mcp')
+    const masked = st.token.slice(0, 8) + '•'.repeat(12)
+    const shown = mcpShowToken ? st.token : masked
+    const clients = mcpClients(url, shown)
+    const client = clients.find(c => c.id === mcpClient) || clients[0]
+    const real = mcpClients(url, st.token).find(c => c.id === client.id)
+    const copied = what => mcpCopied === what ? ' ✓' : ''
+    const status = st.mode === 'off' ? h('span', { class: 'tc-muted' }, 'off: every request is refused')
+      : st.running ? h('span', { class: 'tc-good' }, '● listening', h('span', { class: 'tc-muted' }, st.mode === 'read' ? ' · read only' : ' · read + act'))
+      : h('span', { class: 'tc-bad-text' }, '● not running', h('span', { class: 'tc-muted' },
+        ' · the tower tab (home pane) serves it: restart that tab, or update the tower'))
+    const endpoint = card('Your chat bot', null,
+      h('p', { class: 'tc-muted tc-mcp-lead' }, 'Use the tower from Claude Desktop or any other MCP client: it sees your sessions, ',
+        'what waits on you and the patrols, and can write to a tab for you. What it writes arrives marked as from your chat bot, ',
+        'not from you, so no agent takes it as your yes. It never closes or approves anything.'),
+      h('dl', { class: 'tc-dl' },
+        h('dt', {}, 'Status'), h('dd', {}, status),
+        h('dt', {}, 'Allow'), h('dd', {}, h('div', { class: 'tc-seg' }, MCP_MODES.map(m => h('button', {
+          type: 'button', 'aria-pressed': String(st.mode === m.id), title: m.title, disabled: Boolean(mcpBusy),
+          onclick: () => st.mode !== m.id && mcpAction({ action: 'mcp-mode', mode: m.id }) }, mcpBusy === m.id ? '…' : m.label)))),
+        h('dt', {}, 'Address'), h('dd', {}, h('code', { class: 'tc-mcp-value' }, url), ' ',
+          button('Copy' + copied('url'), () => copyText(url, 'url'), 'tc-small')),
+        h('dt', {}, 'Token'), h('dd', {}, h('code', { class: 'tc-mcp-value' }, shown), ' ',
+          button(mcpShowToken ? 'Hide' : 'Show', () => { mcpShowToken = !mcpShowToken; draw() }, 'tc-small'), ' ',
+          button('Copy' + copied('token'), () => copyText(st.token, 'token'), 'tc-small'), ' ',
+          button(mcpBusy === 'mcp-rotate' ? 'Making…' : 'New token', mcpBusy ? null : () => {
+            if (window.confirm('Make a new token? Every chat bot with the old one is refused until you give it the new one.'))
+              mcpAction({ action: 'mcp-rotate' })
+          }, 'tc-small', 'Every client with the old token is refused from now on'),
+          st.token_at ? h('div', { class: 'tc-muted tc-sub-line' }, `made ${ago(st.token_at)} · it is the sign-in for this address: keep it like a password`) : null)),
+      infoError.mcp ? h('p', { class: 'tc-form-error' }, infoError.mcp) : null)
+    const connect = card('Connect a client', null,
+      h('div', { class: 'tc-seg tc-mcp-clients' }, clients.map(c => h('button', {
+        type: 'button', 'aria-pressed': String(c.id === client.id), onclick: () => { mcpClient = c.id; draw() } }, c.label))),
+      h('p', { class: 'tc-muted tc-mcp-where' }, client.where),
+      h('pre', { class: 'tc-mcp-code' }, client.code),
+      h('div', {}, button('Copy' + copied('config'), () => copyText(real.code, 'config'), 'tc-small'),
+        mcpShowToken ? null : h('span', { class: 'tc-muted' }, ' · copies it with the token')),
+      h('p', { class: 'tc-muted tc-sub-line' }, 'The computer needs to reach this page\'s address (the same network or tailnet you open it from).'))
+    const kinds = [['read', 'Read'], ['act', 'Act']]
+    const tools = card('Tools', st.mode === 'read' ? 'read only: the act tools refuse' : null,
+      kinds.map(([kind, label]) => h('div', { class: 'tc-mcp-tools' + (kind === 'act' && st.mode !== 'act' ? ' tc-mcp-refused' : '') },
+        h('span', { class: 'tc-muted' }, label + ': '),
+        (st.tools || []).filter(t => t.kind === kind).map(t => h('code', { class: 'tc-mcp-tool' }, t.name)))))
+    const rows = st.calls || []
+    const log = card('Recent calls', rows.length ? `${rows.length} newest` : null,
+      rows.length ? h('table', { class: 'tc-rows tc-mcp-calls' }, h('tbody', {}, rows.map(c => h('tr', {},
+        h('td', { class: 'tc-age', title: new Date(c.at * 1000).toLocaleString() }, ago(c.at)),
+        h('td', {}, c.client),
+        h('td', {}, h('code', { class: 'tc-mcp-tool' + (c.kind === 'act' ? ' tc-mcp-act' : '') }, c.tool)),
+        h('td', { class: 'tc-muted tc-mcp-args', title: c.args }, c.args === '{}' ? '' : c.args),
+        h('td', { class: 'tc-mcp-args', title: c.error || '' }, c.ok ? h('span', { class: 'tc-good' }, '✓') : h('span', { class: 'tc-bad-text' }, '✗ ', c.error || 'failed')),
+        h('td', { class: 'tc-age' }, `${c.ms} ms`)))))
+        : h('p', { class: 'tc-muted' }, 'No calls yet. Connect a client, then ask it what your sessions are doing.'))
+    return h('div', {}, h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools), connect), log)
   }
 
   // ---- Cron: what needs you, one line per job (latest status first), the run log in one line --------------------

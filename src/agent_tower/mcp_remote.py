@@ -1,0 +1,612 @@
+"""The Tower's remote MCP: the user's own chat bot (Claude Desktop, LM Studio, Cursor, Open WebUI, any MCP client) sees
+and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
+
+`agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
+calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
+(the sessions, what waits on the user, patrols) and a few of the user's actions (write to a tab, answer its
+questions, stage its drafts, open a tab, push a notification). It never kills, closes or approves anything, and what
+it writes into a tab says it came from the chat bot, not the user (messages.REMOTE).
+
+  where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
+            container's password, the host's Tailscale login), since the token below is this route's sign-in
+  token     every request carries `Authorization: Bearer <token>` (mcp-remote.json, mode 600; Tower control → MCP
+            shows it and makes a new one)
+  mode      act (default) | read (the act tools refuse) | off (every request is refused), set in Tower control → MCP
+  log       each call: when, client, tool, arguments, outcome (mcp-remote.jsonl, the newest LOG_KEEP)
+  server    the home pane runs it in a thread (start_background), one per tower (a lock), like the cron scheduler;
+            `agent-tower mcp-remote serve` runs it alone. Stateless HTTP with JSON answers: a restart loses nothing.
+
+The client names itself with `?client=<name>` on the URL (or an X-Tower-Client header), which the log and the
+messages it writes show; else its User-Agent.
+"""
+from __future__ import annotations
+
+import contextvars
+import fcntl
+import functools
+import hmac
+import inspect
+import json
+import logging
+import os
+import re
+import secrets
+import shlex
+import socket
+import subprocess
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import parse_qs
+
+log = logging.getLogger("agent_tower.mcp_remote")
+
+SETTINGS_FILE = "mcp-remote.json"
+LOG_FILE = "mcp-remote.jsonl"
+LOCK_FILE = "mcp-remote.lock"
+LOG_KEEP = 300
+LOG_SHOWN = 60
+ARGS_CLIP = 240
+MODES = ("act", "read", "off")
+PATH = "/mcp"
+CLIENT_LIMIT = 40
+WAIT_LIMIT_S = 120
+POLL_S = 2
+SCREEN_LINES = 60
+TEXT_CLIP = 4000
+
+_client: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_remote_client", default="chat bot")
+
+
+def socket_path() -> Path:
+    return Path(os.environ.get("TOWER_STATE") or Path.home() / ".local/share/browser-tmux") / "mcp.sock"
+
+
+# ---------------------------------------------------------------- settings: mode and token
+
+
+def _new_token() -> str:
+    return "atw_" + secrets.token_urlsafe(32)
+
+
+def settings(home: Path) -> dict:
+    """{"mode", "token"}; written once with a fresh token (mode 600) when there is none."""
+    path = Path(home) / SETTINGS_FILE
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    changed = False
+    if data.get("mode") not in MODES:
+        data["mode"], changed = "act", True
+    if not isinstance(data.get("token"), str) or len(data["token"]) < 20:
+        data["token"], data["token_at"], changed = _new_token(), time.time(), True
+    if changed:
+        _write(path, data)
+    return data
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def set_mode(home: Path, mode: str) -> dict:
+    if mode not in MODES:
+        return {"ok": False, "error": f"mode is one of {', '.join(MODES)}"}
+    data = settings(home)
+    data["mode"] = mode
+    _write(Path(home) / SETTINGS_FILE, data)
+    return {"ok": True, "mode": mode}
+
+
+def rotate(home: Path) -> dict:
+    """A new token: every client with the old one is refused from now on."""
+    data = settings(home)
+    data["token"], data["token_at"] = _new_token(), time.time()
+    _write(Path(home) / SETTINGS_FILE, data)
+    return {"ok": True, "token": data["token"]}
+
+
+# ---------------------------------------------------------------- the call log
+
+
+def _clip(value, limit: int = ARGS_CLIP) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def record(home: Path, entry: dict) -> None:
+    path = Path(home) / LOG_FILE
+    try:
+        with path.open("a") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if path.stat().st_size > LOG_KEEP * 600:
+            lines = path.read_text().splitlines()[-LOG_KEEP:]
+            path.write_text("\n".join(lines) + "\n")
+    except OSError:
+        log.exception("could not write the MCP call log")
+
+
+def calls(home: Path, n: int = LOG_SHOWN) -> list[dict]:
+    """The newest calls first."""
+    try:
+        lines = (Path(home) / LOG_FILE).read_text().splitlines()[-n:]
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+# ---------------------------------------------------------------- the tools
+
+
+def client_name(headers: dict[str, str], query: str) -> str:
+    """What the client calls itself: ?client=, X-Tower-Client, else its User-Agent (up to the version)."""
+    asked = (parse_qs(query).get("client") or [""])[0] or headers.get("x-tower-client", "")
+    if not asked:
+        agent = headers.get("user-agent", "")
+        asked = re.split(r"[/(;]", agent, maxsplit=1)[0] if agent else ""
+    text = " ".join("".join(c if c.isprintable() else " " for c in asked).split())
+    return text[:CLIENT_LIMIT] or "chat bot"
+
+
+def sender_key(client: str) -> str:
+    from .messages import REMOTE
+    return REMOTE + (re.sub(r"[^a-z0-9]+", "-", client.casefold()).strip("-") or "chat-bot")
+
+
+TOOLS: dict[str, str] = {}   # tool name -> read | act (in the order they are made)
+
+
+def build(cfg):
+    """A fresh MCP server with the remote tools (each start of the HTTP app needs its own)."""
+    from mcp.server.mcpserver import MCPServer
+
+    from . import db, drafts, messages, questions, store, view
+
+    home = Path(cfg.home)
+    server = MCPServer("agent-tower", instructions=(
+        "The user's Agent Tower: the coding agents (Claude Code, Codex, OpenCode) running in its tabs. You act for the "
+        "user from outside the tower. Start with `sessions` or `waiting_on_me`. To get something done, write to a "
+        "session with `message` (it arrives once that session is idle), then `wait_for_reply` or read it later with "
+        "`session`. What you write arrives marked as from the user's chat bot, not as the user: an agent will not take "
+        "it as the user's yes to something risky. Never answer a question for the user that the user didn't decide."))
+
+    def tool(kind: str):
+        def wrap(fn):
+            TOOLS[fn.__name__] = kind
+
+            def before(kwargs):
+                mode = settings(home)["mode"]
+                refused = None
+                if mode == "off" or (kind == "act" and mode != "act"):
+                    refused = {"ok": False, "error": f"the Tower's MCP is {'off' if mode == 'off' else 'read-only'}: "
+                                                     "the user can change that in Tower control → MCP"}
+                return time.time(), {"at": time.time(), "client": _client.get(), "tool": fn.__name__, "kind": kind,
+                                     "args": _clip({k: v for k, v in kwargs.items() if v not in (None, False)})}, refused
+
+            def after(entry, started, result=None, error=None):
+                entry["ms"] = int((time.time() - started) * 1000)
+                if error is not None:
+                    entry["ok"], entry["error"] = False, _clip(str(error), 300)
+                else:
+                    entry["ok"] = not (isinstance(result, dict) and result.get("ok") is False)
+                    if not entry["ok"]:
+                        entry["error"] = _clip(str(result.get("error") or result.get("text") or ""), 300)
+                record(home, entry)
+
+            if inspect.iscoroutinefunction(fn):
+                @functools.wraps(fn)
+                async def run(**kwargs):
+                    started, entry, refused = before(kwargs)
+                    if refused:
+                        after(entry, started, refused)
+                        return refused
+                    try:
+                        result = await fn(**kwargs)
+                    except Exception as error:
+                        after(entry, started, error=error)
+                        raise
+                    after(entry, started, result)
+                    return result
+            else:
+                @functools.wraps(fn)
+                def run(**kwargs):
+                    started, entry, refused = before(kwargs)
+                    if refused:
+                        after(entry, started, refused)
+                        return refused
+                    try:
+                        result = fn(**kwargs)
+                    except Exception as error:
+                        after(entry, started, error=error)
+                        raise
+                    after(entry, started, result)
+                    return result
+            server.add_tool(run, name=fn.__name__, description=inspect.getdoc(fn))
+            return fn
+        return wrap
+
+    def conn():
+        return closing(db.connect(cfg.db))
+
+    def there(c) -> list[dict]:
+        return messages.sessions(c, cfg)
+
+    def find(c, to: str) -> dict:
+        return messages.find(there(c), to)
+
+    # ------------------------------------------------------------ read
+
+    @tool("read")
+    def sessions() -> dict:
+        """The agent sessions open in the tower's tabs: name (the tab's), key, agent (claude, codex, opencode), status
+        (working, idle, waiting = needs the user, blocked, background), what it works on, what it waits for, project,
+        branch, seconds since it last did something. Use a name or key with the other tools."""
+        with conn() as c:
+            rows = {r["key"]: r for r in c.execute("SELECT * FROM agents WHERE kind='session' AND ended_at IS NULL")}
+            objectives = {r["agent_key"]: r["current"] for r in c.execute("SELECT agent_key, current FROM objectives")}
+            out = []
+            for s in there(c):
+                r = rows.get(s["key"])
+                out.append(s | {k: v for k, v in {
+                    "objective": objectives.get(s["key"]),
+                    "task": r and r["current_task"], "waiting_for": r and (r["waiting_for"] or r["observed_wait"]),
+                    "last_prompt": r and _clip(r["last_prompt"] or "", 200)}.items() if v})
+        return {"ok": True, "sessions": out}
+
+    @tool("read")
+    def session(to: str, screen: bool = False) -> dict:
+        """One session in detail: its objective, task, next step, what it waits for, its last prompt and its last
+        reply (what it said when its turn ended), open questions and drafts for the user. screen=true adds the last
+        lines of its tab's terminal (what the user would see there; an OpenCode tab shows its web page instead)."""
+        with conn() as c:
+            try:
+                s = find(c, to)
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            r = store.get_agent(c, s["key"])
+            o = c.execute("SELECT current, success_criteria FROM objectives WHERE agent_key=?", (s["key"],)).fetchone()
+            q = questions.open_set(c, s["key"])
+            d = drafts.open_drafts(c, s["key"])
+            at = messages.pane_of(c, s["key"]) if screen else None
+        out = s | {k: v for k, v in {
+            "objective": o and o["current"], "success_criteria": o and o["success_criteria"],
+            "task": r["current_task"], "next_action": r["next_action"], "progress": r["progress_summary"],
+            "waiting_for": r["waiting_for"] or r["observed_wait"], "last_prompt": _clip(r["last_prompt"] or "", 1500),
+            "last_reply": r["last_message"],
+            "open_questions": q and {"id": q["id"], "questions": q["questions"]},
+            "open_drafts": d and [drafts.public(x) for x in d]}.items() if v} | {"ok": True}
+        if at:
+                try:
+                    text = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", at[0], "-S", f"-{SCREEN_LINES}"],
+                                          capture_output=True, text=True, timeout=10).stdout
+                    out["screen"] = "\n".join(text.rstrip("\n").splitlines()[-SCREEN_LINES:])
+                except (subprocess.SubprocessError, OSError):
+                    pass
+        return out
+
+    @tool("read")
+    def waiting_on_me() -> dict:
+        """Everything that waits on the user now: sessions that need them (a permission prompt, a question, blocked,
+        or done and waiting), their open question lists (answer with answer_questions) and message drafts (stage with
+        stage_draft), and what the patrols raised."""
+        with conn() as c:
+            views = [v for v in view.load(c, cfg, with_signals=False) if v.needs_user]
+            names = {s["key"]: s["name"] for s in there(c)}
+            out: dict = {"ok": True, "sessions": [
+                {"name": names.get(v.key) or view.agent_name(v), "key": v.key, "status": v.status,
+                 "waiting_for": v.row["waiting_for"] or v.row.get("observed_wait"),
+                 "task": v.row["current_task"]} for v in views]}
+            out["questions"] = []
+            for key in questions.by_session(c):   # only those of sessions still open in a tab
+                q = questions.open_set(c, key) if key in names else None
+                if q:
+                    out["questions"].append({"session": names.get(key, key), "key": key, "id": q["id"],
+                                             "questions": q["questions"]})
+            out["drafts"] = [{"session": names.get(key, key), **drafts.public(d)}
+                             for key in drafts.by_session(c) if key in names for d in drafts.open_drafts(c, key)]
+        out["patrols"] = [{"patrol": j["name"], "focusons": j["focusons"]} for j in _patrols(cfg) if j.get("focusons")]
+        return out
+
+    @tool("read")
+    def patrols() -> dict:
+        """The patrols (scheduled agent runs) of the tower: name, schedule, paused, the latest run's report and the
+        focusons (what each raised for the user)."""
+        return {"ok": True, "patrols": _patrols(cfg)}
+
+    @tool("read")
+    def recent_messages(limit: int = 20) -> dict:
+        """The messages this chat bot wrote to sessions, newest first, with whether each arrived (queued, delivered,
+        failed)."""
+        with conn() as c:
+            rows = c.execute("SELECT id, created_at, to_name, to_key, state, delivered_at, error, text FROM "
+                             "session_messages WHERE from_key LIKE ? ORDER BY id DESC LIMIT ?",
+                             (messages.REMOTE + "%", max(1, min(int(limit), 100)))).fetchall()
+        return {"ok": True, "messages": [dict(r) | {"text": _clip(r["text"], 300)} for r in rows]}
+
+    @tool("read")
+    async def wait_for_reply(to: str, timeout_s: int = 60) -> dict:
+        """Wait (up to timeout_s, at most 120) until the session has taken your latest message and finished its turn,
+        then return its reply. If it is still working, you get done=false: call again, or read it later with
+        `session`."""
+        import anyio
+        deadline = time.monotonic() + max(1, min(int(timeout_s), WAIT_LIMIT_S))
+        while True:
+            with conn() as c:
+                try:
+                    s = find(c, to)
+                except ValueError as error:
+                    return {"ok": False, "error": str(error)}
+                m = c.execute("SELECT id, state, delivered_at, error FROM session_messages WHERE to_key=? AND "
+                              "from_key LIKE ? ORDER BY id DESC LIMIT 1", (s["key"], messages.REMOTE + "%")).fetchone()
+                r = store.get_agent(c, s["key"])
+            if m and m["state"] == "failed":
+                return {"ok": False, "error": f"message #{m['id']} was not delivered: {m['error']}"}
+            done = (m is None or m["state"] == "delivered") and r["status"] not in ("working", "starting") and (
+                m is None or (r["last_activity_at"] or 0) > (m["delivered_at"] or 0) + 1)
+            if done or time.monotonic() >= deadline:
+                return {"ok": True, "done": done, "name": s["name"], "status": r["status"],
+                        "message": m and {"id": m["id"], "state": m["state"]},
+                        "reply": r["last_message"] if done else None,
+                        **({} if done else {"waiting_for": "the session to take the message and finish its turn"})}
+            await anyio.sleep(POLL_S)
+
+    # ------------------------------------------------------------ act
+
+    @tool("act")
+    def message(to: str, text: str) -> dict:
+        """Write to a session (by tab name or key from `sessions`). It arrives as that session's next prompt once it
+        is idle, marked as from the user's chat bot. Then wait_for_reply, or read its reply later with `session`."""
+        client = _client.get()
+        with conn() as c:
+            return messages.send(c, cfg, sender_key(client), to, text, sender_name=client)
+
+    @tool("act")
+    def answer_questions(id: int, answers: list[dict]) -> dict:
+        """Answer an open question list (id and questions from waiting_on_me or session), as the user would by
+        clicking. One answer per question, in order: {"picked": [option index, ...], "text": "optional note"},
+        {"choice": "you"} (the agent decides), {"choice": "skip"}, or {"choice": "more", "text": "what is unclear"}.
+        Only send what the user told you to answer."""
+        with conn() as c:
+            return questions.send(c, int(id), answers)
+
+    @tool("act")
+    def stage_draft(id: int, text: str | None = None, shorter: bool = False) -> dict:
+        """Stage a message draft (id from waiting_on_me or session): the session stages it in Slack, as with the
+        panel's Stage button. text: the edited text (default: the draft as it is). shorter=true asks the agent for a
+        shorter version instead. Only when the user said so."""
+        with conn() as c:
+            d = drafts.load(c, int(id))
+            if d is None:
+                return {"ok": False, "error": f"no draft #{id}"}
+            return drafts.stage(c, int(id), text if text is not None else d["text"], shorten=shorter)
+
+    @tool("act")
+    def new_tab(prompt: str, agent: str | None = None, folder: str | None = None, name: str | None = None,
+                model: str | None = None) -> dict:
+        """Open a new agent tab in the tower with `prompt` as its first prompt. agent: claude or opencode (default:
+        the tower's default); folder: where it works (default ~/work, else home); name: the tab's name; model:
+        optional (e.g. sonnet). Returns the tab; its session shows in `sessions` once it has started."""
+        return _new_tab(cfg, prompt, agent, folder, name, model)
+
+    @tool("act")
+    def notify(message: str, title: str | None = None) -> dict:
+        """Push a notification to the user's phone and browsers (the tower's notification devices)."""
+        from . import push
+        with conn() as c:
+            return push.notify(c, home, message, title=title or "Chat bot", kind="manual")
+
+    return server
+
+
+def _patrols(cfg) -> list[dict]:
+    from . import cron
+    try:
+        data = cron.listing(Path(cfg.home), db_path=cfg.db)
+    except Exception:   # noqa: BLE001  a broken jobs file must not break the other tools
+        log.exception("cron listing failed")
+        return []
+    out = []
+    for j in data.get("jobs") or []:
+        report = j.get("report") or {}
+        out.append({k: v for k, v in {
+            "name": j.get("name"), "when": j.get("when"), "paused": j.get("paused"), "next": j.get("next_run"),
+            "report": report and {"status": report.get("status"), "message": report.get("message"), "at": report.get("at")},
+            "focusons": [{"id": f.get("id"), "what": f.get("what"), "by": f.get("by"), "url": f.get("url")}
+                         for f in j.get("focusons") or []]}.items() if v not in (None, [], {})})
+    return out
+
+
+TAB_NAME = re.compile(r"[^\w .,:+#@()'-]+")
+
+
+def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str | None, model: str | None) -> dict:
+    from . import cron
+    from .opencode2 import default_agent
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return {"ok": False, "error": "the prompt is empty"}
+    agent = agent or default_agent()
+    if agent not in ("claude", "opencode"):
+        return {"ok": False, "error": "agent is claude or opencode"}
+    where = Path(folder or "~/work").expanduser()
+    if not where.is_dir():
+        if folder:
+            return {"ok": False, "error": f"no folder {folder}"}
+        where = Path.home()
+    tab = " ".join(TAB_NAME.sub(" ", name or "chat bot").split())[:30] or "chat bot"
+    words = cron.prompt_arg(Path(cfg.home), "mcp-remote", prompt)
+    if agent == "opencode":
+        command = (f"{cron.OPENCODE_WEB}AGENT_TOWER_TITLE={shlex.quote(tab)} agent-tower opencode"
+                   f"{cron.opencode_model(model)} --prompt {words}")
+    else:
+        command = "claude" + (f" --model {shlex.quote(model)}" if model else "") + f" -n {shlex.quote(tab)} {words}"
+    try:
+        session = os.environ.get("TOWER_SESSION") or _tmux("display-message", "-p", "#{session_name}").strip() or "main"
+        out = _tmux("new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", f"={session}:", "-n", tab,
+                    "-c", str(where)).strip()
+        window, _, pane = out.partition("\t")
+        _tmux("send-keys", "-t", pane, "-l", command)
+        _tmux("send-keys", "-t", pane, "Enter")
+    except (subprocess.SubprocessError, OSError) as error:
+        return {"ok": False, "error": f"the tab could not open: {error}"}
+    return {"ok": True, "tab": tab, "agent": agent, "folder": str(where), "window": window, "pane": pane,
+            "next": "Its session shows in `sessions` under this name within a few seconds."}
+
+
+def _tmux(*args: str) -> str:
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, check=True, timeout=10).stdout
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+class Gate:
+    """ASGI in front of the MCP app: the token, the mode, the client's name."""
+
+    def __init__(self, app, home: Path):
+        self.app, self.home = app, Path(home)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
+        st = settings(self.home)
+        given = headers.get("authorization", "")
+        given = given[7:].strip() if given[:7].lower() == "bearer " else ""
+        if st["mode"] == "off":
+            return await _refuse(send, 503, "The Tower's MCP is off (Tower control → MCP).")
+        if not given or not hmac.compare_digest(given.encode(), st["token"].encode()):
+            return await _refuse(send, 401, "Send the token from Tower control → MCP: Authorization: Bearer <token>.")
+        _client.set(client_name(headers, (scope.get("query_string") or b"").decode("latin-1")))
+        return await self.app(scope, receive, send)
+
+
+async def _refuse(send, status: int, text: str) -> None:
+    body = json.dumps({"error": text}).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+        *([(b"www-authenticate", b'Bearer realm="agent-tower"')] if status == 401 else [])]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def app(cfg):
+    from mcp.server.transport_security import TransportSecuritySettings
+    server = build(cfg)
+    # Caddy (and Tailscale or the container's port) sit in front and the token is checked here: no Host check.
+    inner = server.streamable_http_app(streamable_http_path=PATH, stateless_http=True, json_response=True,
+                                       transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+    return Gate(inner, Path(cfg.home))
+
+
+def listening(path: Path | None = None) -> bool:
+    path = path or socket_path()
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(1)
+        try:
+            s.connect(str(path))
+            return True
+        except OSError:
+            return False
+
+
+def serve(cfg, path: Path | None = None) -> None:
+    """Serve on the socket until the process ends (raises when it can't)."""
+    import uvicorn
+    path = path or socket_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not listening(path):
+        path.unlink()
+    sock = socket.socket(socket.AF_UNIX)
+    sock.bind(str(path))
+    os.chmod(path, 0o600)
+    server = uvicorn.Server(uvicorn.Config(app(cfg), log_level="warning", lifespan="on", access_log=False))
+    log.info("remote MCP on %s", path)
+    try:
+        server.run(sockets=[sock])
+    finally:
+        sock.close()
+
+
+def _hold_lock(home: Path):
+    f = open(Path(home) / LOCK_FILE, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
+def loop(cfg, stop: threading.Event | None = None) -> None:
+    """Hold the tower's lock when it is free and serve; again after a failure. Never raises."""
+    stop = stop or threading.Event()
+    lock = None
+    while not stop.is_set():
+        try:
+            lock = lock or _hold_lock(Path(cfg.home))
+            if lock is not None:
+                settings(Path(cfg.home))   # the token exists before the first client asks
+                serve(cfg)
+        except Exception:   # noqa: BLE001
+            log.exception("remote MCP stopped")
+        stop.wait(5 if lock is not None else 30)
+
+
+def start_background(cfg) -> threading.Thread | None:
+    """The home pane serves the remote MCP in a thread (one per tower: the first home pane holds the lock)."""
+    if os.environ.get("AGENT_TOWER_MCP_REMOTE") == "off":
+        return None
+    thread = threading.Thread(target=loop, args=(cfg,), name="mcp-remote", daemon=True)
+    thread.start()
+    return thread
+
+
+# ---------------------------------------------------------------- agent-tower mcp-remote
+
+
+def status(cfg) -> dict:
+    """For Tower control → MCP."""
+    home = Path(cfg.home)
+    st = settings(home)
+    if not TOOLS:
+        build(cfg)
+    return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH,
+            "running": listening(), "socket": str(socket_path()),
+            "tools": [{"name": n, "kind": k} for n, k in TOOLS.items()], "calls": calls(home)}
+
+
+def cli(cfg, args) -> int:
+    home = Path(cfg.home)
+    if args.action == "serve":
+        lock = _hold_lock(home)
+        if lock is None:
+            print("another process serves the remote MCP already (the home pane)")
+            return 1
+        settings(home)
+        serve(cfg)
+        return 0
+    if args.action == "mode":
+        out = set_mode(home, args.value or "")
+    elif args.action == "rotate":
+        out = rotate(home)
+    elif args.action == "calls":
+        out = {"ok": True, "calls": calls(home)}
+    else:
+        out = status(cfg)
+    print(json.dumps(out, indent=None if args.json else 1))
+    return 0 if out.get("ok", True) else 1
