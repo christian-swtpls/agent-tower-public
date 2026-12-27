@@ -258,14 +258,19 @@ def last_times(dag: str, run: str, params: str, began: float) -> dict[str, float
     return found
 
 
-def detail(home, dag: str, run: str) -> dict:
+def detail(home, dag: str, run: str, state: str | None = None) -> dict:
     """The run for the dock: every step with its state, its time and last time, in Dagu's order (what has not started is
-    still to come), and the question of the step that waits. A run that ended is kept in a file: it no longer changes."""
+    still to come), and the question of the step that waits. A run that ended is kept in a file: it no longer changes,
+    unless it is retried. A retry keeps the run's id, so `state` (what the watcher sees now) decides: a run that runs
+    again drops its file and is read from Dagu."""
     keep = Path(home) / "dagu-runs" / f"{hashlib.sha256(f'{dag}/{run}'.encode()).hexdigest()[:20]}.json"
-    try:
-        return json.loads(keep.read_text())
-    except (OSError, ValueError):
-        pass
+    if state is not None and state not in ENDED:
+        keep.unlink(missing_ok=True)
+    else:
+        try:
+            return json.loads(keep.read_text())
+        except (OSError, ValueError):
+            pass
     details = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"]
     nodes = details.get("nodes") or []
     began = min((_when(n.get("startedAt")) for n in nodes if n.get("startedAt")), default=0)
