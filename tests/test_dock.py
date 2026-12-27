@@ -356,6 +356,9 @@ def test_a_dagu_run_step_by_step_its_log_and_the_users_answer(conn, cfg, monkeyp
     dagu.detail(cfg.home, "deploy", "r1")
     asked = len(calls)
     assert dagu.detail(cfg.home, "deploy", "r1")["question"] is None and len(calls) == asked
+    assert dagu.detail(cfg.home, "deploy", "r1", "succeeded")["question"] is None and len(calls) == asked
+    now["statusLabel"] = now["nodes"][2]["statusLabel"] = "running"   # retried: same run id, it runs again
+    assert dagu.detail(cfg.home, "deploy", "r1", "running")["steps"][2]["state"] == "running" and len(calls) > asked
 
 
 def test_dagus_empty_answer_to_an_action_is_no_error(monkeypatch):

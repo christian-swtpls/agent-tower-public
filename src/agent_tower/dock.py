@@ -306,7 +306,7 @@ def _dagu(home: Path, key: str) -> list[dict]:
                "ended": r["state"] in dagu.ENDED, "steps": [], "question": None}
         if r["run"]:
             try:   # the run step by step: Dagu restarts or is busy, and the row says what the watcher last saw
-                row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"]).items() if k in ("steps", "question")})
+                row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"], r["state"]).items() if k in ("steps", "question")})
             except (OSError, ValueError, KeyError):
                 pass
         out.append(row)
@@ -642,7 +642,7 @@ def dagu_act(conn: sqlite3.Connection, home: Path, key: str, action: dict) -> di
     if not row["run"]:
         return {"ok": False, "text": "This workflow has no run yet."}
     try:
-        steps = dagu.detail(home, row["dag"], row["run"])
+        steps = dagu.detail(home, row["dag"], row["run"], row["state"])
         if what == "log":
             step = next((x for x in steps["steps"] if x["name"] == action.get("step")), None)
             if step is None:
