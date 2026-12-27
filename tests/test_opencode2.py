@@ -302,6 +302,8 @@ def test_the_page_lets_its_tab_in_and_shares_the_big_files():
     # The Tower's dock plugin is trusted for this page's address and these files, without OpenCode's dialog.
     want = hashlib.sha256(b"init.js\0x\0plugin.toml\0y\0").hexdigest()
     assert f'location.origin + "/apps/{out["port"]}/agent-tower-dock", "{want}")' in out["darkJs"]
+    # OpenCode's sound effects start off in a browser that has no OpenCode settings yet, and never override a choice.
+    assert 'if (!localStorage.getItem(k))' in out["darkJs"] and '\\"agentEnabled\\":false' in out["darkJs"]
 
 
 def test_a_new_tab_tries_a_fresh_server_when_the_first_never_answers(monkeypatch, tmp_path):

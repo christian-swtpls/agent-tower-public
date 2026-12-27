@@ -100,6 +100,11 @@ const GUI_NAME = (() => {
 })()
 const trustScript = (prefix, hash) => `try { localStorage.setItem("rune.plugin_trust:srv:" + location.origin + ${JSON.stringify(`${prefix}/${GUI_NAME}`)}, ${JSON.stringify(hash)}) } catch {}\n`
 
+// OpenCode's web page plays sound effects (agent done, permission, question, error, interface clicks); the owner wants
+// them off (2026-12-26). OpenCode keeps its settings per browser in `opencode.global.dat:settings.v3` (checked on
+// 2.6.7); a browser that has none yet starts with every sound off. Once settings exist, the user's own choice stands.
+const QUIET = `try { const k = "opencode.global.dat:settings.v3"; if (!localStorage.getItem(k)) localStorage.setItem(k, ${JSON.stringify(JSON.stringify({ sounds: { agentEnabled: false, permissionsEnabled: false, questionsEnabled: false, errorsEnabled: false, interfaceEnabled: false } }))}) } catch {}\n`
+
 async function guiHash(ask) {
   if (!GUI_NAME) return null
   try {
@@ -214,7 +219,7 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
     if (at === "/__tower/dark.js") {
       const hash = await guiHash(ask)
       return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" })
-        .end(DARK + (hash ? trustScript(prefix, hash) : ""))
+        .end(DARK + QUIET + (hash ? trustScript(prefix, hash) : ""))
     }
     if (req.method === "GET" && at === "/") return page(path, headers, res)
     const up = request({ hostname: upstream.hostname, port: upstream.port, method: req.method, path, headers }, (answer) => {
