@@ -1244,8 +1244,25 @@ VOICE_ACTIONS = ("send", "allow", "deny", "interrupt")
 VOICE_MAX = 4000
 PERMISSION_OPEN = re.compile(r"Do you want to")   # Claude's permission dialog
 PERMISSION_YES = re.compile(r"❯\s*1\.\s*Yes\b")   # ... with the cursor on its first option, "1. Yes"
-BUSY = re.compile(r"esc to interrupt", re.IGNORECASE)
+# Mid-turn: Claude and Codex say "esc to interrupt", OpenCode 2's terminal "esc interrupt" ("esc again to interrupt"
+# once armed: it stops on the second Esc).
+BUSY = re.compile(r"esc (?:again )?(?:to )?interrupt", re.IGNORECASE)
 VOICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# The Tower's plugin inside opencode takes a message from this pane option and sends it to the tab's session once that
+# is idle (agent_tower.tabs.hand_to_opencode, opencode_plugin.js takeMessage); @opencode_takes_messages says it can.
+OPENCODE_MESSAGE = "@opencode_message"
+OPENCODE_TAKES = "@opencode_takes_messages"
+
+
+def hand_to_opencode(pane, text):
+    """`text` for the plugin in `pane` to send, without waiting for it: an OpenCode page's tab has no input box in
+    its terminal the user sees, and a busy session gets it after the turn, as OpenCode queues a prompt.
+    Returns why it was refused, or None."""
+    if '"text"' in run_tmux("show-options", "-pqv", "-t", pane, OPENCODE_MESSAGE):
+        return "A message to this tab is still waiting: try again in a moment."
+    # ASCII (json.dumps escapes the rest): tmux replaces other characters when its client has no UTF-8 locale.
+    run_tmux("set-option", "-p", "-t", pane, OPENCODE_MESSAGE, json.dumps({"id": secrets.token_hex(16), "text": text}))
+    return None
 
 
 def voice_input(address, payload):
@@ -1277,6 +1294,8 @@ def voice_input(address, payload):
     if kind == "send":
         if question:
             return "A permission question is open: say yes or no first."
+        if agent == "opencode" and run_tmux("show-options", "-pqv", "-t", pane, OPENCODE_TAKES).strip():
+            return hand_to_opencode(pane, text)
         run_tmux("send-keys", "-t", pane, "-l", text)
         time.sleep(0.4)   # let the agent take the text in (a long one arrives as a paste) before Enter
         run_tmux("send-keys", "-t", pane, "Enter")
@@ -1291,6 +1310,9 @@ def voice_input(address, payload):
         if not BUSY.search(screen):
             return "Nothing is running in this tab."
         run_tmux("send-keys", "-t", pane, "Escape")
+        if agent == "opencode":   # the first Esc only arms it
+            time.sleep(0.2)
+            run_tmux("send-keys", "-t", pane, "Escape")
     return None
 
 
