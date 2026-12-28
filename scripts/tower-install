@@ -324,8 +324,8 @@ summary() {
     echo "  Page on your tailnet:  https://$TS_HOST  (no password: your Tailscale login${LOGINS:+, one of: $LOGINS})"
     [ "$PUBLIC" = on ] && cat <<EOF
   MCP for Claude:        https://$TS_HOST/mcp
-                         claude.ai or the Claude app → Settings → Connectors → Add custom connector, paste it, Connect,
-                         then approve the same code in the tower: Tower control → MCP.
+                         Tower control → MCP → "Claude app and claude.ai": scan its QR code (or Add to Claude), then
+                         Add, Connect, and Allow on the tower's page (signed in by Tailscale).
 EOF
   fi
   cat <<EOF
@@ -337,6 +337,7 @@ EOF
 # -------------------------------------------------------------------------------------------------------------- options
 TAILSCALE_OPT="" PUBLIC_OPT="" LOGINS_OPT="" AUTHKEY=${TS_AUTHKEY:-} TS_NAME_OPT="" PORT_OPT="" SEED=""
 CONTAINER="" NO_START=0 PURGE=0 IMAGE_OPT="" ARGS=()
+TSD=/home/user/.local/share/tower-tailscale   # an in-container node's folder (agent-tower mcp-remote node setup)
 while [ $# -gt 0 ]; do
   case "$1" in
     --tailscale) TAILSCALE_OPT=on ;;
@@ -460,11 +461,34 @@ case "$cmd" in
       | grep -vxF -e "$img_env" | grep -E '^[A-Z_][A-Z0-9_]*=' | grep -vE '^(TOWER_AUTH|TOWER_LOGINS|TOWER_BROWSE_PORT|PATH|HOME|HOSTNAME)=' || true)
     # The relay's port, the same outside and in (19988 unless it was moved).
     BROWSE_PORT=$($DOCKER port "$c" 2>/dev/null | sed -n 's|^\(199[0-9][0-9]\)/tcp.*|\1|p' | head -1) || true
+    # A Tailscale node inside the old container (`agent-tower mcp-remote node setup`, the stopgap before the sidecar):
+    # the sidecar takes over its state, so the node keeps its name, address and tag (no auth key), and Claude's
+    # connectors, which are tied to that address, keep working.
+    inner=$($DOCKER exec "$c" "$TSD/bin/tailscale" "--socket=$TSD/tailscaled.sock" status --json --peers=false 2>/dev/null \
+      | grep -o '"DNSName": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/; s/\.$//' || true)
+    if [ -n "$inner" ]; then
+      [ "$NO_START" = 1 ] && die "$c runs its own Tailscale node ($inner): adopt it without --no-start, so the node moves into its sidecar in one go"
+      $DOCKER volume inspect "tower-$name-ts" >/dev/null 2>&1 && die "the volume tower-$name-ts exists already: remove it, or adopt under another name"
+      say "$c runs its own Tailscale node $inner: the sidecar takes it over (same address, Claude's connectors keep working)"
+      TAILSCALE_OPT=on TS_NAME_OPT=${TS_NAME_OPT:-${inner%%.*}}
+      $DOCKER exec "$c" agent-tower mcp-remote status --json 2>/dev/null | grep -q '"public_url": *"https://' && PUBLIC_OPT=on
+    fi
     mkdir -p "$DIR/env"; chmod 700 "$DIR/env"
     env="$DIR/env/$name.env"
     [ -f "$env" ] && die "$env exists already"
     (umask 077; { echo "# Settings for the tower '$name', taken over from the container $c."; printf '%s\n' "$own_env"; } > "$env")
     ask_yn "Stop and remove the container $c now (its volume $VOLUME stays)?" y || die "stopped; nothing changed but $env"
+    if [ -n "$inner" ]; then
+      # Stopped first: one node must never run twice. Its state goes to the sidecar's volume; in the tower's volume the
+      # start.d link goes, so the tower doesn't start the old node again (the state stays there as state.in-sidecar).
+      $DOCKER stop "$c" >/dev/null
+      $DOCKER volume create "tower-$name-ts" >/dev/null
+      $DOCKER run --rm --user 0 --entrypoint sh -v "$VOLUME:/home/user" -v "tower-$name-ts:/ts" \
+        "$($DOCKER inspect -f '{{.Image}}' "$c")" -c \
+        "cp -a $TSD/state/. /ts/ && rm -f /home/user/.config/agent-tower/start.d/10-tailscale && mv $TSD/state $TSD/state.in-sidecar" \
+        || die "couldn't move the node's state into tower-$name-ts ($c is only stopped: docker start $c brings it back)"
+      say "moved the node $inner into the volume tower-$name-ts"
+    fi
     new_tower "$name"
     if [ "$NO_START" = 0 ]; then
       $DOCKER rm -f "$c" >/dev/null

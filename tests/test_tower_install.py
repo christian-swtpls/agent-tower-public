@@ -26,7 +26,11 @@ case "$*" in
   "inspect -f {{range .Config.Env}}"*) printf 'PATH=/x\nHOME=/home/user\nTOWER_PORT=8080\nTOWER_AUTH=none\nTOWER_PASSWORD=old-secret\nGH_TOKEN=gho_x\n' ;;
   "port "*" 8080/tcp") echo 127.0.0.1:8085 ;;
   "port "*) printf '8080/tcp -> 127.0.0.1:8085\n19990/tcp -> 127.0.0.1:19990\n' ;;
-  "volume inspect "*) exit 1 ;;
+  "volume inspect "*) [ -f "$FAKE_LOG.vol" ] || exit 1 ;;
+  "volume create "*) touch "$FAKE_LOG.vol" ;;
+  "exec "*"/tower-tailscale/bin/tailscale "*"status --json --peers=false") [ -n "${FAKE_INNER:-}" ] && printf '{"Self": {"DNSName": "%s."}}\n' "$FAKE_INNER" ;;
+  "exec "*"mcp-remote status --json") [ -n "${FAKE_PUBLIC:-}" ] && echo '{"public_url": "https://x"}' ;;
+  "compose "*"exec -T "*"-ts tailscale status --json --peers=false") printf '{"Self": {"DNSName": "%s.", "Tags": ["tag:tower"], "CapMap": {"https": null}}}\n' "${FAKE_INNER:-work.t.ts.net}" ;;
 esac
 exit 0
 """
@@ -238,3 +242,29 @@ def test_the_image_ships_the_installer():
     assert "COPY scripts/tower-install /opt/agent-tower/tower-install" in (ROOT / "docker/Dockerfile").read_text()
     entry = (ROOT / "docker/entrypoint.sh").read_text()
     assert 'if [ "${1:-}" = installer ]; then exec cat /opt/agent-tower/tower-install; fi' in entry
+
+
+def test_adopt_moves_a_node_inside_the_container_into_its_sidecar_with_the_same_name(run, tmp_path):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "curl").write_text("#!/bin/sh\necho 401\n")   # the page answers: the tower is up
+    (stubs / "curl").chmod(0o755)
+    run("adopt", "work", FAKE_PS="agent-tower-work-1 agent-tower", FAKE_INNER="research.t.ts.net",
+        PATH=f"{stubs}:{os.environ['PATH']}")
+    c = conf(run.dir, "work")
+    assert c["TAILSCALE"] == "on" and c["TS_NAME"] == "research" and c["PUBLIC"] == "off"
+    log = run.log.read_text().splitlines()
+    stop = log.index("stop agent-tower-work-1")
+    move = next(i for i, line in enumerate(log) if line.startswith("run --rm --user 0"))
+    assert stop < move < log.index("rm -f agent-tower-work-1")
+    assert "-v old_work-home:/home/user -v tower-work-ts:/ts" in log[move]
+    assert "rm -f /home/user/.config/agent-tower/start.d/10-tailscale" in log[move] and "state.in-sidecar" in log[move]
+    assert "TS_HOSTNAME: research" in (run.dir / "compose.yaml").read_text()
+    assert not any("TS_AUTHKEY" in line for line in log)   # its state is the login: no key asked
+
+
+def test_adopt_with_a_node_inside_refuses_no_start(run):
+    r = run("adopt", "work", "--no-start", FAKE_PS="agent-tower-work-1 agent-tower", FAKE_INNER="research.t.ts.net",
+            ok=False)
+    assert "without --no-start" in r.stderr + r.stdout
+    assert "stop agent-tower-work-1" not in run.log.read_text()
