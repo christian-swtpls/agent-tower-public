@@ -340,6 +340,21 @@ def test_a_form_posted_from_another_site_is_refused(cfg, public, monkeypatch):
     _, _, rid = start_sign_in(c)
     r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET | {"Origin": "https://evil.example"})
     assert r.status_code == 403
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
+def test_chrome_posting_origin_null_from_the_page_itself_is_fine(cfg, public, monkeypatch):
+    """What Chrome sent on a real phone when the page had Referrer-Policy: no-referrer."""
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=TAILNET)
+    assert page.headers["referrer-policy"] == "same-origin"
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(CALLBACK)
 
 
 def test_tower_control_gets_the_add_to_claude_link_and_its_qr(cfg, public):

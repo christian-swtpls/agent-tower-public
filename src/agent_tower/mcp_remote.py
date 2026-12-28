@@ -442,15 +442,21 @@ def build(cfg):
         rid = request.query_params.get("id", "")
         who = mcp_oauth.tailnet_visitor(request.headers)
         ask = who and rid and mcp_oauth.request(home, rid)
-        if ask:
-            return HTMLResponse(mcp_oauth.allow_page(rid, ask["client"], who, settings(home)["mode"]), headers=page_headers)
+        if ask:   # same-origin referrers, so the form's POST carries a real Origin (no-referrer makes it "null")
+            return HTMLResponse(mcp_oauth.allow_page(rid, ask["client"], who, settings(home)["mode"]),
+                                headers=page_headers | {"Referrer-Policy": "same-origin"})
         return HTMLResponse(mcp_oauth.PAGE, headers=page_headers)
 
     @server.custom_route(PATH + "/approve/decide", methods=["POST"])
     async def approve_decide(request):
         who = mcp_oauth.tailnet_visitor(request.headers)
-        origin = request.headers.get("origin")
-        if not who or (origin and origin.rstrip("/") != issuer(cfg)):
+        # Only this tower's own page may post here: the Origin is ours, or (an older page, a privacy setting) "null"
+        # while the browser itself says the request came from the same origin.
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        site = request.headers.get("sec-fetch-site")
+        same = (not origin or origin == issuer(cfg) or (origin == "null" and site == "same-origin")) \
+            and site in (None, "same-origin")
+        if not who or not same:
             return HTMLResponse("<h1>Not allowed here</h1><p>Approve this sign-in in Tower control → MCP.</p>",
                                 status_code=403, headers=page_headers)
         form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
