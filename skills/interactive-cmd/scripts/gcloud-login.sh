@@ -59,6 +59,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 case "$HOURS" in ''|*[!0-9]*) echo "$NAME: --reauth-hours takes whole hours" >&2; exit 2 ;; esac
+HOURS=$((10#$HOURS))   # "08" would be octal (an expansion error) in the arithmetic below
 
 CDP="${TOWER_CDP:-http://127.0.0.1:9222}"
 TIMEOUT="${TOWER_GCLOUD_LOGIN_TIMEOUT:-600}"
@@ -122,7 +123,10 @@ unask() { [ -n "${TMUX_PANE:-}" ] && tmux set-option -pu -t "$TMUX_PANE" @needs_
 
 urlencode() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 
+# A check must never go on into a sign-in. An expansion error inside check() makes bash drop the whole command it
+# is part of and go on with the next one, hence the second line.
 if [ "$MODE" = check ]; then check; exit $?; fi
+[ "$MODE" = check ] && exit 1
 if [ "$MODE" = login ]; then
   check; rc=$?
   [ "$rc" = 0 ] && exit 0
@@ -252,7 +256,7 @@ HTML
   if [ -z "$qr" ]; then kill "$pid2" 2>/dev/null; pid2=""; exec 3>&-; fi
 fi
 
-if [ "$qr" = tower ]; then ask "Google sign-in: scan the QR in the sign-in panel${tab:+ or click Allow in the 🌐 Chrome tab}"
+if [ "$qr" = tower ]; then ask "Google sign-in: scan the QR beside this tab${tab:+ or click Allow in the 🌐 Chrome tab}"
 elif [ -n "$tab" ] && [ -n "$qr" ]; then ask "Google sign-in: click Allow in the 🌐 Chrome tab, or scan its QR and paste the code here"
 elif [ -n "$tab" ]; then ask "Google sign-in: click Allow in the 🌐 Chrome tab"
 elif [ -n "$qr" ]; then ask "Google sign-in: scan the QR in the 🌐 Chrome tab, paste the code here"
