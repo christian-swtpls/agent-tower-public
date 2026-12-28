@@ -125,6 +125,23 @@ await event("session.execution.succeeded", { sessionID: "ses_c" })
     assert [t["description"] for t in out["sent"][3]["background_tasks"]] == ["Run echo"]
 
 
+def test_a_subagent_that_ends_its_turn_while_its_shell_runs_stays_in_the_background():
+    # The subagent waits on its test run to wake it: OpenCode lists only the shell, owned by the subagent. The tab said
+    # "finished" while OpenCode still showed the subagent running.
+    out = run(START + """
+await hooks.prompt({ sessionID: "ses_r", prompt: { text: "go" } })
+await event("session.created", { sessionID: "ses_c", parentID: "ses_r", agent: "general", title: "Run tests", location: { directory: "/w" } })
+await hooks["experimental.idle"]({ sessionID: "ses_c", background: [{ kind: "shell", sessionID: "ses_c", shellID: "sh_1", command: "pytest" }] })
+await event("session.execution.succeeded", { sessionID: "ses_c" })
+await hooks["experimental.idle"]({ sessionID: "ses_r", background: [{ kind: "shell", sessionID: "ses_c", shellID: "sh_1", command: "pytest" }, { kind: "shell", sessionID: "ses_x", shellID: "sh_2", command: "other" }] })
+await event("session.execution.succeeded", { sessionID: "ses_r" })
+""")
+    stop_c = next(p for p in out["sent"] if p["hook_event_name"] == "SubagentStop")
+    stop_r = next(p for p in out["sent"] if p["hook_event_name"] == "Stop")
+    assert [(t["id"], t["command"]) for t in stop_c["background_tasks"]] == [("sh_1", "pytest")]
+    assert [t["id"] for t in stop_r["background_tasks"]] == ["sh_1"]   # not another session's shell
+
+
 def test_a_failure_is_said_an_interrupt_is_one_and_another_folder_is_not_ours():
     out = run(START + """
 await event("session.created", { sessionID: "ses_other", location: { directory: "/else" } }, "/else")

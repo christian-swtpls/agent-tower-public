@@ -104,10 +104,16 @@ async function connect(ctx, tower) {
       { message: { role: "user" }, parts: [{ type: "text", text: e.prompt?.text ?? "" }] })
   })
   // What still runs when the session goes idle: the tab says so instead of "finished".
+  // OpenCode lists the work of the session and of its subagents. A running subagent stands for its own work; one whose
+  // turn ended while its shell runs on (it waits to be woken) has no entry of its own: its shell is listed instead, so
+  // the Tower keeps that subagent, and the session, as background rather than finished.
   await ctx.session.hook("experimental.idle", (e) => {
-    tower.background.set(e.sessionID, (e.background ?? []).filter((w) => w.sessionID === e.sessionID).map((w) => ({
+    const all = e.background ?? []
+    const running = new Set(all.filter((w) => w.kind === "subagent").map((w) => w.childSessionID))
+    tower.background.set(e.sessionID, all.filter((w) => w.sessionID === e.sessionID
+      || (!running.has(w.sessionID) && tower.within(w.sessionID, e.sessionID))).map((w) => ({
       id: w.childSessionID ?? w.shellID ?? w.jobID ?? w.path, type: w.kind === "shell" ? "shell" : w.kind,
-      status: "running", description: w.description ?? w.command ?? w.kind })))
+      status: "running", description: w.description ?? w.command ?? w.kind, ...(w.command ? { command: w.command } : {}) })))
   })
   await ctx.session.hook("context", async (e) => {
     const system = []

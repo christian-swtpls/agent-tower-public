@@ -385,6 +385,15 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
     for (let i = 0; i < 20 && parents.get(id); i++) id = parents.get(id)
     return id
   }
+  // Is `sid` a subagent (at any depth) of `ancestor`?
+  const within = (sid, ancestor) => {
+    let id = sid
+    for (let i = 0; i < 20 && parents.get(id); i++) {
+      id = parents.get(id)
+      if (id === ancestor) return true
+    }
+    return false
+  }
 
   // Sessions another tab shows (its pane's @opencode_session, set by opencode2.py): a session can run on this server
   // without being this tab's, when this tab's agent prompts it (tools.opencode.session.prompt) or an automation of it
@@ -703,7 +712,9 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
         if (!parents.get(sid)) asking.delete(sid)
         const last = clip(lastText.get(sid), 1500)
         if (parents.get(sid)) {
-          send("SubagentStop", sid, { last_assistant_message: last })
+          // A subagent that ends its turn while its shell runs on is not done: the shell wakes it (store.py keeps it)
+          const running = background.get(sid)
+          send("SubagentStop", sid, { last_assistant_message: last, ...(running?.length ? { background_tasks: running } : {}) })
           if (claude) {
             const call = childCall.get(sid)   // the subagent handed back: its call no longer runs in the background
             if (call) record(rootOf(sid), { type: "system", subtype: "task-notification",
@@ -740,6 +751,7 @@ function createTower({ run = makeRunner(), guard = makeRunner(BIN, process.env, 
 
   return {
     rootOf,
+    within,
     context,
     refreshClaims,
     takeTitle,
@@ -915,7 +927,7 @@ let page = null
 export const AgentTower = async (input) => {
   const claude = makeClaudeHooks()
   if (claude && !instances) pruneTranscripts(claude.transcripts)
-  const { context, rootOf, refreshClaims, flush, takeTitle, takeMessage, resume, background, ...hooks } = createTower({ client: input?.client,
+  const { context, rootOf, within, refreshClaims, flush, takeTitle, takeMessage, resume, background, ...hooks } = createTower({ client: input?.client,
     directory: input?.directory, shown, claude })
   shown.directory ||= input?.directory ?? ""
   if (!page) page = startPage({ serverUrl: input?.serverUrl, shown })
