@@ -872,7 +872,8 @@
   function mcpSection() {
     const st = info.mcp
     if (!st) return h('div', {}, pending('mcp'))
-    const url = location.origin + (st.path || '/mcp')
+    // One address: the public one once there is one (it reaches every client), else this page's own.
+    const url = st.connector_url || (location.origin + (st.path || '/mcp'))
     const masked = st.token.slice(0, 8) + '•'.repeat(12)
     const shown = mcpShowToken ? st.token : masked
     const clients = mcpClients(url, shown, st.token)
@@ -912,7 +913,9 @@
       client.code ? h('pre', { class: 'tc-mcp-code' }, client.code) : null,
       client.code ? h('div', {}, button('Copy' + copied('config'), () => copyText(client.real(st.token), 'config'), 'tc-small'),
         mcpShowToken ? null : h('span', { class: 'tc-muted' }, ' · copies it with the token')) : null,
-      h('p', { class: 'tc-muted tc-sub-line' }, 'The computer needs to reach this page\'s address (the same network or tailnet you open it from).'))
+      h('p', { class: 'tc-muted tc-sub-line' }, st.connector_url
+        ? 'This is the tower\'s public address: it works from any computer, with the token.'
+        : 'The computer needs to reach this page\'s address (the same network or tailnet you open it from).'))
     const kinds = [['read', 'Read'], ['act', 'Act']]
     const tools = card('Tools', st.mode === 'read' ? 'read only: the act tools refuse' : null,
       kinds.map(([kind, label]) => h('div', { class: 'tc-mcp-tools' + (kind === 'act' && st.mode !== 'act' ? ' tc-mcp-refused' : '') },
@@ -963,17 +966,25 @@
     const grants = st.grants || []
     return card('Claude app and claude.ai', null,
       h('p', { class: 'tc-muted tc-mcp-lead' }, 'Claude\'s connectors, and so the Claude app on your phone, reach the tower from Anthropic\'s cloud: ',
-        'they need a public https address on port 443, and sign in with OAuth. You approve each new connection here.'),
+        'they need a public https address on port 443, and sign in with OAuth. Your Tailscale login is the sign-in: ',
+        'nobody else gets past it.'),
       h('dl', { class: 'tc-dl' }, h('dt', {}, st.public_url ? 'Connector URL' : 'Public address'), h('dd', {}, address,
         st.public_url ? null : h('div', { class: 'tc-muted tc-sub-line' }, 'The address that reaches this tower\'s /mcp from the internet (Tailscale Funnel). Only /mcp and its sign-in answer there.'))),
-      st.public_url ? h('ol', { class: 'tc-mcp-steps' },
-        h('li', {}, 'On claude.ai (computer or phone browser): Settings → Connectors → Add custom connector. Name it Agent Tower, paste the connector URL, Add.'),
-        h('li', {}, 'Press Connect. The page shows a code; approve that code here (you also get a notification).'),
-        h('li', {}, 'Done: the tower is in the Claude app on your phone too (+ → Connectors).')) : null,
+      st.add_link ? h('div', { class: 'tc-mcp-addclaude' },
+        st.add_qr ? h('img', { class: 'tc-mcp-qr', alt: 'QR code: add this tower to Claude',
+          src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(st.add_qr) }) : null,
+        h('div', {},
+          h('a', { class: 'tc-btn tc-mcp-add', href: st.add_link, target: '_blank', rel: 'noopener' }, 'Add to Claude'),
+          h('ol', { class: 'tc-mcp-steps' },
+            h('li', {}, 'Scan the code with your phone\'s camera, or press Add to Claude here. Claude opens with the tower filled in (rename it if you like): Add.'),
+            h('li', {}, 'Press Connect. With Tailscale on, the tower asks "Allow?" right there: tap Allow.',
+              ' Without Tailscale it shows a code instead: approve that code here.'),
+            h('li', {}, 'Done: the tower is in Claude on the web, on the desktop and in the phone app.')))) : null,
       h('h3', { class: 'tc-subhead' }, 'Connected'),
       grants.length ? h('table', { class: 'tc-rows' }, h('tbody', {}, grants.map(g => h('tr', {},
         h('td', {}, h('b', {}, g.client)),
-        h('td', { class: 'tc-muted' }, `approved ${ago(g.approved)}`, g.seen ? ` · last used ${ago(g.seen)}` : ' · not used yet'),
+        h('td', { class: 'tc-muted' }, `approved ${ago(g.approved)}`, g.by ? ` by ${g.by}` : '',
+          g.seen ? ` · last used ${ago(g.seen)}` : ' · waiting for Claude (it can take a minute)'),
         h('td', {}, button(mcpBusy === 'mcp-revoke' + g.id ? 'Revoking…' : 'Revoke', mcpBusy ? null : () => {
           if (window.confirm(`Revoke ${g.client}? It has to sign in and be approved again.`)) mcpAction({ action: 'mcp-revoke', value: g.id })
         }, 'tc-small'))))))

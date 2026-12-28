@@ -165,5 +165,14 @@ fi
   done
 ) &
 
+# Your own start-up commands, e.g. a Tailscale node run inside the container for the public MCP (docs/remote-mcp.md):
+# every executable file in ~/.config/agent-tower/start.d runs once per container start, in the background, in name
+# order, its output appended to ~/.local/share/agent-tower/start.d.log. A failing one stops nothing else.
+for hook in "$HOME/.config/agent-tower/start.d"/*; do
+  [ -f "$hook" ] && [ -x "$hook" ] || continue
+  log "start.d: $(basename "$hook")"
+  ( "$hook" >>"$HOME/.local/share/agent-tower/start.d.log" 2>&1 || log "start.d: $(basename "$hook") failed ($?)" ) &
+done
+
 log "agent-tower is up on port ${TOWER_PORT:-8080} (session $session)"
 exec "$app/run-forever.sh" caddy "$app/svc.sh" caddy

@@ -49,10 +49,27 @@ accepted on the same endpoint.
 
 1. Give the tower a public address: its Tailscale node with Funnel, `./tower-install public <tower> on` on the host
    ([install.md](install.md#public-mcp-for-claude)). That sets it in the tower too (`agent-tower mcp-remote public https://…`).
-2. On claude.ai, go to Settings → Connectors → Add custom connector, and give it the connector URL (`<public address>/mcp`).
-3. Press Connect. The browser waits on `/mcp/approve`, which shows a code such as `K7P-4QX`, and the tower sends a push.
-4. In Tower control → MCP, check that the code matches and press Approve (`agent-tower mcp-remote approve ID`). Only
-   then is an authorization code made, and the page sends the browser back to Claude. Deny sends `access_denied`.
+2. In Tower control → MCP, scan the **Add to Claude** QR code with the phone (or press the button on a computer). It
+   is claude.ai's own link that opens Add custom connector with the name and URL filled in
+   (`claude.ai/customize/connectors?modal=add-custom-connector&connectorName=…&connectorUrl=…`); press Add.
+3. Press Connect. Claude sends the browser to `/mcp/approve`:
+   - **With Tailscale on** (the usual case: the tower's name resolves to its tailnet address), Tailscale tells the tower
+     who is visiting (`Tailscale-User-Login`), and the page itself asks "Allow?". One tap and the browser goes back to
+     Claude with the authorization code. Only a login in `TOWER_LOGINS` (any login when empty, as for the page) gets
+     this, only through the tower's own node (the request reaches Caddy from loopback), never through Funnel
+     (`Tailscale-Funnel-Request`, which Tailscale adds to every internet request and a client can't remove). The
+     connection then shows "by <login>" in Tower control.
+   - **Anyone else** sees a code such as `K7P-4QX`, and the tower sends a push. In Tower control → MCP, check that the
+     code matches and press Approve (`agent-tower mcp-remote approve ID`). Deny sends `access_denied`.
+   Your tailnet's policy needs nothing new for this: the page is on the same 443 your devices already reach.
+
+**A Tailscale node inside the container** (when the host has no `tower-install`): run `tailscaled
+--tun=userspace-networking` with its own `--statedir` and `--socket` under your home, `tailscale up
+--advertise-tags=tag:tower`, then publish only the MCP paths with `tailscale funnel --bg --set-path=<path>
+http://127.0.0.1:8080<path>` for `/mcp`, `/token`, `/revoke`, `/register`, `/authorize`,
+`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (never `/`). Put the script that
+starts tailscaled into `~/.config/agent-tower/start.d/` (executable): the container runs every file there once at each
+start, so the node comes back after a restart with its login and Funnel settings from its state directory.
 
 The connector then shows in the Claude app on the phone. Tower control lists connections with when they were last used,
 and Revoke stops one at once.
@@ -60,8 +77,10 @@ and Revoke stops one at once.
 **Only /mcp goes public**: the container's Caddyfile answers 404 to every request that carries
 `Tailscale-Funnel-Request`, except the MCP and its OAuth paths. Tailscale sets that header on Funnel traffic and strips it
 from what clients send. ttyd's own `GET /token` stays the terminal's; OAuth's token endpoint is `POST /token`.
-Approvals happen in Tower control, which only the owner reaches. An agent driving the tower's Chrome could in principle
-click Approve, so a passkey approval (confirm.py) would close that.
+Approvals happen on the page over the tailnet or in Tower control: both only for whoever may open the tower's page.
+An agent in the tower runs as the same user and could in principle click Approve in the tower's Chrome, or send a
+request with a made-up Tailscale-User-Login from loopback; no sign-in inside the box changes that (only running the
+MCP server as another user would).
 
 ## Tools
 | Read | Act |

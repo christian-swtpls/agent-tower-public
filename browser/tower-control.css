@@ -577,3 +577,5 @@ div.tc-sub + div.tc-sub { margin-top: 14px; padding-top: 12px; border-top: 1px s
 .tc-mcp-public { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .tc-mcp-input { flex: 1; min-width: 240px; padding: 6px 10px; border-radius: 7px; border: 1px solid #3c424c; background: #0f1115; color: #e6e9ee; font: 13px ui-monospace, monospace; }
 .tc-mcp-steps { margin: 10px 0 4px; padding-left: 20px; color: #c9d1d9; font-size: 13px; line-height: 1.5; }
+.tc-mcp-addclaude { display: flex; gap: 16px; align-items: flex-start; margin: 10px 0 4px; flex-wrap: wrap; }
+.tc-mcp-qr { width: 168px; height: 168px; border-radius: 8px; image-rendering: pixelated; background: #fff; }
