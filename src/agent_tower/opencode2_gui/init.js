@@ -227,6 +227,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   for (const f of draftFields) f.Changed.Connect(() => changed.Fire())
   const BUSY = { staging: "Staging…", shortening: "Shortening…" }
+  // A Stage or Shorter the Tower took shows as the draft's state ("Staging…", then "Staged in Slack" or why not), so
+  // only a refusal keeps a note: a kept "Staging: the agent gets it…" outlived the stage (the agent rewrote the draft
+  // instead, and the panel still said it was on its way).
+  async function press(sid, d, action, field) {
+    const res = await act(sid, { panel: "drafts", action, id: d.id, text: field.Text() })
+    if (res.ok) dNote.delete(d.id)
+    else dNote.set(d.id, res.text || res.error || "The Tower did not take it.")
+    changed.Fire()
+  }
 
   function draftsView(sid, e) {
     const list = e?.data?.drafts ?? []
@@ -244,14 +253,15 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.field({ key: `df${d.id}`, w: "full", editor: field, multiline: true, readOnly: Boolean(BUSY[d.state]) }),
         ui.row(ROW, { wrap: true }, [
           ui.button({ key: `stage${d.id}`, text: "Stage", variant: "primary", size: "small", disabled: Boolean(BUSY[d.state]),
-            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "stage", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+            onPress: () => press(sid, d, "stage", field) }),
           ui.button({ key: `short${d.id}`, text: "Shorter", variant: "outline", size: "small", disabled: Boolean(BUSY[d.state]),
-            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "shorten", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+            onPress: () => press(sid, d, "shorten", field) }),
           ui.button({ key: `done${d.id}`, text: "Done", variant: "ghost", size: "small",
             onPress: () => simple(sid, "drafts", "done", d.id) }),
         ]),
         status ? ui.text(status, WEAK) : null,
-        d.link ? ui.markdown({ source: `[Open in Slack](${d.link})`, size: "small" }) : null,
+        // Open in Slack: the draft's conversation (its thread once staged), as the browser's panel offers it.
+        d.open_link ? ui.markdown({ source: `[${d.state === "staged" ? "Open draft in Slack" : "Open in Slack"}](${d.open_link})`, size: "small" }) : null,
         dNote.get(d.id) ? ui.text(dNote.get(d.id), WEAK) : null,
       ].filter(Boolean))
     }))
