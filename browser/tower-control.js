@@ -1009,7 +1009,7 @@
       h('h3', { class: 'tc-subhead' }, 'Connected'),
       grants.length ? h('table', { class: 'tc-rows' }, h('tbody', {}, grants.map(g => h('tr', {},
         h('td', {}, h('b', {}, g.client)),
-        h('td', { class: 'tc-muted' }, `approved ${ago(g.approved)}`, g.by ? ` by ${g.by}` : '',
+        h('td', { class: 'tc-muted tc-mcp-grant' }, `approved ${ago(g.approved)}`, g.by ? ` by ${g.by}` : '',
           g.seen ? ` · last used ${ago(g.seen)}` : ' · waiting for Claude (it can take a minute)'),
         h('td', {}, button(mcpBusy === 'mcp-revoke' + g.id ? 'Revoking…' : 'Revoke', mcpBusy ? null : () => {
           if (window.confirm(`Revoke ${g.client}? It has to sign in and be approved again.`)) mcpAction({ action: 'mcp-revoke', value: g.id })
