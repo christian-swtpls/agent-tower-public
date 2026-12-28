@@ -2451,12 +2451,12 @@ def tower_info(part):
 
 
 MCP_ACTIONS = {"mcp-mode": "mode", "mcp-rotate": "rotate", "mcp-public": "public", "mcp-approve": "approve",
-               "mcp-deny": "deny", "mcp-revoke": "revoke"}
+               "mcp-deny": "deny", "mcp-revoke": "revoke", "mcp-node": "node"}
 
 
 def tower_mcp(action, value=""):
     """Tower control → MCP (`agent-tower mcp-remote`): the mode (act, read, off), a new token, the public address for
-    Claude's connectors, a connector's sign-in approved or denied, a connection revoked."""
+    Claude's connectors, a connector's sign-in approved or denied, a connection revoked, a Tailscale node set up."""
     if action not in MCP_ACTIONS:
         return HTTPStatus.BAD_REQUEST, {"error": "Unknown action."}
     if action == "mcp-mode" and value not in ("act", "read", "off"):
@@ -2465,7 +2465,10 @@ def tower_mcp(action, value=""):
         return HTTPStatus.BAD_REQUEST, {"error": "Unknown id."}
     if action == "mcp-public" and value and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/mcp)?/?", value):
         return HTTPStatus.BAD_REQUEST, {"error": "An https address, e.g. https://tower-mcp.example.ts.net"}
-    args = [MCP_ACTIONS[action]] + ([] if action == "mcp-rotate" else [value])
+    if action == "mcp-node" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "A name of lowercase letters, digits and -, e.g. tower-mcp"}
+    args = ([MCP_ACTIONS[action]] + ([] if action == "mcp-rotate" else [value])) if action != "mcp-node" \
+        else ["node", "start", "--hostname", value]   # the setup runs on in the background; status shows it
     try:
         r = subprocess.run([TOWER, "mcp-remote", *args, "--json"], capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL)

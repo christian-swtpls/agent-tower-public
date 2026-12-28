@@ -63,13 +63,15 @@ accepted on the same endpoint.
      code matches and press Approve (`agent-tower mcp-remote approve ID`). Deny sends `access_denied`.
    Your tailnet's policy needs nothing new for this: the page is on the same 443 your devices already reach.
 
-**A Tailscale node inside the container** (when the host has no `tower-install`): run `tailscaled
---tun=userspace-networking` with its own `--statedir` and `--socket` under your home, `tailscale up
---advertise-tags=tag:tower`, then publish only the MCP paths with `tailscale funnel --bg --set-path=<path>
-http://127.0.0.1:8080<path>` for `/mcp`, `/token`, `/revoke`, `/register`, `/authorize`,
-`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (never `/`). Put the script that
-starts tailscaled into `~/.config/agent-tower/start.d/` (executable): the container runs every file there once at each
-start, so the node comes back after a restart with its login and Funnel settings from its state directory.
+**A Tailscale node inside the container** (when the host has no `tower-install`): Tower control → MCP → **Make
+reachable**, or `agent-tower mcp-remote node setup [--hostname NAME]` (`ts_node.py`). It downloads Tailscale
+(`TS_VERSION`, checked against its published sha256) into `~/.local/share/tower-tailscale`, starts `tailscaled
+--tun=userspace-networking` there, signs the node in with `tag:tower` (Tower control shows Tailscale's sign-in link as
+a QR code), checks the tag and the Funnel permission (and says what the tailnet policy lacks), publishes only `/mcp`,
+`/token`, `/revoke`, `/register`, `/authorize` and the two `/.well-known/oauth-…` paths (never `/`), sets the public
+address, and checks from the internet: `/` must be 404, or Funnel goes off at once. Its `start.sh` is linked into
+`~/.config/agent-tower/start.d/`, which the container runs at every start, so the node comes back after a restart.
+`node status` shows it, `node off` takes it off the internet.
 
 The connector then shows in the Claude app on the phone. Tower control lists connections with when they were last used,
 and Revoke stops one at once.

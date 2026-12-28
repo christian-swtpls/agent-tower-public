@@ -800,6 +800,8 @@
   let mcpBusy = ''
   let mcpCopied = ''
   let mcpPublicDraft = null   // the public address being typed (null: not editing)
+  let mcpNodeName = 'tower-mcp'   // the Tailscale node's name for "Make reachable"
+  let mcpNodePoll = 0             // a timer while the node's setup runs
   async function mcpAction(body) {
     mcpBusy = body.action === 'mcp-mode' ? body.mode : body.action + (body.value || '')
     draw()
@@ -931,14 +933,14 @@
         h('td', { class: 'tc-mcp-args', title: c.error || '' }, c.ok ? h('span', { class: 'tc-good' }, '✓') : h('span', { class: 'tc-bad-text' }, '✗ ', c.error || 'failed')),
         h('td', { class: 'tc-age' }, `${c.ms} ms`)))))
         : h('p', { class: 'tc-muted' }, 'No calls yet. Connect a client, then ask it what your sessions are doing.'))
-    return h('div', {}, mcpApprovals(st), h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools),
+    return h('div', {}, h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools),
       h('div', { class: 'tc-stack' }, connect, mcpPhone(st))), log)
   }
 
   // Claude's connectors (claude.ai, and the Claude app on the phone): a sign-in waits for the user's yes here.
   function mcpApprovals(st) {
     if (!st.pending?.length) return null
-    return h('section', { class: 'tc-card tc-mcp-approve' }, h('div', { class: 'tc-head' }, h('h2', {}, 'Approve a connection')),
+    return h('div', { class: 'tc-mcp-approve' }, h('h3', { class: 'tc-subhead' }, 'Approve a connection'),
       h('p', { class: 'tc-muted' }, 'Approve only if this is you connecting now and the code matches the one on your screen.'),
       st.pending.map(r => h('div', { class: 'tc-mcp-ask' },
         h('div', {}, h('b', {}, r.client), h('span', { class: 'tc-muted' }, ` wants to use your tower · ${ago(r.created)}`)),
@@ -964,10 +966,33 @@
         button('Copy' + (mcpCopied === 'connector' ? ' ✓' : ''), () => copyText(st.connector_url, 'connector'), 'tc-small'), ' ',
         button('Change', () => { mcpPublicDraft = st.public_url; draw() }, 'tc-small'))
     const grants = st.grants || []
+    const node = st.node
+    // The node's setup (agent-tower mcp-remote node setup) runs in the background: follow it every few seconds.
+    if (node?.running && !mcpNodePoll) mcpNodePoll = window.setTimeout(() => { mcpNodePoll = 0; loadInfo('mcp', true) }, 3000)
+    const qr = (svg, alt) => svg ? h('img', { class: 'tc-mcp-qr', alt, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }) : null
+    const nodeBox = node?.running
+      ? h('div', { class: 'tc-mcp-node' },
+        h('p', {}, node.login_url ? 'Sign in to Tailscale: scan this with your phone (or open the link) and approve the node. The setup goes on by itself.'
+          : 'Making the tower reachable…'),
+        node.login_url ? h('div', { class: 'tc-mcp-addclaude' }, qr(node.login_qr, 'QR code: Tailscale sign-in'),
+          h('a', { class: 'tc-btn tc-mcp-add', href: node.login_url, target: '_blank', rel: 'noopener' }, 'Sign in to Tailscale')) : null,
+        h('pre', { class: 'tc-mcp-code' }, (node.lines || []).join('\n')))
+      : !st.public_url ? h('div', { class: 'tc-mcp-node' },
+        h('p', { class: 'tc-muted' }, 'One button makes this tower reachable for Claude: its own Tailscale node, which publishes only the MCP ',
+          'and its sign-in (never the tower\'s page). You approve the node once in Tailscale.'),
+        h('div', { class: 'tc-mcp-public' },
+          h('input', { type: 'text', class: 'tc-mcp-input', 'data-field': 'mcp-node', value: mcpNodeName, title: 'The node\'s name: https://NAME.<tailnet>.ts.net',
+            oninput: e => { mcpNodeName = e.target.value } }),
+          button(mcpBusy.startsWith('mcp-node') ? 'Starting…' : 'Make reachable', mcpBusy ? null
+            : () => mcpAction({ action: 'mcp-node', value: (mcpNodeName || 'tower-mcp').trim().toLowerCase() }), 'tc-small')),
+        node && !node.done && node.lines?.length ? h('pre', { class: 'tc-mcp-code' }, node.lines.join('\n')) : null,
+        h('p', { class: 'tc-muted tc-sub-line' }, 'Or, if the tower already has a public address, enter it below.'))
+      : null
     return card('Claude app and claude.ai', null,
       h('p', { class: 'tc-muted tc-mcp-lead' }, 'Claude\'s connectors, and so the Claude app on your phone, reach the tower from Anthropic\'s cloud: ',
         'they need a public https address on port 443, and sign in with OAuth. Your Tailscale login is the sign-in: ',
         'nobody else gets past it.'),
+      nodeBox,
       h('dl', { class: 'tc-dl' }, h('dt', {}, st.public_url ? 'Connector URL' : 'Public address'), h('dd', {}, address,
         st.public_url ? null : h('div', { class: 'tc-muted tc-sub-line' }, 'The address that reaches this tower\'s /mcp from the internet (Tailscale Funnel). Only /mcp and its sign-in answer there.'))),
       st.add_link ? h('div', { class: 'tc-mcp-addclaude' },
@@ -978,8 +1003,9 @@
           h('ol', { class: 'tc-mcp-steps' },
             h('li', {}, 'Scan the code with your phone\'s camera, or press Add to Claude here. Claude opens with the tower filled in (rename it if you like): Add.'),
             h('li', {}, 'Press Connect. With Tailscale on, the tower asks "Allow?" right there: tap Allow.',
-              ' Without Tailscale it shows a code instead: approve that code here.'),
+              ' Without Tailscale it shows a code instead: it appears here with an Approve button.'),
             h('li', {}, 'Done: the tower is in Claude on the web, on the desktop and in the phone app.')))) : null,
+      mcpApprovals(st),
       h('h3', { class: 'tc-subhead' }, 'Connected'),
       grants.length ? h('table', { class: 'tc-rows' }, h('tbody', {}, grants.map(g => h('tr', {},
         h('td', {}, h('b', {}, g.client)),

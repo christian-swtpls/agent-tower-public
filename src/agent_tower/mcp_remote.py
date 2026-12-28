@@ -707,7 +707,11 @@ def status(cfg) -> dict:
     from . import mcp_oauth
     public = st.get("public_url") or ""
     add = add_to_claude(f"{public}{PATH}") if public else None
-    return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH,
+    from . import ts_node
+    node = ts_node.progress()
+    if node and node.get("login_url"):
+        node["login_qr"] = _qr_svg(node["login_url"])
+    return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH, "node": node,
             "public_url": public, "connector_url": f"{public}{PATH}" if public else None,
             "add_link": add, "add_qr": _qr_svg(add) if add else None,
             "tailnet_logins": sorted(mcp_oauth.allowed_logins()),
@@ -772,7 +776,13 @@ def cli(cfg, args) -> int:
         settings(home)
         while True:
             serve(cfg)   # returns when the public address changed
-    if args.action == "mode":
+    if args.action == "node":
+        from . import ts_node
+        if args.value == "setup":
+            return ts_node.setup(home, args.hostname or "tower-mcp")
+        out = (ts_node.off() if args.value == "off" else ts_node.start_setup(args.hostname or "tower-mcp")
+               if args.value == "start" else ts_node.status())
+    elif args.action == "mode":
         out = set_mode(home, args.value or "")
     elif args.action == "rotate":
         out = rotate(home)
