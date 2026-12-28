@@ -157,12 +157,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("mcp-remote", help="the Tower's MCP for your own chat bot over HTTP (Tower control → MCP): "
                                           "status, serve, mode act|read|off, rotate (a new token), calls, "
                                           "bundle --url URL (a Claude Desktop MCP Bundle on stdout), public URL, approve|deny ID, "
-                                          "revoke ID (Claude connector sign-ins)")
+                                          "revoke ID (Claude connector sign-ins), node setup|status|off (a Tailscale node in this container "
+                                          "that makes the MCP public)")
     p.add_argument("action", nargs="?", default="status", choices=("status", "serve", "mode", "rotate", "calls",
-                                                                     "bundle", "public", "approve", "deny", "revoke"))
+                                                                     "bundle", "public", "approve", "deny", "revoke", "node"))
     p.add_argument("value", nargs="?", help="mode: act, read or off; public: https://… (empty: none); approve, deny: "
-                                            "a sign-in's id; revoke: a connection's id")
+                                            "a sign-in's id; revoke: a connection's id; node: setup, status or off")
     p.add_argument("--url", help="bundle: the tower's MCP address, as the client reaches it (https://…/mcp)")
+    p.add_argument("--hostname", default="tower-mcp", help="node setup: the node's name, so the address is "
+                                                           "https://NAME.<tailnet>.ts.net (default tower-mcp)")
     p.add_argument("--json", action="store_true", help="one line of JSON")
     p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
                                          "show ID, or ask (JSON list on stdin)")

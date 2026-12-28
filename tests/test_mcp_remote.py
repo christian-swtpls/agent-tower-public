@@ -262,6 +262,110 @@ def test_only_claudes_callback_may_register(cfg, public):
     assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
 
 
+# ---------------------------------------------------------------- Tailscale as the sign-in (tailnet_visitor)
+
+ME = "me@example.com"
+TAILNET = {"Tailscale-User-Login": ME, "Tailscale-User-Name": "Me Myself", "X-Forwarded-For": "127.0.0.1"}
+
+
+def start_sign_in(c):
+    """Claude's half up to the browser landing on /mcp/approve; returns (client, verifier, request id)."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+    client = c.post("/register", json={"client_name": "Claude", "redirect_uris": [CALLBACK],
+                                       "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"],
+                                       "response_types": ["code"]}).json()
+    verifier = "w" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": CALLBACK,
+                                    "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1",
+                                    "resource": PUBLIC + "/mcp"}, follow_redirects=False)
+    return client, verifier, parse_qs(urlsplit(r.headers["location"]).query)["id"][0]
+
+
+def test_over_the_tailnet_the_user_allows_on_the_page_itself(cfg, public, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from agent_tower import mcp_oauth
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    client, verifier, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=TAILNET).text
+    assert "Claude wants to use your tower" in page and "Me Myself" in page and 'value="' + rid + '"' in page
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET | {"Origin": PUBLIC},
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(CALLBACK)
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert query["state"] == ["s1"]
+    tokens = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                    "client_id": client["client_id"], "code_verifier": verifier})
+    assert tokens.status_code == 200, tokens.text
+    [grant] = mcp_oauth.grants(cfg.home)
+    assert grant["by"] == ME
+    # the answer is given once
+    assert c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET).status_code == 400
+
+
+def test_deny_on_the_page_sends_claude_access_denied(cfg, public, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "0"}, headers=TAILNET, follow_redirects=False)
+    assert r.status_code == 303 and parse_qs(urlsplit(r.headers["location"]).query)["error"] == ["access_denied"]
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                                   # no Tailscale at all
+    TAILNET | {"Tailscale-Funnel-Request": "?1"},                         # from the internet, through Funnel
+    {k: v for k, v in TAILNET.items() if k != "X-Forwarded-For"},         # not through the local proxy
+    TAILNET | {"X-Forwarded-For": "172.17.0.1"},                          # a published port / the host's proxy
+    TAILNET | {"Tailscale-User-Login": "someone@else.com"},               # not in TOWER_LOGINS
+])
+def test_anyone_else_gets_the_code_page_and_cannot_decide(cfg, public, monkeypatch, headers):
+    from agent_tower import mcp_oauth
+    monkeypatch.setenv("TOWER_LOGINS", f"{ME}, other@example.com")
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=headers).text
+    assert "Approve in your tower" in page and "approve/decide" not in page
+    assert c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=headers).status_code == 403
+    assert mcp_oauth.request(cfg.home, rid) is not None   # still waiting: nothing was decided
+
+
+def test_a_form_posted_from_another_site_is_refused(cfg, public, monkeypatch):
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET | {"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
+def test_chrome_posting_origin_null_from_the_page_itself_is_fine(cfg, public, monkeypatch):
+    """What Chrome sent on a real phone when the page had Referrer-Policy: no-referrer."""
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=TAILNET)
+    assert page.headers["referrer-policy"] == "same-origin"
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(CALLBACK)
+
+
+def test_tower_control_gets_the_add_to_claude_link_and_its_qr(cfg, public):
+    from urllib.parse import parse_qs, urlsplit
+    st = mcp_remote.status(cfg)
+    q = parse_qs(urlsplit(st["add_link"]).query)
+    assert st["add_link"].startswith("https://claude.ai/customize/connectors?")
+    assert q == {"modal": ["add-custom-connector"], "connectorName": ["Agent Tower"], "connectorUrl": [PUBLIC + "/mcp"]}
+    assert st["add_qr"].startswith("<svg")
+
+
 def test_the_public_address_is_an_https_origin(cfg):
     assert mcp_remote.set_public(cfg.home, "http://x.ts.net")["ok"] is False
     assert mcp_remote.set_public(cfg.home, "https://x.ts.net:8443")["ok"] is False

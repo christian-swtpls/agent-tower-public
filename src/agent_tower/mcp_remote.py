@@ -428,14 +428,46 @@ def build(cfg):
         with conn() as c:
             return push.notify(c, home, message, title=title or "Chat bot", kind="manual")
 
-    from starlette.responses import HTMLResponse, JSONResponse
+    from urllib.parse import parse_qs
+
+    from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
     from . import mcp_oauth
+    page_headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
 
     @server.custom_route(PATH + "/approve", methods=["GET"])
     async def approve_page(request):
-        return HTMLResponse(mcp_oauth.PAGE, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
-                                                     "Referrer-Policy": "no-referrer"})
+        # Over the tailnet, Tailscale says who is here: they answer on this page. Anyone else gets the code to approve
+        # in Tower control.
+        rid = request.query_params.get("id", "")
+        who = mcp_oauth.tailnet_visitor(request.headers)
+        ask = who and rid and mcp_oauth.request(home, rid)
+        if ask:   # same-origin referrers, so the form's POST carries a real Origin (no-referrer makes it "null")
+            return HTMLResponse(mcp_oauth.allow_page(rid, ask["client"], who, settings(home)["mode"]),
+                                headers=page_headers | {"Referrer-Policy": "same-origin"})
+        return HTMLResponse(mcp_oauth.PAGE, headers=page_headers)
+
+    @server.custom_route(PATH + "/approve/decide", methods=["POST"])
+    async def approve_decide(request):
+        who = mcp_oauth.tailnet_visitor(request.headers)
+        # Only this tower's own page may post here: the Origin is ours, or (an older page, a privacy setting) "null"
+        # while the browser itself says the request came from the same origin.
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        site = request.headers.get("sec-fetch-site")
+        same = (not origin or origin == issuer(cfg) or (origin == "null" and site == "same-origin")) \
+            and site in (None, "same-origin")
+        if not who or not same:
+            return HTMLResponse("<h1>Not allowed here</h1><p>Approve this sign-in in Tower control → MCP.</p>",
+                                status_code=403, headers=page_headers)
+        form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
+        rid = form.get("id", "")
+        done = mcp_oauth.decide(home, rid, form.get("allow") == "1", by=who["login"])
+        back = mcp_oauth.answer_for(home, rid).get("redirect") if done.get("ok") else None
+        if not back:
+            return HTMLResponse(f"<h1>{done.get('error') or 'This sign-in is no longer open.'}</h1>",
+                                status_code=400, headers=page_headers)
+        log.info("connection %s by %s on the page", "allowed" if form.get("allow") == "1" else "denied", who["login"])
+        return RedirectResponse(back, status_code=303, headers=page_headers)
 
     @server.custom_route(PATH + "/approve/status", methods=["GET"])
     async def approve_status(request):
@@ -645,6 +677,27 @@ def start_background(cfg) -> threading.Thread | None:
 # ---------------------------------------------------------------- agent-tower mcp-remote
 
 
+CLAUDE_ADD = "https://claude.ai/customize/connectors"
+CONNECTOR_NAME = "Agent Tower"
+
+
+def add_to_claude(connector_url: str, name: str = CONNECTOR_NAME) -> str:
+    """claude.ai's own link that opens "Add custom connector" with the name and URL filled in (anthropics/claude-ai-mcp
+    #74); Claude asks the user to check the URL before adding. It works in a phone's browser too."""
+    from urllib.parse import urlencode
+    return f"{CLAUDE_ADD}?" + urlencode({"modal": "add-custom-connector", "connectorName": name,
+                                         "connectorUrl": connector_url})
+
+
+def _qr_svg(url: str) -> str | None:
+    try:
+        from .qr_panel import svg
+        return svg(url)
+    except Exception:   # noqa: BLE001  a QR that can't be drawn leaves the link
+        log.exception("QR for the connector link failed")
+        return None
+
+
 def status(cfg) -> dict:
     """For Tower control → MCP."""
     home = Path(cfg.home)
@@ -653,8 +706,15 @@ def status(cfg) -> dict:
         build(cfg)
     from . import mcp_oauth
     public = st.get("public_url") or ""
-    return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH,
+    add = add_to_claude(f"{public}{PATH}") if public else None
+    from . import ts_node
+    node = ts_node.progress()
+    if node and node.get("login_url"):
+        node["login_qr"] = _qr_svg(node["login_url"])
+    return {"mode": st["mode"], "token": st["token"], "token_at": st.get("token_at"), "path": PATH, "node": node,
             "public_url": public, "connector_url": f"{public}{PATH}" if public else None,
+            "add_link": add, "add_qr": _qr_svg(add) if add else None,
+            "tailnet_logins": sorted(mcp_oauth.allowed_logins()),
             "pending": mcp_oauth.pending(home), "grants": mcp_oauth.grants(home),
             "running": listening(), "socket": str(socket_path()),
             "tools": [{"name": n, "kind": k} for n, k in TOOLS.items()], "calls": calls(home)}
@@ -716,7 +776,13 @@ def cli(cfg, args) -> int:
         settings(home)
         while True:
             serve(cfg)   # returns when the public address changed
-    if args.action == "mode":
+    if args.action == "node":
+        from . import ts_node
+        if args.value == "setup":
+            return ts_node.setup(home, args.hostname or "tower-mcp")
+        out = (ts_node.off() if args.value == "off" else ts_node.start_setup(args.hostname or "tower-mcp")
+               if args.value == "start" else ts_node.status())
+    elif args.action == "mode":
         out = set_mode(home, args.value or "")
     elif args.action == "rotate":
         out = rotate(home)

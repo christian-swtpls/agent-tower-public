@@ -3,13 +3,17 @@ in. They connect from Anthropic's cloud and can't send our token header, so they
 Registration and PKCE, which the MCP library serves (/register, /authorize, /token, /.well-known/…). This module is
 the provider behind those routes: who registered, who the user let in, and the tokens.
 
-The user lets a connection in from inside the tower, never from the public page:
+The user lets a connection in, never someone on the public internet:
 
-  1. Claude sends the user's browser to /authorize. `authorize` keeps the request, shows a short code (K7P-4QX) on
+  1. Claude sends the user's browser to /authorize. `authorize` keeps the request and sends the browser on to
      /mcp/approve, and pushes a notification.
-  2. The user compares the code and approves in Tower control → MCP (`approve`; or denies). Only then is an
-     authorization code made. Whoever starts a sign-in elsewhere gets nothing unless the user approves that very code.
-  3. /mcp/approve sees the answer and sends the browser back to Claude with the code; Claude swaps it for tokens.
+  2. Over the tailnet (the usual case: the phone or laptop runs Tailscale, so the tower's name resolves to its tailnet
+     address): Tailscale tells the tower who is visiting (`tailnet_visitor`), and /mcp/approve asks "Allow?" right
+     there. One tap makes the authorization code. Through Funnel (the internet) Tailscale marks every request with
+     Tailscale-Funnel-Request, which a client can neither send nor remove: those visitors only ever see step 2b.
+  2b. Anyone else sees a short code (K7P-4QX); the user compares it and approves in Tower control → MCP (`approve`;
+     or denies). Whoever starts a sign-in elsewhere gets nothing unless the user approves that very code.
+  3. /mcp/approve sends the browser back to Claude with the code; Claude swaps it for tokens.
 
   grant     one approved connection. Its tokens: access (ACCESS_S), refresh (REFRESH_S, a new one each use).
             Revoked in Tower control → MCP; its tokens stop at once.
@@ -21,8 +25,10 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import html
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import contextmanager
@@ -106,12 +112,55 @@ def pending(home: Path, now: float | None = None) -> list[dict]:
 
 
 def grants(home: Path) -> list[dict]:
-    return sorted(({"id": gid, "client": g["client_name"], "approved": g["approved"], "seen": g.get("seen")}
+    return sorted(({"id": gid, "client": g["client_name"], "approved": g["approved"], "seen": g.get("seen"),
+                    "by": g.get("by")}
                    for gid, g in Store(home).read()["grants"].items()), key=lambda g: -g["approved"])
 
 
-def decide(home: Path, request_id: str, allow: bool, now: float | None = None) -> dict:
-    """The user's answer to a sign-in: approve makes the authorization code the page hands back to Claude."""
+# ---------------------------------------------------------------- who is at /mcp/approve: Tailscale's word for it
+
+LOOPBACK = ("127.0.0.1", "::1")
+
+
+def allowed_logins(value: str | None = None) -> set[str]:
+    """TOWER_LOGINS (comma or space separated), the same list that lets Tailscale logins into the tower's page.
+    Empty: any login on the tailnet, as for the page."""
+    raw = os.environ.get("TOWER_LOGINS", "") if value is None else value
+    return {x for x in re.split(r"[\s,]+", raw) if x}
+
+
+def tailnet_visitor(headers, logins: set[str] | None = None) -> dict | None:
+    """The Tailscale user at the other end, when the request came over the tailnet; else None.
+
+    Tailscale's proxy (the tower's own node, in this container's network) adds Tailscale-User-Login for a tailnet
+    visitor, and Tailscale-Funnel-Request for anyone from the internet; a client can't send or strip either. The proxy
+    connects from loopback, and Caddy in front of this server passes that peer as X-Forwarded-For (it drops one a client
+    sent), so a request that came any other way (a published port, the host's own proxy) isn't trusted with it.
+    A tagged node (another tower) has no user login and gets nothing."""
+    if headers.get("tailscale-funnel-request") is not None:
+        return None
+    login = (headers.get("tailscale-user-login") or "").strip()
+    peer = (headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+    if not login or peer not in LOOPBACK:
+        return None
+    logins = allowed_logins() if logins is None else logins
+    if logins and login not in logins:
+        return None
+    return {"login": login, "name": _name(headers.get("tailscale-user-name") or login)}
+
+
+def request(home: Path, request_id: str, now: float | None = None) -> dict | None:
+    """A sign-in that still waits for the user's answer, or None."""
+    now = now or time.time()
+    r = Store(home).read()["requests"].get(str(request_id))
+    if r is None or r["state"] != "pending" or now - r["created"] >= ASK_S:
+        return None
+    return {"id": request_id, "client": r["client_name"], "code": r["code"], "created": r["created"]}
+
+
+def decide(home: Path, request_id: str, allow: bool, now: float | None = None, by: str | None = None) -> dict:
+    """The user's answer to a sign-in: approve makes the authorization code the page hands back to Claude.
+    by: the Tailscale login that answered on the page itself (None: in Tower control)."""
     from mcp.server.auth.provider import construct_redirect_uri
     now = now or time.time()
     with Store(home).edit() as data:
@@ -124,7 +173,8 @@ def decide(home: Path, request_id: str, allow: bool, now: float | None = None) -
                                                    error_description="The tower's owner said no.", state=r["state_param"])
             return {"ok": True, "denied": True}
         grant = secrets.token_urlsafe(12)
-        data["grants"][grant] = {"client_id": r["client_id"], "client_name": r["client_name"], "approved": now}
+        data["grants"][grant] = {"client_id": r["client_id"], "client_name": r["client_name"], "approved": now,
+                                 **({"by": by} if by else {})}
         code = secrets.token_urlsafe(32)
         data["codes"][_hash(code)] = {"client_id": r["client_id"], "grant": grant, "scopes": r["scopes"],
                                       "code_challenge": r["code_challenge"], "redirect_uri": r["redirect_uri"],
@@ -299,3 +349,27 @@ async function poll() {
 }
 poll()
 </script></body></html>"""
+
+MODE_WORDS = {"act": "see your sessions and write to them for you", "read": "see your sessions (read only)",
+              "off": "nothing for now: the tower's MCP is switched off"}
+
+ALLOW_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Allow {client}?</title><style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#e6e9ee;font:16px/1.5 system-ui,sans-serif}}
+main{{max-width:420px;padding:28px;text-align:center}}h1{{font-size:22px;margin:0 0 8px}}p{{color:#b9bec6}}
+.who{{font-size:14px;color:#8b929c}}form{{margin-top:22px;display:flex;gap:10px;justify-content:center}}
+button{{font:600 18px system-ui,sans-serif;padding:12px 28px;border-radius:10px;border:1px solid #3a404a;background:#1d2128;color:#e6e9ee}}
+button.yes{{background:#b6e3a8;color:#0f1115;border-color:#b6e3a8;padding:12px 44px}}</style></head><body><main>
+<h1>{client} wants to use your tower</h1>
+<p>It may {what}.</p>
+<p class="who">Signed in by Tailscale as <b>{name}</b> ({login}). Change it later in Tower control → MCP.</p>
+<form method="post" action="approve/decide"><input type="hidden" name="id" value="{rid}">
+<button class="yes" name="allow" value="1" autofocus>Allow</button><button name="allow" value="0">Deny</button></form>
+<p class="who">Claude can take up to a minute after you allow before it says connected.</p>
+</main></body></html>"""
+
+
+def allow_page(rid: str, client: str, who: dict, mode: str) -> str:
+    e = html.escape
+    return ALLOW_PAGE.format(client=e(client), what=e(MODE_WORDS.get(mode, MODE_WORDS["read"])), name=e(who["name"]),
+                             login=e(who["login"]), rid=e(rid))
