@@ -267,20 +267,3 @@ def test_the_public_address_is_an_https_origin(cfg):
     assert mcp_remote.set_public(cfg.home, "https://x.ts.net:8443")["ok"] is False
     assert mcp_remote.set_public(cfg.home, "https://tower-mcp.example.ts.net/mcp")["connector_url"] == PUBLIC + "/mcp"
     assert mcp_remote.set_public(cfg.home, "")["public_url"] == ""
-
-
-def test_the_sidecar_makes_public_only_what_caddy_lets_through():
-    """docker/tailscale-serve.json (the phone sidecar, docs/phone.md) and the container's Caddyfile name the same paths:
-    the MCP and its OAuth sign-in, nothing of the tower's page."""
-    import re
-    from pathlib import Path
-    root = Path(__file__).parent.parent
-    serve = json.loads((root / "docker/tailscale-serve.json").read_text())
-    [(site, web)] = serve["Web"].items()
-    assert site == "${TS_CERT_DOMAIN}:443" and serve["AllowFunnel"] == {site: True}
-    handlers = web["Handlers"]
-    assert all(h["Proxy"] == f"http://127.0.0.1:8080{path}" for path, h in handlers.items())
-    caddy = (root / "docker/Caddyfile").read_text()
-    allowed = set(re.findall(r"'(/[^']*)'", re.search(r"@mcp expression `([^`]*)`", caddy).group(1)))
-    assert set(handlers) == {p for p in allowed if not p.endswith("/*")}
-    assert "/" not in handlers

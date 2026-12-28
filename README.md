@@ -18,35 +18,33 @@ To open Tower from a phone, use the [private browser terminal setup](browser/REA
 ## Run it in Docker
 
 The whole setup (tmux tabs, prompt tabs, Resume, the Tower and a Chrome the agents drive) in one container,
-one per account:
+one per account. On any machine with Docker:
 
 ```bash
-cp docker/tower.env.example docker/work.env && chmod 600 docker/work.env   # set TOWER_PASSWORD
-docker compose up -d
+docker run --rm ghcr.io/christian-swtpls/agent-tower-public installer > tower-install && chmod +x tower-install
+./tower-install
 ```
 
-Open http://localhost:8081 (user `tower`) and start `claude` in `~/work` (new tabs open there). Log in to Claude;
-the first-run guide in `~/work/CLAUDE.md` then walks you through the GitHub login (every sign-in happens in the
-🌐 Chrome tab) and the workspace seed. The volume keeps logins, memory, sessions and repos.
+It sets up a tower in `~/towers`, optionally with its own Tailscale address (the page on your tailnet, signed in by
+your Tailscale login) and its MCP on the internet for Claude's connectors and the Claude phone app, starts it and
+checks it. More towers, moving an existing one in, updates: [docs/install.md](docs/install.md).
 
-- **Tabs come back after a restart:** the container starts tmux with only the Tower and a shell, so a restart (or a
-  host reboot) closes every agent tab. The dashboard notes on every refresh which agent tabs are alive
-  (`open-tabs.json`); when it starts under a new tmux server, it reopens the tabs of that last list, each in its own
-  folder under its old name (`claude --resume <id>` / `codex resume <id>` typed into the tab's shell, as Resume
-  does), skipping any that already run again. Once per tmux server, and not if the list is older than 72 h; a
-  resumed session waits for you. `agent-tower reopen --dry-run` shows the list, `agent-tower reopen` runs it by hand, and
-  `reopen_after_restart = false` in config.toml turns it off ([`reopen.py`](src/agent_tower/reopen.py)).
-- **One tower per project or account:** each gets its own port and volume, so they share nothing. Add one by copying
-  the service block in [`compose.yaml`](compose.yaml).
+Open the page and start `claude` in `~/work` (new tabs open there). Log in to Claude; the first-run guide in
+`~/work/CLAUDE.md` then walks you through the GitHub login (every sign-in happens in the 🌐 Chrome tab) and the
+workspace seed. The volume keeps logins, memory, sessions and repos.
+
+To build and try the image from the repo instead: `cp docker/tower.env.example docker/work.env` (set
+`TOWER_PASSWORD`, `chmod 600`), `docker compose up -d`, open http://localhost:8081 (user `tower`).
+
+- **One tower per project or account:** each gets its own port and volume, so they share nothing:
+  `./tower-install add research`.
 - **Seeds** set up a project's workspace (repos, skills, workspace guide, starting memory) and are how you share a
   project with other people: [docs/seeds.md](docs/seeds.md).
 - **Images** are published to GHCR on version tags. While the package is private, `docker login ghcr.io` with a token
   that has `read:packages`. Most updates don't need a new image: `docker exec <tower> tower-update vX` swaps the tower
   code in place and running sessions survive. Releasing: [docs/releasing.md](docs/releasing.md).
-- On an EC2 host, block the instance role for towers that shouldn't have it (see the network note in `compose.yaml`).
+- On an EC2 host, block the instance role for towers that shouldn't have it ([docs/install.md](docs/install.md#on-ec2)).
 - **Your own Chrome for OpenCode** (optional; [below](#your-own-chrome-for-opencode)).
-- **From the Claude phone app** (optional): a Tailscale sidecar per tower gives it a public address for Claude's
-  connectors, with only `/mcp` public. `scripts/tower-phone up work`: [docs/phone.md](docs/phone.md).
 - Plan and later phases (sandboxed tabs, a Chrome per sandbox): [docs/docker-plan.md](docs/docker-plan.md).
 
 ### Your own Chrome for OpenCode
@@ -150,8 +148,8 @@ patrols and `/delegate` start it unless you pick Claude or Codex. `default_agent
 Claude Desktop, Claude Code on your laptop, Codex, Cursor, LM Studio, VS Code or any other MCP client can use the tower
 at `<tower address>/mcp`: see the sessions and what waits on you, write to a tab, answer its questions, stage its
 drafts, open a tab, notify you. Tower control → **MCP** has the token, a config to copy per client, read-only and off
-switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md). From the Claude phone app:
-[docs/phone.md](docs/phone.md).
+switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md). From claude.ai and the Claude phone app:
+`./tower-install public work on` ([docs/install.md](docs/install.md#public-mcp-for-claude)).
 
 ## Dagu workflows
 

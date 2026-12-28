@@ -1,0 +1,560 @@
+#!/usr/bin/env bash
+# tower-install: set up and run agent-tower on any machine with Docker (docs/install.md).
+#
+# Get it from the image (or from the repo, scripts/tower-install):
+#   docker run --rm ghcr.io/christian-swtpls/agent-tower-public installer > tower-install && chmod +x tower-install
+#
+#   ./tower-install                          first run: asks a few questions, sets up a tower called "work"
+#   ./tower-install add NAME [options]       one more tower (its own page, port, volume, logins)
+#   ./tower-install adopt NAME [options]     take over a tower started some other way (e.g. the repo's compose.yaml),
+#                                            keeping its volume: logins, memory, sessions, repos
+#   ./tower-install tailscale NAME on|off    its own Tailscale address: the page tailnet-only, plus the browse relay
+#   ./tower-install public NAME on|off       its MCP on the internet, for Claude's connectors (needs tailscale on)
+#   ./tower-install status                   every tower: running, page, Tailscale address, public MCP
+#   ./tower-install check NAME               check a tower's page, Tailscale address and public MCP
+#   ./tower-install update                   newest image for every tower, and a newer tower-install from it
+#   ./tower-install logs NAME                follow its logs (NAME-ts: its Tailscale)
+#   ./tower-install remove NAME [--purge]    stop and forget a tower; --purge deletes its volume too
+#
+# Options for add / adopt / tailscale:
+#   --tailscale            give it a Tailscale address (add/adopt; asked when interactive)
+#   --public               put its MCP on the internet (implies --tailscale)
+#   --allow LOGIN          a Tailscale login allowed into the page (repeat; default: anyone your policy lets in)
+#   --authkey KEY          Tailscale auth key or OAuth client secret (or TS_AUTHKEY in the environment)
+#   --ts-name NAME         its name on the tailnet (default: the tower's name)
+#   --port N               its page on 127.0.0.1:N on this machine (default: the first free from 8081)
+#   --seed ORG/REPO[:PATH] a workspace seed (docs/seeds.md)
+#   --container C          adopt: the container to take over (default: the one compose calls NAME)
+#   --no-start             write the files only
+# Global: --dir DIR (default ~/towers, or TOWER_HOME), --image IMAGE, --yes (no questions: defaults).
+set -euo pipefail
+
+DEFAULT_IMAGE=ghcr.io/christian-swtpls/agent-tower-public:latest
+TAG=tag:tower
+DOCKER=${DOCKER:-docker}
+DIR=${TOWER_HOME:-$HOME/towers}
+YES=0
+[ -t 0 ] || YES=1
+
+say() { printf '\033[1m[tower-install]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[tower-install]\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[31m[tower-install]\033[0m %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+
+# ---------------------------------------------------------------------------------------------------------------- input
+ask() {  # ask VAR "question" default
+  local _var=$1 _q=$2 _def=${3:-} _ans=""
+  if [ "$YES" = 1 ]; then printf -v "$_var" '%s' "$_def"; return; fi
+  read -r -p "$_q${_def:+ [$_def]} " _ans </dev/tty || true
+  printf -v "$_var" '%s' "${_ans:-$_def}"
+}
+ask_yn() {  # ask_yn "question" y|n -> exit status
+  local yn
+  ask yn "$1 (y/n)" "$2"
+  case "$yn" in y|Y|yes|Yes) return 0 ;; *) return 1 ;; esac
+}
+ask_secret() {  # ask_secret VAR "question"
+  local _var=$1 _ans=""
+  [ "$YES" = 1 ] && die "$2: pass it as an option (or run without --yes)"
+  read -r -s -p "$2 " _ans </dev/tty || true
+  echo
+  printf -v "$_var" '%s' "$_ans"
+}
+valid_name() { [[ $1 =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "'$1': use lowercase letters, digits and -, starting with a letter"; }
+valid_login() { [[ $1 =~ ^[A-Za-z0-9@._+-]+$ ]] || die "'$1' is not a Tailscale login"; }
+
+# ---------------------------------------------------------------------------------------------------------------- files
+# $DIR/install.conf          IMAGE
+# $DIR/towers/NAME.conf      what tower-install knows about a tower (below); the rest is generated from these
+# $DIR/env/NAME.env          the tower's settings and secrets (mode 600; yours to edit, see docker/tower.env.example)
+# $DIR/env/NAME-ts.env       its Tailscale auth key, until it has joined
+# $DIR/tailscale/NAME.json   what its Tailscale serves
+# $DIR/compose.yaml          all of it for docker compose; rewritten on every change
+conf_keys="PORT BROWSE_PORT VOLUME TAILSCALE PUBLIC TS_NAME LOGINS"
+
+load_install() { IMAGE=${IMAGE_OPT:-}; [ -n "$IMAGE" ] || IMAGE=$(kv "$DIR/install.conf" IMAGE); IMAGE=${IMAGE:-$DEFAULT_IMAGE}; }
+save_install() { mkdir -p "$DIR"; set_kv "$DIR/install.conf" IMAGE "$IMAGE"; }
+
+kv() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -1 | sed "s/^'\(.*\)'$/\1/" || true; }
+set_kv() {  # set_kv FILE KEY VALUE: replace or append KEY=VALUE, keep everything else
+  local file=$1 key=$2 val=$3 tmp
+  touch "$file"; tmp=$(mktemp "$file.XXXX")
+  grep -v "^$key=" "$file" > "$tmp" || true
+  [ -n "$val" ] && printf '%s=%s\n' "$key" "$val" >> "$tmp"
+  chmod --reference="$file" "$tmp" 2>/dev/null || chmod "$(stat -f %Lp "$file" 2>/dev/null || echo 600)" "$tmp"
+  mv "$tmp" "$file"
+}
+towers() { local f; for f in "$DIR"/towers/*.conf; do [ -e "$f" ] && basename "$f" .conf; done; true; }
+load() {  # load NAME: its settings into PORT, BROWSE_PORT, ...
+  local f="$DIR/towers/$1.conf" k
+  [ -f "$f" ] || die "no tower '$1' here ($DIR). Towers: $(towers | tr '\n' ' ')"
+  for k in $conf_keys; do printf -v "$k" '%s' "$(kv "$f" "$k")"; done
+  TS_NAME=${TS_NAME:-$1}
+}
+save() {
+  local f="$DIR/towers/$1.conf" k
+  mkdir -p "$DIR/towers"
+  { echo "# tower-install's record of the tower '$1'. Change it with tower-install, not by hand."
+    for k in $conf_keys; do printf '%s=%s\n' "$k" "${!k}"; done; } > "$f"
+}
+
+used_port() {  # used_port N: another tower has it, or something listens on it
+  local t
+  for t in $(towers); do
+    [ "$(kv "$DIR/towers/$t.conf" PORT)" = "$1" ] || [ "$(kv "$DIR/towers/$t.conf" BROWSE_PORT)" = "$1" ] && return 0
+  done
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+free_port() { local p=$1; while used_port "$p"; do p=$((p + 1)); done; echo "$p"; }
+password() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24 || true; }
+
+serve_json() {  # what the tower's Tailscale serves: the page on 443 (Funnel too when public), the relay on its port
+  local funnel=""
+  [ "$PUBLIC" = on ] && funnel=',
+  "AllowFunnel": { "${TS_CERT_DOMAIN}:443": true }'
+  cat <<EOF
+{
+  "TCP": {
+    "443": { "HTTPS": true },
+    "$BROWSE_PORT": { "TCPForward": "127.0.0.1:$BROWSE_PORT" }
+  },
+  "Web": {
+    "\${TS_CERT_DOMAIN}:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8080" } } }
+  }$funnel
+}
+EOF
+}
+
+render() {  # rewrite compose.yaml and the Tailscale configs from towers/*.conf
+  local t out="$DIR/compose.yaml" tmp
+  mkdir -p "$DIR/tailscale"
+  tmp=$(mktemp "$out.XXXX")
+  {
+    cat <<EOF
+# Written by tower-install from towers/*.conf: change towers with tower-install, not here (this file is rewritten).
+# Your own settings per tower go in env/NAME.env.
+name: towers
+
+x-tower: &tower
+  image: $IMAGE
+  restart: unless-stopped
+  init: false            # the image runs tini itself
+  shm_size: 1gb          # Chrome
+  security_opt: ["no-new-privileges:true"]
+  networks: [tower-net]
+
+# A tower's Tailscale node, beside it: it shares the tower's network (127.0.0.1:8080 is the page) but not its files,
+# so no agent in the tower can change what is reachable, or public.
+x-tailscale: &tailscale
+  image: tailscale/tailscale:stable
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+
+services:
+EOF
+    for t in $(towers); do
+      load "$t"
+      local auth=password
+      [ "$TAILSCALE" = on ] && auth=tailscale
+      cat <<EOF
+  $t:
+    <<: *tower
+    hostname: $t
+    env_file: env/$t.env
+    environment:
+      TOWER_AUTH: $auth
+      TOWER_LOGINS: "$LOGINS"
+      TOWER_BROWSE_PORT: "$BROWSE_PORT"
+    ports: ["127.0.0.1:$PORT:8080", "127.0.0.1:$BROWSE_PORT:$BROWSE_PORT"]
+    volumes: ["$t-home:/home/user"]
+EOF
+      if [ "$TAILSCALE" = on ]; then
+        serve_json > "$DIR/tailscale/$t.json"
+        cat <<EOF
+  $t-ts:
+    <<: *tailscale
+    network_mode: service:$t
+    depends_on: [$t]
+    env_file: [{path: env/$t-ts.env, required: false}]
+    environment:
+      TS_HOSTNAME: $TS_NAME
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_AUTH_ONCE: "true"
+      TS_EXTRA_ARGS: --advertise-tags=$TAG
+    volumes: ["./tailscale/$t.json:/config/serve.json:ro", "$t-ts:/var/lib/tailscale"]
+EOF
+      fi
+    done
+    echo
+    echo "# Created by tower-install (docker network create tower-net), so towers from elsewhere can share it."
+    echo "networks:"
+    echo "  tower-net: {external: true}"
+    echo
+    echo "volumes:"
+    for t in $(towers); do
+      load "$t"
+      echo "  $t-home: {name: $VOLUME}"
+      [ "$TAILSCALE" = on ] && echo "  $t-ts: {name: tower-$t-ts}"
+    done
+    true
+  } > "$tmp"
+  mv "$tmp" "$out"
+}
+
+# --------------------------------------------------------------------------------------------------------------- docker
+compose() { $DOCKER compose --project-directory "$DIR" -f "$DIR/compose.yaml" "$@"; }
+
+preflight() {
+  command -v "$DOCKER" >/dev/null || die "Docker is not installed: https://docs.docker.com/engine/install/"
+  $DOCKER info >/dev/null 2>&1 || die "Docker does not answer: is it running, and may you use it (docker group)?"
+  $DOCKER compose version >/dev/null 2>&1 || die "docker compose (v2) is missing: install the compose plugin"
+  command -v curl >/dev/null || die "curl is missing"
+}
+
+ensure_network() {
+  $DOCKER network inspect tower-net >/dev/null 2>&1 && return
+  # Its own subnet, so a host firewall rule can single the towers out (docs/install.md, "On EC2").
+  $DOCKER network create --subnet 172.30.0.0/24 tower-net >/dev/null 2>&1 \
+    || $DOCKER network create tower-net >/dev/null
+}
+
+ensure_image() {
+  $DOCKER image inspect "$IMAGE" >/dev/null 2>&1 && return
+  say "pulling $IMAGE…"
+  $DOCKER pull "$IMAGE" >/dev/null || die "can't pull $IMAGE. A private image needs: docker login ghcr.io
+  (user: your GitHub name, password: a token with read:packages)"
+}
+
+start() {  # start NAME
+  load "$1"
+  preflight; ensure_network; ensure_image
+  local services=("$1")
+  [ "$TAILSCALE" = on ] && services+=("$1-ts")
+  say "starting ${services[*]}…"
+  compose up -d --remove-orphans "${services[@]}" >/dev/null
+  [ "$TAILSCALE" = on ] || compose rm -sf "$1-ts" >/dev/null 2>&1 || true
+  wait_page "$1"
+}
+
+wait_page() {
+  local code="" i
+  for i in $(seq 1 90); do
+    code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
+    case "$code" in 200|401) say "$1 is up on http://127.0.0.1:$PORT"; return ;; esac
+    sleep 2
+  done
+  die "$1's page doesn't answer on 127.0.0.1:$PORT: ./tower-install logs $1"
+}
+
+ts() { compose exec -T "$1-ts" tailscale "${@:2}"; }
+ts_dns() {  # its name on the tailnet, e.g. work.tail1234.ts.net (empty until it has joined)
+  ts "$1" status --json --peers=false 2>/dev/null | grep -o '"DNSName": *"[^"]*"' | head -1 \
+    | sed 's/.*"\([^"]*\)"$/\1/; s/\.$//' || true
+}
+ts_self() { ts "$1" status --json --peers=false 2>/dev/null | tr -d '\n' || true; }
+
+policy_help() {
+  cat >&2 <<EOF
+
+  Once per tailnet, in the Tailscale admin console (docs/install.md, "Tailscale, once per tailnet"):
+  1. DNS → HTTPS Certificates: Enable.
+  2. Access controls, add:
+       "tagOwners": { "$TAG": ["autogroup:admin"] },
+       "nodeAttrs": [ { "target": ["$TAG"], "attr": ["funnel"] } ],
+       "grants":    [ { "src": ["autogroup:member"], "dst": ["$TAG"], "ip": ["443", "19988-19999"] } ]
+     and no rule with "src": ["*"] or "$TAG" as src, so towers reach none of your devices.
+  3. Settings → Keys → Generate auth key: Reusable, Tags $TAG (or an OAuth client with that tag).
+EOF
+}
+
+join_tailscale() {  # after start: wait for the node, check what the policy gives it, tell the tower its address
+  local name=$1 host="" self i
+  load "$name"
+  for i in $(seq 1 45); do host=$(ts_dns "$name"); [ -n "$host" ] && break; sleep 2; done
+  if [ -z "$host" ]; then
+    compose logs --tail 15 "$name-ts" >&2 || true
+    warn "$name-ts did not join the tailnet. A wrong or used-up key is the usual cause."
+    policy_help; exit 1
+  fi
+  # The key did its job: the node's state is in its volume now. Don't keep it lying around.
+  [ -f "$DIR/env/$name-ts.env" ] && set_kv "$DIR/env/$name-ts.env" TS_AUTHKEY ""
+  say "$name is on the tailnet as $host"
+  self=$(ts_self "$name")
+  case "$self" in *"\"$TAG\""*) ;; *) warn "$name-ts is not tagged $TAG: give it a key with that tag (remove the device and its volume tower-$name-ts first)"; policy_help ;; esac
+  case "$self" in *'cap/https'*|*'"https"'*) ;; *) warn "HTTPS certificates are off for your tailnet"; policy_help ;; esac
+  if [ "$PUBLIC" = on ]; then
+    case "$self" in *'cap/funnel'*|*'"funnel"'*) ;; *) warn "the policy doesn't allow Funnel for $TAG"; policy_help ;; esac
+    compose exec -T "$name" agent-tower mcp-remote public "https://$host" --json >/dev/null \
+      || warn "couldn't tell $name its public address: docker compose exec $name agent-tower mcp-remote public https://$host"
+  else
+    compose exec -T "$name" agent-tower mcp-remote public "" --json >/dev/null 2>&1 || true
+  fi
+  TS_HOST=$host
+}
+
+public_check() {  # public_check HOST [WAIT]: from the internet, the MCP's sign-in answers and the page does not
+  local host=$1 wait=${2:-600} ip="" i=0 meta page
+  while [ $i -lt "$wait" ]; do
+    ip=$(curl -fsS -m 5 "https://dns.google/resolve?name=$host&type=A" 2>/dev/null \
+      | grep -o '"data": *"[0-9.]*"' | tail -1 | sed 's/.*"\([0-9.]*\)"/\1/') || true
+    [ -n "$ip" ] && break
+    [ $i -eq 0 ] && say "waiting for the public DNS record of $host (Tailscale makes it, up to ~10 min)…"
+    sleep 10; i=$((i + 10))
+  done
+  [ -n "$ip" ] || { warn "$host has no public DNS record: Funnel isn't allowed for $TAG, or HTTPS is off"; policy_help; return 1; }
+  meta=$(curl -sS -m 20 --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' "https://$host/.well-known/oauth-protected-resource/mcp" || true)
+  page=$(curl -sS -m 20 --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' "https://$host/" || true)
+  say "from the internet: the MCP's sign-in $meta (want 200), the tower's page $page (want 404)"
+  if [ "$page" != 404 ]; then
+    warn "the tower's page answers publicly ($page): turning public off"
+    PUBLIC=off; save "$CUR"; render; compose up -d "$CUR-ts" >/dev/null; return 1
+  fi
+  [ "$meta" = 200 ] || { warn "the MCP doesn't answer: ./tower-install check $CUR"; return 1; }
+}
+
+summary() {
+  local name=$1
+  load "$name"
+  echo
+  say "$name is ready."
+  echo "  Page on this machine:  http://127.0.0.1:$PORT  (user tower, password: TOWER_PASSWORD in $DIR/env/$name.env)"
+  if [ "$TAILSCALE" = on ] && [ -n "${TS_HOST:-}" ]; then
+    echo "  Page on your tailnet:  https://$TS_HOST  (no password: your Tailscale login${LOGINS:+, one of: $LOGINS})"
+    [ "$PUBLIC" = on ] && cat <<EOF
+  MCP for Claude:        https://$TS_HOST/mcp
+                         claude.ai or the Claude app → Settings → Connectors → Add custom connector, paste it, Connect,
+                         then approve the same code in the tower: Tower control → MCP.
+EOF
+  fi
+  cat <<EOF
+
+  Next: open the page, start claude in the shell tab and log in. The tower's first-run guide does the rest.
+EOF
+}
+
+# -------------------------------------------------------------------------------------------------------------- options
+TAILSCALE_OPT="" PUBLIC_OPT="" LOGINS_OPT="" AUTHKEY=${TS_AUTHKEY:-} TS_NAME_OPT="" PORT_OPT="" SEED=""
+CONTAINER="" NO_START=0 PURGE=0 IMAGE_OPT="" ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tailscale) TAILSCALE_OPT=on ;;
+    --public) PUBLIC_OPT=on; TAILSCALE_OPT=on ;;
+    --allow) valid_login "${2:?--allow LOGIN}"; LOGINS_OPT="${LOGINS_OPT:+$LOGINS_OPT }$2"; shift ;;
+    --authkey) AUTHKEY=${2:?--authkey KEY}; shift ;;
+    --ts-name) valid_name "${2:?--ts-name NAME}"; TS_NAME_OPT=$2; shift ;;
+    --port) PORT_OPT=${2:?--port N}; shift ;;
+    --seed) SEED=${2:?--seed ORG/REPO}; shift ;;
+    --container) CONTAINER=${2:?--container C}; shift ;;
+    --no-start) NO_START=1 ;;
+    --purge) PURGE=1 ;;
+    --dir) DIR=${2:?--dir DIR}; shift ;;
+    --image) IMAGE_OPT=${2:?--image IMAGE}; shift ;;
+    --yes|-y) YES=1 ;;
+    -h|--help) usage 0 ;;
+    -*) die "unknown option $1 (--help)" ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
+load_install
+
+# Tailscale questions for add/adopt/tailscale on: sets TAILSCALE, PUBLIC, LOGINS, TS_NAME, the key file.
+tailscale_setup() {
+  local name=$1 key
+  TAILSCALE=on
+  [ -n "$PUBLIC_OPT" ] && PUBLIC=on
+  if [ -z "$PUBLIC_OPT" ] && [ "${PUBLIC:-off}" != on ]; then
+    ask_yn "Put its MCP on the internet too, for Claude's connectors and the Claude phone app?" n && PUBLIC=on || PUBLIC=off
+  fi
+  [ -n "$TS_NAME_OPT" ] && TS_NAME=$TS_NAME_OPT
+  if [ -n "$LOGINS_OPT" ]; then LOGINS=$LOGINS_OPT
+  elif [ -z "${LOGINS:-}" ] && [ "$YES" = 0 ]; then
+    ask LOGINS "Tailscale logins allowed into the page, space-separated (empty: anyone your policy lets in)?" ""
+    for key in $LOGINS; do valid_login "$key"; done
+  fi
+  # A node that joined before keeps its state; only a new one needs a key.
+  if $DOCKER volume inspect "tower-$name-ts" >/dev/null 2>&1; then return; fi
+  if [ -z "$AUTHKEY" ]; then
+    policy_help
+    ask_secret AUTHKEY "Tailscale auth key (tskey-auth-… or an OAuth client secret tskey-client-…):"
+  fi
+  case "$AUTHKEY" in tskey-auth-*|tskey-client-*) ;; *) die "that is not a Tailscale auth key" ;; esac
+  case "$AUTHKEY" in tskey-client-*\?*) ;; tskey-client-*) AUTHKEY="$AUTHKEY?ephemeral=false&preauthorized=true" ;; esac
+  mkdir -p "$DIR/env"; (umask 077; touch "$DIR/env/$name-ts.env")
+  set_kv "$DIR/env/$name-ts.env" TS_AUTHKEY "$AUTHKEY"
+}
+
+# Write a new tower's files: env (password, seed), conf. VOLUME and PORT may be set by the caller (adopt).
+new_tower() {
+  local name=$1
+  [ -f "$DIR/towers/$name.conf" ] && die "there is a tower '$name' already: ./tower-install status"
+  PORT=${PORT_OPT:-${PORT:-$(free_port 8081)}}
+  BROWSE_PORT=${BROWSE_PORT:-$(free_port 19988)}
+  VOLUME=${VOLUME:-tower-$name-home}
+  TS_NAME=${TS_NAME_OPT:-$name} LOGINS=${LOGINS:-} PUBLIC=${PUBLIC:-off} TAILSCALE=${TAILSCALE_OPT:-}
+  if [ -z "$TAILSCALE" ]; then
+    ask_yn "Give '$name' its own Tailscale address (the page on your tailnet, and optionally its MCP on the internet)?" n \
+      && TAILSCALE=on || TAILSCALE=off
+  fi
+  [ "$TAILSCALE" = on ] && tailscale_setup "$name"
+  mkdir -p "$DIR/env"; chmod 700 "$DIR/env"
+  local env="$DIR/env/$name.env"
+  if [ ! -f "$env" ]; then
+    (umask 077; cat > "$env" <<EOF
+# Settings for the tower '$name' (all options: docker/tower.env.example in agent-tower). Apply with
+#   ./tower-install update   (or: docker compose up -d $name, in $DIR)
+EOF
+)
+  fi
+  [ -n "$(kv "$env" TOWER_PASSWORD)" ] || set_kv "$env" TOWER_PASSWORD "$(password)"
+  [ -n "$SEED" ] && set_kv "$env" TOWER_SEED "$SEED"
+  save "$name"
+  save_install
+  render
+}
+
+bring_up() {  # bring_up NAME: start, join Tailscale, check, summary
+  local name=$1
+  CUR=$name; TS_HOST=""
+  if [ "$NO_START" = 1 ]; then say "wrote $DIR (not started: --no-start)"; return; fi
+  start "$name"
+  if [ "$TAILSCALE" = on ]; then
+    join_tailscale "$name"
+    [ "$PUBLIC" = on ] && { public_check "$TS_HOST" || true; }
+  fi
+  summary "$name"
+}
+
+cmd=${1:-}
+case "$cmd" in
+  ""|add)
+    name=${2:-}
+    if [ -z "$name" ]; then
+      [ -n "$(towers)" ] && { say "towers here: $(towers | tr '\n' ' ')"; usage 0; }
+      ask name "Name of your first tower?" work
+    fi
+    valid_name "$name"
+    [ -z "$cmd" ] && say "setting up the tower '$name' in $DIR"
+    new_tower "$name"
+    bring_up "$name"
+    ;;
+
+  adopt)
+    name=${2:?adopt NAME}; valid_name "$name"
+    [ -f "$DIR/towers/$name.conf" ] && die "there is a tower '$name' already: ./tower-install status"
+    preflight
+    c=$CONTAINER
+    [ -n "$c" ] || c=$($DOCKER ps -a --filter "label=com.docker.compose.service=$name" --format '{{.Names}} {{.Label "com.docker.compose.project"}}' \
+      | awk '$2 != "towers" {print $1; exit}')
+    [ -n "$c" ] || die "no container for '$name' (pass --container NAME; docker ps -a lists them)"
+    VOLUME=$($DOCKER inspect -f '{{range .Mounts}}{{if eq .Destination "/home/user"}}{{.Name}}{{end}}{{end}}' "$c")
+    [ -n "$VOLUME" ] || die "$c keeps /home/user in no volume: nothing to adopt"
+    PORT=$($DOCKER port "$c" 8080/tcp 2>/dev/null | head -1 | sed 's/.*://') || true
+    say "taking over $c: its volume $VOLUME${PORT:+, its port $PORT}"
+    # Its own settings: everything in its environment the image doesn't set itself (password, seed, tokens, …).
+    img_env=$($DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$($DOCKER inspect -f '{{.Image}}' "$c")" 2>/dev/null || true)
+    own_env=$($DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" \
+      | grep -vxF -e "$img_env" | grep -E '^[A-Z_][A-Z0-9_]*=' | grep -vE '^(TOWER_AUTH|TOWER_LOGINS|TOWER_BROWSE_PORT|PATH|HOME|HOSTNAME)=' || true)
+    # The relay's port, the same outside and in (19988 unless it was moved).
+    BROWSE_PORT=$($DOCKER port "$c" 2>/dev/null | sed -n 's|^\(199[0-9][0-9]\)/tcp.*|\1|p' | head -1) || true
+    mkdir -p "$DIR/env"; chmod 700 "$DIR/env"
+    env="$DIR/env/$name.env"
+    [ -f "$env" ] && die "$env exists already"
+    (umask 077; { echo "# Settings for the tower '$name', taken over from the container $c."; printf '%s\n' "$own_env"; } > "$env")
+    ask_yn "Stop and remove the container $c now (its volume $VOLUME stays)?" y || die "stopped; nothing changed but $env"
+    new_tower "$name"
+    if [ "$NO_START" = 0 ]; then
+      $DOCKER rm -f "$c" >/dev/null
+      say "removed $c"
+    fi
+    bring_up "$name"
+    echo "  The old setup's files (its compose.yaml and env file) are no longer used; this tower now lives in $DIR."
+    ;;
+
+  tailscale|public)
+    name=${2:?$cmd NAME on|off}; state=${3:?$cmd NAME on|off}
+    load "$name"
+    case "$state" in on|off) ;; *) die "$cmd NAME on|off" ;; esac
+    if [ "$cmd" = public ]; then
+      PUBLIC=$state; PUBLIC_OPT=$([ "$state" = on ] && echo on || true)
+      [ "$state" = on ] && [ "$TAILSCALE" != on ] && tailscale_setup "$name"
+    elif [ "$state" = on ]; then
+      tailscale_setup "$name"
+    else
+      TAILSCALE=off PUBLIC=off
+    fi
+    save "$name"; render
+    if [ "$NO_START" = 0 ]; then
+      if [ "$TAILSCALE" = off ]; then
+        compose rm -sf "$name-ts" >/dev/null 2>&1 || true
+        compose up -d "$name" >/dev/null
+        compose exec -T "$name" agent-tower mcp-remote public "" --json >/dev/null 2>&1 || true
+        say "$name has no Tailscale address now. Its device stays in your tailnet until you remove it (admin console)."
+      else
+        bring_up "$name"
+      fi
+    fi
+    ;;
+
+  status)
+    [ -n "$(towers)" ] || { say "no towers in $DIR yet: ./tower-install"; exit 0; }
+    running=$(compose ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
+    printf '%-12s %-9s %-24s %-40s %s\n' TOWER STATE PAGE TAILSCALE "PUBLIC MCP"
+    for t in $(towers); do
+      load "$t"
+      st=$(printf '%s\n' "$running" | awk -v s="$t" '$1 == s {print $2}')
+      host="-"; [ "$TAILSCALE" = on ] && host=$(ts_dns "$t") && host=${host:-not joined}
+      pub="-"; [ "$PUBLIC" = on ] && pub="https://$host/mcp"
+      printf '%-12s %-9s %-24s %-40s %s\n' "$t" "${st:-stopped}" "127.0.0.1:$PORT" "$host" "$pub"
+    done
+    ;;
+
+  check)
+    name=${2:?check NAME}; load "$name"; CUR=$name
+    code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
+    say "page on 127.0.0.1:$PORT: $code (want 401: it asks for the password)"
+    if [ "$TAILSCALE" = on ]; then
+      host=$(ts_dns "$name")
+      [ -n "$host" ] || die "$name-ts is not on the tailnet: ./tower-install logs $name-ts"
+      say "on the tailnet as $host"
+      [ "$PUBLIC" = on ] && public_check "$host" 60
+    fi
+    true
+    ;;
+
+  update)
+    preflight
+    [ -n "$(towers)" ] || die "no towers in $DIR yet"
+    render
+    say "pulling $IMAGE…"
+    compose pull -q
+    compose up -d --remove-orphans
+    new=$($DOCKER run --rm "$IMAGE" installer 2>/dev/null || true)
+    if [ -n "$new" ] && ! printf '%s\n' "$new" | cmp -s - "$0"; then
+      printf '%s\n' "$new" > "$0.new" && chmod +x "$0.new" && mv "$0.new" "$0" && say "tower-install updated itself from the image"
+    fi
+    "$0" --dir "$DIR" status
+    ;;
+
+  logs) compose logs -f --tail 100 "${2:?logs NAME}" ;;
+
+  remove)
+    name=${2:?remove NAME}; load "$name"
+    ask_yn "Stop and remove the tower '$name'$([ "$PURGE" = 1 ] && echo ", and DELETE its volume $VOLUME (logins, memory, sessions, repos)")?" n || exit 1
+    compose rm -sf "$name" "$name-ts" >/dev/null 2>&1 || true
+    if [ "$PURGE" = 1 ]; then
+      $DOCKER volume rm "$VOLUME" "tower-$name-ts" >/dev/null 2>&1 || true
+      rm -f "$DIR/env/$name.env" "$DIR/env/$name-ts.env"
+    fi
+    rm -f "$DIR/towers/$name.conf" "$DIR/tailscale/$name.json"
+    render
+    say "removed $name.$([ "$PURGE" = 1 ] || echo " Its volume $VOLUME and env/$name.env stay (docker volume rm $VOLUME deletes it).")"
+    [ "$TAILSCALE" = on ] && say "remove its device '$TS_NAME' in the Tailscale admin console."
+    true
+    ;;
+
+  *) usage ;;
+esac

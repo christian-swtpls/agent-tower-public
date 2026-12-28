@@ -17,7 +17,7 @@ so its tools are your view of the tower and a few of your actions.
 - **Token**: `atw_…` in `~/.local/share/agent-tower/mcp-remote.json` (mode 600). It is the only sign-in for `/mcp`.
 - **Mode**: `act` (default), `read` (the act tools refuse) or `off` (every request is refused, 503).
 - **Public address**: the https origin on port 443 that reaches this tower's `/mcp` from the internet (Tailscale
-  Funnel), e.g. `https://tower-mcp.<tailnet>.ts.net`. Claude's connectors sign in with OAuth issued for it.
+  Funnel), e.g. `https://work.<tailnet>.ts.net`. Claude's connectors sign in with OAuth issued for it.
 - **Connection (grant)**: one connector the user approved. Its tokens last an hour, and its refresh token (60 days)
   is replaced on every use. Revoke it in Tower control.
 
@@ -47,8 +47,8 @@ behind the MCP library's OAuth routes: Dynamic Client Registration (only Claude'
 `https://claude.ai/api/mcp/auth_callback`), PKCE, and the discovery metadata (`/.well-known/…`). The laptop token is
 accepted on the same endpoint.
 
-1. Give the tower a public address: a Tailscale sidecar, set up with `scripts/tower-phone up <tower>` on the host
-   ([docs/phone.md](phone.md)). That sets it in the tower too (`agent-tower mcp-remote public https://…`).
+1. Give the tower a public address: its Tailscale node with Funnel, `./tower-install public <tower> on` on the host
+   ([install.md](install.md#public-mcp-for-claude)). That sets it in the tower too (`agent-tower mcp-remote public https://…`).
 2. On claude.ai, go to Settings → Connectors → Add custom connector, and give it the connector URL (`<public address>/mcp`).
 3. Press Connect. The browser waits on `/mcp/approve`, which shows a code such as `K7P-4QX`, and the tower sends a push.
 4. In Tower control → MCP, check that the code matches and press Approve (`agent-tower mcp-remote approve ID`). Only
