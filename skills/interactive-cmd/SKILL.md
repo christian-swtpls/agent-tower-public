@@ -116,10 +116,16 @@ tmux send-keys -t "$P" -l "$CMD"; tmux send-keys -t "$P" Enter
   code the user pastes back): in the browser terminal the sign-in becomes an HTML panel beside this Claude's tab (QR
   code, code with Copy, links, paste field, Cancel), and the command runs out of sight in the tmux session `_signins`.
   A failure's last lines come back on stderr. Off: `TOWER_LOGIN_HTML=0`.
-- AWS and Google Cloud: `login-pane.sh --panel ~/.claude/skills/interactive-cmd/scripts/aws-login.sh --profile <name>
-  --region us-east-1`, or `.../gcloud-login.sh` (`gcloud-login.sh application-default` for the ADC login). Both sign
-  in on any device and take the code back through the panel's paste field (paste-login.sh does that for any command
-  that prints a link and reads a code).
+- Google Cloud: `~/.claude/skills/interactive-cmd/scripts/gcloud-login.sh`, run directly (it opens its own panel
+  when it has no terminal). It signs in the gcloud CLI and ADC together, only if needed: in the 🌐 Chrome tab (account
+  preselected, the user clicks Allow) and, at the same time, through a QR code in the panel for any device, with the
+  code pasted back into its field. `--check` only checks (exit 0 fine, 1 sign-in needed, 2 expires within the hour),
+  `--force` signs in anyway, `--reauth-hours N` when the organisation's Workspace makes Google ask again every N h
+  ("Google Cloud session control"), `--account EMAIL` to preselect an account gcloud doesn't know yet. A team wrapper
+  sets its window and name: `TOWER_GCLOUD_LOGIN_NAME=<wrapper> exec gcloud-login.sh --reauth-hours 16 "$@"`.
+- AWS: `login-pane.sh --panel ~/.claude/skills/interactive-cmd/scripts/aws-login.sh --profile <name> --region
+  us-east-1`. It signs in on any device and takes the code back through the panel's paste field (paste-login.sh does
+  that for any command that prints a link and reads a code).
 - Otherwise (or when the tower has no panel): on a big screen a side pane beside Claude (the upper part of the IDE pane
   when one is open), under 120 columns a new tab, so the QR gets the full width. It decides by the screen the user used
   last.
