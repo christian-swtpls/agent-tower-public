@@ -288,6 +288,18 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
 
 
 @needs_node
+def test_the_gui_plugin_offers_open_in_slack_before_the_draft_is_staged(conn):
+    """A draft with a channel shows Open in Slack right away (it showed only once staged, with a link)."""
+    drafts.add(conn, "ses_abc", [{**DRAFT, "slack_channel_id": "C0CR1PC4G48", "thread_ts": "1798466214.424339"},
+                                 {**DRAFT, "title": "No channel"}])
+    js = GUI % {"state": json.dumps(dock.state(conn, "ses_abc")), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    body = json.loads(r.stdout)["panels"]["drafts"]["body"]
+    assert body.count("Open in Slack") == 1 and "app_redirect?channel=C0CR1PC4G48" in body
+
+
+@needs_node
 def test_the_gui_plugin_squeezes_a_wide_side_pane_and_offers_plan_and_pane_pills(conn):
     state = dock.state(conn, "ses_abc")
     # A table padded out to an 80-column terminal: too wide for a 400 pt panel at 10 pt.
