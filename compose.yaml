@@ -3,6 +3,8 @@
 #   cp docker/tower.env.example docker/work.env   # and fill it in (chmod 600)
 #   docker compose up -d
 # then open http://localhost:8081 (user "tower"). Add a profile by copying the service block below.
+# This file is for building and trying the image from the repo. To run towers on a machine (several towers, each its
+# own Tailscale address, public MCP for Claude's connectors, updates), use scripts/tower-install: docs/install.md.
 x-tower: &tower
   image: ${TOWER_IMAGE:-agent-tower:latest}   # or a published one, e.g. ghcr.io/<owner>/agent-tower:v0.2
   build:
@@ -15,22 +17,6 @@ x-tower: &tower
     - no-new-privileges:true
   networks: [tower-net]
 
-# A tower's public address for Claude's connectors and the Claude phone app (docs/phone.md): a Tailscale node of its
-# own beside it, with Funnel passing on only /mcp and its sign-in (docker/tailscale-serve.json). It shares the tower's
-# network (127.0.0.1:8080 is the tower's page) but not its files, so no agent in the tower can change what is public.
-# Off until you ask for it: `scripts/tower-phone up work` (or docker compose --profile phone up -d).
-x-tower-mcp: &tower-mcp
-  image: tailscale/tailscale:stable
-  restart: unless-stopped
-  profiles: [phone]
-  environment: &tower-mcp-env
-    TS_USERSPACE: "true"
-    TS_STATE_DIR: /var/lib/tailscale
-    TS_SERVE_CONFIG: /config/serve.json
-    TS_EXTRA_ARGS: --advertise-tags=tag:tower-mcp
-  security_opt:
-    - no-new-privileges:true
-
 services:
   work:
     <<: *tower
@@ -41,13 +27,6 @@ services:
     ports: ["127.0.0.1:8081:8080", "127.0.0.1:19988:19988"]
     volumes: ["work-home:/home/user"]
 
-  work-mcp:                        # its public address (docs/phone.md); two lines per tower: the name and the tower
-    <<: *tower-mcp
-    network_mode: service:work
-    env_file: [{path: docker/work-mcp.env, required: false}]   # TS_AUTHKEY (docker/tower-mcp.env.example)
-    environment: {<<: *tower-mcp-env, TS_HOSTNAME: work-mcp}
-    volumes: ["./docker/tailscale-serve.json:/config/serve.json:ro", "work-mcp-state:/var/lib/tailscale"]
-
   # research:
   #   <<: *tower
   #   hostname: research
@@ -55,12 +34,6 @@ services:
   #   environment: {TOWER_BROWSE_PORT: "19989"}   # each tower its own relay port, the same outside and in
   #   ports: ["127.0.0.1:8082:8080", "127.0.0.1:19989:19989"]
   #   volumes: ["research-home:/home/user"]
-  # research-mcp:
-  #   <<: *tower-mcp
-  #   network_mode: service:research
-  #   env_file: [{path: docker/research-mcp.env, required: false}]
-  #   environment: {<<: *tower-mcp-env, TS_HOSTNAME: research-mcp}
-  #   volumes: ["./docker/tailscale-serve.json:/config/serve.json:ro", "research-mcp-state:/var/lib/tailscale"]
 
 # Its own network, so a host firewall rule can single the towers out. On an EC2 host, keep them away from the
 # instance role:  iptables -I DOCKER-USER -s 172.30.0.0/24 -d 169.254.169.254 -j REJECT
@@ -72,6 +45,4 @@ networks:
 
 volumes:
   work-home:
-  work-mcp-state:
   # research-home:
-  # research-mcp-state:

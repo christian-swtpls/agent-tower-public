@@ -3,8 +3,9 @@
 # the window bar, ttyd and Caddy. Each service restarts when it exits; the container stops with tini.
 #
 # Environment (see docker/tower.env.example):
-#   TOWER_AUTH       password (default) | none
+#   TOWER_AUTH       password (default) | tailscale | none
 #   TOWER_PASSWORD   required when TOWER_AUTH=password; user name is "tower"
+#   TOWER_LOGINS     TOWER_AUTH=tailscale: the Tailscale logins let in without the password (empty: any login)
 #   TOWER_PORT       port inside the container (default 8080)
 #   TOWER_SESSION    tmux session the page opens (default main)
 #   TOWER_DAGU       on (default: Dagu starts once there is a workflow, see dagu.sh) | off
@@ -12,6 +13,9 @@
 #   TOWER_BROWSE     on (default: browse's relay listens for the user's own Chrome) | off
 #   TOWER_BROWSE_PORT  the relay's port (default 19988), published on the host as the same port
 set -euo pipefail
+
+# `docker run --rm <image> installer` prints the host installer (scripts/tower-install; docs/install.md).
+if [ "${1:-}" = installer ]; then exec cat /opt/agent-tower/tower-install; fi
 
 app=/opt/agent-tower/docker
 browser=/opt/browser-tmux
@@ -28,18 +32,8 @@ tower-update --drop-stale || true
 config="$HOME/.config/agent-tower/config.toml"
 grep -qs '^workspaces' "$config" || printf 'workspaces = ["~/work"]\n' >> "$config"
 
-# Sign-in rule for Caddy.
-case "${TOWER_AUTH:-password}" in
-  password)
-    if [ -z "${TOWER_PASSWORD:-}" ]; then
-      log "Set TOWER_PASSWORD (or TOWER_AUTH=none for a port published on 127.0.0.1 only)."
-      exit 1
-    fi
-    printf 'basic_auth {\n\ttower %s\n}\n' "$(caddy hash-password --plaintext "$TOWER_PASSWORD")" > "$TOWER_STATE/auth.caddy"
-    ;;
-  none) : > "$TOWER_STATE/auth.caddy" ;;
-  *) log "TOWER_AUTH must be password or none"; exit 1 ;;
-esac
+# Sign-in rule for Caddy (auth-caddy.sh: password, tailscale or none).
+"$app/auth-caddy.sh" > "$TOWER_STATE/auth.caddy" || exit 1
 unset TOWER_PASSWORD
 
 # Agents: Tower hooks, MCP and reporting rules; the browser rules and the chrome-devtools MCP on our Chrome.
