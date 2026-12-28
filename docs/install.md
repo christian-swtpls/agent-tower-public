@@ -131,11 +131,12 @@ Funnel, and the tower answers only the MCP there.
   must answer, the page must not. If the page answers, it turns public off again at once.
 
 Then connect Claude:
-1. On claude.ai or in the Claude app: **Settings → Connectors → Add custom connector**, name it (e.g. "Work tower"),
-   URL `https://NAME.<tailnet>.ts.net/mcp`, Add.
-2. Press **Connect**. Your browser shows a code such as `K7P-4QX`, and the tower sends you a notification.
-3. In the tower: **Tower control → MCP**. Approve the same code, only if you just pressed Connect.
-4. Done: ask Claude "what are my tower sessions doing?".
+1. **Tower control → MCP → "Claude app and claude.ai"**: scan the QR code with your phone, or press **Add to Claude**.
+   Claude opens with the tower filled in (rename it if you like): **Add**.
+2. Press **Connect**. With Tailscale on that device, the tower asks "Allow?", signed in by your Tailscale login: tap
+   **Allow**. Without Tailscale it shows a code such as `K7P-4QX` instead. That code appears on the same card in Tower
+   control with an Approve button: approve it only if you just pressed Connect.
+3. Done: ask Claude "what are my tower sessions doing?".
 
 What connectors may do is Tower control → MCP → Allow: read + act, read only, or off. Laptop clients (Claude Desktop,
 Cursor, Claude Code, …) don't need the public address: Tower control → MCP → Connect a client ([remote-mcp.md](remote-mcp.md)).
@@ -165,9 +166,12 @@ themselves after the restart (Resume / reopen).
 Moving from the older setups:
 - **The host's own `tailscale serve` in front of port 8081**: the tower's own address replaces it. Once that works,
   remove the host's rule (`sudo tailscale serve reset`, or only the tower's path) so the page has one way in.
-- **The `tower-mcp` node inside a tower** (the stopgap before the sidecar): after `public NAME on` works, stop it in
-  the tower (`kill $(cat ~/.local/share/tower-tailscale/tailscaled.pid)`), delete the `tower-mcp` device in the
-  admin console, and in Claude replace the old connector with the new URL (connectors can't be edited).
+- **A Tailscale node inside the tower** (`agent-tower mcp-remote node setup`, or Tower control → MCP → Make
+  reachable): `adopt` takes it over into the sidecar. It stops the old container, copies the node's state into the
+  sidecar's volume `tower-NAME-ts`, and removes the tower's `start.d` link, so the old node never runs twice. The node
+  keeps its name, address and tag, no auth key is needed, and Claude's connectors keep working (they are tied to that
+  address). Public stays on if it was on. The old state stays in the tower's volume as
+  `~/.local/share/tower-tailscale/state.in-sidecar`. Not with `--no-start`: the node moves in one go.
 
 ## Updates
 - **Tower code** (most releases): inside the tower, `tower-update vX.Y.Z`. Running sessions survive.
