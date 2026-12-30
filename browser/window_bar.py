@@ -177,12 +177,23 @@ def with_view_tab(result, view):
 
 def select_for_missing_view(view, target, current):
     """A switch while the page's view is gone: remembered for the view (it opens there when the terminal attaches
-    again), so the base session, which other things show, does not move."""
-    if not any(window["id"] == target for window in current):
+    again), so the base session, which other things show, does not move. `current` is the tab list, or just the
+    window ids (a quick switch: building the tab list runs `agent-tower status`, seconds on a busy box, and a page on
+    a slow connection then gave up and showed its old tab while the server had switched, so the tabs flipped)."""
+    ids = [window if isinstance(window, str) else window["id"] for window in current]
+    if target not in ids:
         return HTTPStatus.NOT_FOUND, {"error": "That tab is no longer available."}
     tab_trace(f"server view {view} missing: select {target} remembered for it")
     run_tmux("set-option", "-g", f"@view_tab_{view}", target)
+    if all(isinstance(window, str) for window in current):
+        return HTTPStatus.OK, {"selected": target}
     return HTTPStatus.OK, [dict(window, active=window["id"] == target) for window in current]
+
+
+def window_ids(session):
+    """The session's window ids, from one tmux call (no tab states)."""
+    return [line for line in run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}").split()
+            if re.fullmatch(r"@\d+", line)]
 
 
 TOWER = shutil.which("agent-tower") or str(Path.home() / ".local/bin/agent-tower")
@@ -196,10 +207,38 @@ def tower_panes():
 
     "Need the user" is what the hooks saw: a permission prompt or question still open (the Tower's notifications);
     towers older than notifications fall back to the NEED YOU flag. Also refreshes pane_info(). Both empty when
-    the Tower is missing or fails."""
+    the Tower is missing or fails.
+
+    Once it has an answer, an old one is returned at once while a background thread asks again: `agent-tower status`
+    takes seconds on a busy box, and every tab-list request waited for it (one took 54 s under a load of 87)."""
+    global _tower_refreshing
+    stamp, cached = _tower_cache
+    if time.monotonic() - stamp < TOWER_CACHE_S:
+        return cached
+    if not stamp:   # no answer yet: wait for the first one
+        return _refresh_tower()
+    with _tower_lock:
+        start, _tower_refreshing = not _tower_refreshing, True
+    if start:
+        Thread(target=_refresh_tower_in_background, daemon=True).start()
+    return cached
+
+
+_tower_lock = Lock()
+_tower_refreshing = False
+
+
+def _refresh_tower_in_background():
+    global _tower_refreshing
+    try:
+        _refresh_tower()
+    finally:
+        with _tower_lock:
+            _tower_refreshing = False
+
+
+def _refresh_tower():
     global _tower_cache, _pane_info
-    if time.monotonic() - _tower_cache[0] < TOWER_CACHE_S:
-        return _tower_cache[1]
     waiting, live, info = {}, {}, {}
     try:
         status = json.loads(subprocess.run([TOWER, "status", "--json"], capture_output=True, text=True,
@@ -2843,7 +2882,8 @@ def handler(default_session, origin):
             try:
                 session, missing = resolve_view(payload.get("session"), payload.get("view"), default_session)
                 if payload.get("action", "select") == "select" and missing:
-                    status, result = select_for_missing_view(missing, payload.get("window"), windows(session))
+                    status, result = select_for_missing_view(
+                        missing, payload.get("window"), window_ids(session) if payload.get("quick") else windows(session))
                     self.send(status, {"selected": payload.get("window")} if payload.get("quick") and status == HTTPStatus.OK
                               else result)
                     return
