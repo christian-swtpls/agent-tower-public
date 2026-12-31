@@ -4,90 +4,145 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>Tower (web)</title>
 <style>
-  :root { --bg:#0b0d10; --bar:#14171c; --tab:#1c2027; --tab-on:#2a303a; --fg:#e6e9ee; --dim:#8a93a2; --line:#262b33;
-          --busy:#3fb950; --wait:#f0b429; --err:#f85149; --done:#58a6ff; }
+  :root { --side:#272b32; --card:#343941; --card-line:#474d57; --fg:#e8ebef; --dim:#9aa2ad; --on:#d8f0a2; --on-fg:#1d2410;
+          --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#3d4a66; --w:256px }
   * { box-sizing:border-box }
-  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.3 system-ui,-apple-system,sans-serif; overflow:hidden }
-  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer }
-  #bar { display:flex; align-items:center; gap:4px; height:40px; padding:0 6px; background:var(--bar); border-bottom:1px solid var(--line) }
-  #tabs { display:flex; gap:3px; flex:1; overflow-x:auto; scrollbar-width:none; height:100% ; align-items:center }
-  #tabs::-webkit-scrollbar { display:none }
-  .tab { position:relative; display:flex; align-items:center; gap:6px; height:30px; max-width:220px; min-width:90px; padding:0 8px 0 10px;
-         background:var(--tab); border-radius:7px; white-space:nowrap; flex-shrink:0; user-select:none }
-  .tab.on { background:var(--tab-on); box-shadow:inset 0 -2px 0 var(--fg) }
-  .tab .stripe { position:absolute; left:0; top:4px; bottom:4px; width:3px; border-radius:2px }
-  .tab .title { overflow:hidden; text-overflow:ellipsis; flex:1 }
-  .tab .folder { color:var(--dim); font-size:11px; max-width:70px; overflow:hidden; text-overflow:ellipsis }
-  .tab .x { opacity:0; width:18px; height:18px; border-radius:4px; color:var(--dim); line-height:18px; text-align:center }
-  .tab:hover .x, .tab.on .x { opacity:1 }
-  .tab .x:hover { background:#ffffff18; color:var(--fg) }
-  .dot { width:8px; height:8px; border-radius:50%; background:#4a515c; flex-shrink:0 }
-  .dot.busy { background:var(--busy); animation:pulse 1.2s infinite }
-  .dot.waiting { background:var(--wait) }
-  .dot.error { background:var(--err) }
-  .dot.done { background:var(--done) }
-  @keyframes pulse { 50% { opacity:.35 } }
-  .iconbtn { height:30px; min-width:30px; padding:0 8px; border-radius:7px; color:var(--dim); flex-shrink:0 }
-  .iconbtn:hover { background:var(--tab); color:var(--fg) }
-  #attention { display:flex; flex-direction:column; gap:1px; background:var(--line) }
-  .need { display:flex; align-items:center; gap:8px; padding:6px 10px; background:#2a2310; font-size:12.5px }
-  .need.question { background:#13233a }
-  .need .who { font-weight:600; white-space:nowrap; cursor:pointer }
-  .need .what { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace,monospace; color:#f3e6c2 }
-  .need.question .what { font-family:inherit; color:#cfe0f7 }
-  .need button { padding:3px 10px; border-radius:6px; background:#ffffff14; white-space:nowrap }
-  .need button.yes { background:#238636 }
-  .need button.no { background:#6e2a2a }
-  #frames { position:absolute; left:0; right:0; bottom:0; overflow:hidden }
-  #frames iframe { --crop:44px; position:absolute; left:0; top:calc(-1*var(--crop)); width:100%; height:calc(100% + var(--crop)); border:0; background:#080808; visibility:hidden }
-  #frames iframe.on { visibility:visible }
-  @media (max-width:767px) { #frames iframe { --crop:133px } .tab { max-width:150px; min-width:70px } .tab .folder { display:none } }
-  #empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; color:var(--dim) }
+  html,body { margin:0; height:100%; background:#121418; color:var(--fg); font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden }
+  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0 }
+  #side { position:absolute; left:0; top:0; bottom:0; width:var(--w); background:var(--side); display:flex; flex-direction:column;
+          border-right:1px solid #1b1e23; z-index:5; transition:transform .18s }
+  #head { display:flex; align-items:center; gap:10px; padding:8px 8px 6px }
+  #logo { width:46px; height:38px; border-radius:9px; background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
+  #sys { flex:1; display:flex; justify-content:space-around; font:600 11px/1.15 ui-monospace,monospace; color:#c9ced6; text-align:center }
+  #sys b { display:block; font-weight:600 }
+  #list { flex:1; overflow-y:auto; padding:2px 8px 8px; display:flex; flex-direction:column; gap:7px; scrollbar-width:thin }
+  .card { position:relative; display:block; width:100%; text-align:left; background:var(--card); border:1px solid var(--card-line);
+          border-radius:10px; padding:8px 26px 9px 11px; overflow:hidden }
+  .card:hover { border-color:#5b626d }
+  .card.on { background:var(--on); color:var(--on-fg); border-color:var(--on) }
+  .card.on .sub, .card.on .act { color:#3c4a22 }
+  .card .stripe { position:absolute; left:0; top:0; bottom:0; width:4px }
+  .card .t { display:flex; align-items:center; gap:6px; font-weight:700; font-size:15.5px }
+  .card .t .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 }
+  .card .n { color:inherit; opacity:.9 }
+  .badge { flex-shrink:0; font-size:11.5px; font-weight:700; padding:1px 7px; border-radius:9px; background:var(--badge); color:#dfe6f5 }
+  .badge.wait { background:var(--wait); color:#2b1d00 }
+  .card .sub { color:var(--dim); font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .card .act { color:var(--dim); font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .card .act.busy { color:#9fdca7 } .card.on .act.busy { color:#2d6a1f }
+  .card .act.err { color:var(--err) }
+  .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
+  .card .bar { position:absolute; left:10px; right:10px; bottom:2px; height:3px; border-radius:2px; background:var(--busy); animation:work 1.6s ease-in-out infinite }
+  .card.done-dot::after { content:""; position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%; background:var(--done) }
+  @keyframes work { 0% { opacity:.35 } 50% { opacity:1 } 100% { opacity:.35 } }
+  .need { margin-top:7px; padding:7px; border-radius:8px; background:#3d3420; color:#f6e7bf; font-size:12.5px; white-space:normal }
+  .card.on .need { background:#f7e7b5; color:#4a3500 }
+  .need code { font:12px ui-monospace,monospace; word-break:break-all }
+  .need .btns { display:flex; gap:5px; margin-top:6px }
+  .need .btns button { flex:1; padding:4px 0; border-radius:6px; background:#ffffff1c; font-size:12.5px; font-weight:600 }
+  .need .btns .yes { background:#2f8a3e; color:#fff } .need .btns .no { background:#8a3434; color:#fff }
+  .tile { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; border-radius:10px; background:var(--card);
+          border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0 }
+  .tile.dashed { border-style:dashed; background:transparent }
+  .tile svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+  #foot { border-top:1px solid #1b1e23; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#c9ced6 }
+  #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  #main { position:absolute; left:var(--w); right:0; top:0; bottom:0; overflow:hidden }
+  #main iframe { --crop:44px; position:absolute; left:0; top:calc(-1*var(--crop)); width:100%; height:calc(100% + var(--crop)); border:0; background:#080808; visibility:hidden }
+  #main iframe.on { visibility:visible }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim) }
   #empty[hidden] { display:none }
-  #empty button { padding:8px 16px; border-radius:8px; background:var(--tab-on); color:var(--fg) }
-  dialog { background:var(--bar); color:var(--fg); border:1px solid var(--line); border-radius:12px; padding:16px; width:min(560px,94vw) }
+  #menu-btn { display:none }
+  @media (max-width:767px) {
+    #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
+    body.drawer #side { transform:none }
+    #main { left:0; top:44px }
+    #main iframe { --crop:133px }
+    #menu-btn { display:flex; position:absolute; left:0; right:0; top:0; height:44px; align-items:center; gap:10px; padding:0 12px;
+                background:var(--side); font-weight:700; z-index:4; text-align:left }
+    #menu-btn .t { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  }
+  dialog { background:var(--side); color:var(--fg); border:1px solid var(--card-line); border-radius:12px; padding:16px; width:min(560px,94vw) }
   dialog::backdrop { background:#000a }
-  dialog h2 { margin:0 0 12px; font-size:15px }
-  dialog label { display:block; color:var(--dim); margin:10px 0 4px }
-  dialog input, dialog textarea { width:100%; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit }
+  dialog h2 { margin:0 0 12px; font-size:16px }
+  dialog label { display:block; color:var(--dim); margin:10px 0 4px; font-size:13px }
+  dialog input, dialog textarea { width:100%; background:#1a1d22; color:var(--fg); border:1px solid var(--card-line); border-radius:8px; padding:8px; font:inherit; font-size:14px }
   dialog textarea { min-height:90px; resize:vertical }
   dialog .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px }
-  dialog .row button { padding:7px 14px; border-radius:8px; background:var(--tab-on) }
-  dialog .row button.primary { background:#238636 }
-  #olist { max-height:60vh; overflow:auto; display:flex; flex-direction:column; gap:2px }
-  #olist button { display:flex; gap:8px; align-items:center; text-align:left; padding:8px; border-radius:8px }
-  #olist button:hover { background:var(--tab) }
-  #olist .f { color:var(--dim); font-size:11px; margin-left:auto }
-  #menu { position:fixed; z-index:10; background:var(--bar); border:1px solid var(--line); border-radius:10px; padding:6px; min-width:180px; box-shadow:0 8px 24px #0009 }
-  #menu[hidden] { display:none }
-  #menu button { display:block; width:100%; text-align:left; padding:6px 10px; border-radius:6px }
-  #menu button:hover { background:var(--tab) }
-  #menu .colors { display:flex; gap:6px; padding:6px 10px }
-  #menu .colors button { width:18px; height:18px; padding:0; border-radius:50%; border:1px solid #fff3 }
+  dialog .row button { padding:7px 14px; border-radius:8px; background:var(--card) }
+  dialog .row button.primary { background:#2f8a3e }
+  #olist { max-height:60vh; overflow:auto; display:flex; flex-direction:column; gap:3px }
+  #olist button { display:flex; gap:8px; align-items:center; text-align:left; padding:8px; border-radius:8px; font-size:14px }
+  #olist button:hover { background:var(--card) }
+  #olist .f { color:var(--dim); font-size:12px; margin-left:auto }
+  /* the tab menu (as the tower's) */
+  #tabmenu { width:min(400px,94vw); padding:18px 16px 10px; font-size:15px }
+  #tabmenu h2 { margin:0 0 2px 2px; font-size:19px }
+  #tabmenu .m-sub { color:var(--dim); margin:0 0 10px 2px; font-size:14px }
+  #tabmenu .opt { display:flex; align-items:center; justify-content:space-between; width:100%; padding:8px 2px; border-radius:6px; text-align:left }
+  #tabmenu .opt:hover { background:#ffffff0a }
+  #tabmenu kbd { font:600 12px ui-monospace,monospace; background:#3a4049; color:#c3c9d2; border-radius:5px; padding:3px 7px }
+  #tabmenu .colors { display:flex; gap:12px }
+  #tabmenu .colors button { width:24px; height:24px; border-radius:50% }
+  #tabmenu .colors button[aria-pressed=true] { box-shadow:0 0 0 2px var(--side), 0 0 0 4px #e8ebef }
+  #tabmenu .colors .none { border:2px solid #9aa2ad; background:linear-gradient(135deg,transparent 45%,#9aa2ad 45%,#9aa2ad 55%,transparent 55%) }
+  #tabmenu hr { border:0; border-top:1px solid var(--card-line); margin:8px 0 }
+  #tabmenu .sect { display:flex; justify-content:space-between; align-items:center; color:var(--dim); font:700 12.5px system-ui; letter-spacing:.06em; padding:6px 2px }
+  #tabmenu .sect button { font-size:14px; letter-spacing:0; font-weight:500; color:#c3c9d2 }
+  #tabmenu .page { display:flex; align-items:center; gap:8px; padding:6px 2px; font-size:14.5px }
+  #tabmenu .page span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer }
+  #tabmenu .page button { color:var(--dim); font-size:18px; width:24px }
+  #tabmenu .danger { color:#f2a9a3 }
+  #tabmenu .hint { text-align:center; color:var(--dim); font-size:12.5px; margin-top:6px }
+  /* Chrome tile, its page list, the live view */
+  .chrome-tile { position:relative; justify-content:flex-start }
+  .chrome-tile.on { border-color:var(--on); color:var(--on) }
+  .chrome-tile .drop { margin-left:8px; width:34px; height:26px; border-radius:6px; background:#ffffff12; display:grid; place-items:center }
+  .chrome-tile .drop svg { width:16px; height:16px }
+  #pagelist { position:fixed; z-index:9; width:min(380px,92vw); max-height:70vh; overflow:auto; background:var(--side); border:1px solid var(--card-line);
+              border-radius:10px; padding:6px; box-shadow:0 8px 24px #0009; font-size:14px }
+  #pagelist[hidden] { display:none }
+  #pagelist .page { display:flex; align-items:center; gap:8px; padding:7px 8px; border-radius:6px; cursor:pointer }
+  #pagelist .page:hover { background:var(--card) }
+  #pagelist .page .tt { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #pagelist .page .ow { color:var(--dim); font-size:12px; white-space:nowrap }
+  #pagelist .page button { color:var(--dim); font-size:17px }
+  #chromeview { position:absolute; inset:0; background:#0b0c0e; display:none }
+  #chromeview.on { display:block }
+  #chromeview img { width:100%; height:100%; object-fit:contain; object-position:top center; display:block; user-select:none; -webkit-user-drag:none }
+  #chromeview .msg { position:absolute; top:12px; left:0; right:0; text-align:center; color:var(--dim) }
+  #keys { position:absolute; opacity:0; width:1px; height:1px; left:-10px }
 </style>
 
-<div id="bar">
-  <div id="tabs" role="tablist"></div>
-  <button class="iconbtn" id="openbtn" title="Open an existing session">Open…</button>
-  <button class="iconbtn" id="newbtn" title="New session (Alt+N)" style="font-size:18px">+</button>
-</div>
-<div id="attention"></div>
-<div id="frames"><div id="empty"><div>No tabs open.</div><button id="emptynew">New session</button></div></div>
-
-<div id="menu" hidden></div>
+<button id="menu-btn"><span>☰</span><span class="t">Tower</span><span id="menu-need"></span></button>
+<nav id="side">
+  <div id="head">
+    <div id="logo" title="Tower (web demo)">📡</div>
+    <div id="sys"><span>CPU<b id="cpu">–</b></span><span>RAM<b id="ram">–</b></span><span>Disk<b id="disk">–</b></span></div>
+  </div>
+  <div id="list"></div>
+  <div id="foot">
+    <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+    <button title="Needs you" id="bell"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
+  </div>
+</nav>
+<main id="main"><div id="empty">No tabs open. Use “New tab”.</div>
+  <section id="chromeview"><img id="screen" alt="Shared Chrome" draggable="false"><p class="msg" id="cmsg"></p><input id="keys" autocomplete="off" autocapitalize="off"></section>
+</main>
+<div id="pagelist" hidden></div>
+<dialog id="tabmenu"></dialog>
 
 <dialog id="newdlg">
   <form method="dialog" id="newform">
-    <h2>New session</h2>
+    <h2>New tab</h2>
     <label for="folder">Folder</label>
     <input id="folder" list="folders" autocomplete="off">
     <datalist id="folders"></datalist>
     <label for="prompt">First prompt (optional)</label>
-    <textarea id="prompt" placeholder="What should it do?"></textarea>
+    <textarea id="prompt" placeholder="What should it do?  (Ctrl+Enter starts)"></textarea>
     <div class="row"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="go">Start</button></div>
   </form>
 </dialog>
-
 <dialog id="opendlg">
   <h2>Open a session</h2>
   <div id="olist"></div>
@@ -97,63 +152,79 @@
 <script>
 const $ = (s) => document.querySelector(s)
 const COLORS = { violet: "#a371f7", pink: "#f778ba", cyan: "#39c5cf", orange: "#f0883e", green: "#3fb950" }
-const frames = new Map()        // session id -> iframe
-let state = { tabs: [], others: [] }
+const frames = new Map()
+let state = { tabs: [], others: [], sys: {}, now: Date.now() }
 let shown = localStorage.getItem("tw.shown")
-const seen = JSON.parse(localStorage.getItem("tw.seen") || "{}")   // id -> last time looked at (for the "done" dot)
+const seen = JSON.parse(localStorage.getItem("tw.seen") || "{}")
 const post = (action, body) => fetch(`api/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
   .then((r) => r.json()).then((j) => { if (j.error) alert(j.error); return j })
 const short = (folder) => (folder || "").split("/").filter(Boolean).pop() || "/"
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+const ago = (t) => { if (!t) return ""; const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d` }
+const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>'
 
-function dotClass(t) {
-  if (t.status === "waiting" || t.pending?.length) return "waiting"
-  if (t.status === "busy" || t.status === "error") return t.status
-  if (t.done && t.id !== shown && t.done > (seen[t.id] || 0)) return "done"
-  return ""
+function activity(t) {
+  const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
+  if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
+  if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
+  if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
+  return last ? `<div class="act">✓ ${ago(t.last?.at || t.updated)} · ${esc(last)}</div>` : `<div class="act">${esc(short(t.folder))}</div>`
 }
 
-function layout() { $("#frames").style.top = ($("#bar").offsetHeight + $("#attention").offsetHeight) + "px" }
+function card(t, i) {
+  const el = document.createElement("div")
+  const unseen = t.done && t.id !== shown && t.done > (seen[t.id] || 0) && t.status === "idle"
+  el.className = "card" + (t.id === shown && !chromeOn ? " on" : "") + (unseen ? " done-dot" : "")
+  el.draggable = true
+  el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
+  const waiting = t.pending?.length || 0
+  el.innerHTML = `<span class="stripe" style="background:${COLORS[t.color] || "transparent"}"></span>
+    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${waiting ? `<span class="badge wait">${waiting}</span>` : ""}</div>
+    <div class="sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}</div>
+    ${activity(t)}
+    ${(t.pending || []).map((p) => p.kind === "permission"
+      ? `<div class="need"><code>${esc(p.text)}</code><div class="btns"><button class="yes" data-req="${p.id}" data-d="once">Allow</button><button data-req="${p.id}" data-d="always">Always</button><button class="no" data-req="${p.id}" data-d="reject">Deny</button></div></div>`
+      : `<div class="need">Question: ${esc(p.text)}<div class="btns"><button data-open>Answer</button></div></div>`).join("")}
+    <span class="grip" title="Drag to move">⋮⋮</span>
+    ${t.status === "busy" ? '<span class="bar"></span>' : ""}`
+  el.onclick = (e) => {
+    const b = e.target.closest("button")
+    if (b?.dataset.req) { e.stopPropagation(); return post("permission", { id: t.id, request: b.dataset.req, decision: b.dataset.d }) }
+    show(t.id)
+  }
+  el.oncontextmenu = (e) => { e.preventDefault(); menu(t) }
+  let press   // long-press on a phone opens the menu too
+  el.ontouchstart = () => { press = setTimeout(() => menu(t), 550) }
+  el.ontouchend = el.ontouchmove = () => clearTimeout(press)
+  el.onauxclick = (e) => { if (e.button === 1) post("close", { id: t.id }) }
+  el.ondblclick = () => rename(t)
+  el.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id)
+  el.ondragover = (e) => e.preventDefault()
+  el.ondrop = (e) => { e.preventDefault(); post("move", { id: e.dataTransfer.getData("text/plain"), to: i }) }
+  return el
+}
 
 function render() {
-  const tabs = $("#tabs")
-  tabs.innerHTML = ""
-  state.tabs.forEach((t, i) => {
-    const el = document.createElement("div")
-    el.className = "tab" + (t.id === shown ? " on" : "")
-    el.role = "tab"
-    el.draggable = true
-    el.dataset.id = t.id
-    el.title = `${t.title}\n${t.folder}\n${t.status}${t.cost ? ` · $${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
-    el.innerHTML = `<span class="stripe" style="background:${COLORS[t.color] || "transparent"}"></span>
-      <span class="dot ${dotClass(t)}"></span><span class="title">${esc(t.title)}</span>
-      <span class="folder">${esc(short(t.folder))}</span><button class="x" title="Close tab (session stays)">×</button>`
-    el.onclick = (e) => { if (e.target.classList.contains("x")) { e.stopPropagation(); close(t.id) } else show(t.id) }
-    el.onauxclick = (e) => { if (e.button === 1) close(t.id) }
-    el.oncontextmenu = (e) => { e.preventDefault(); menu(t, e.clientX, e.clientY) }
-    el.ondblclick = () => rename(t)
-    el.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id)
-    el.ondragover = (e) => e.preventDefault()
-    el.ondrop = (e) => { e.preventDefault(); post("move", { id: e.dataTransfer.getData("text/plain"), to: i }) }
-    tabs.append(el)
-  })
+  const s = state.sys || {}
+  $("#cpu").textContent = s.cpu != null ? s.cpu + "%" : "–"
+  $("#ram").textContent = s.ram != null ? s.ram + "%" : "–"
+  $("#disk").textContent = s.disk != null ? s.disk + "%" : "–"
+  const list = $("#list")
+  list.innerHTML = ""
+  state.tabs.forEach((t, i) => list.append(card(t, i)))
+  const chromeTile = document.createElement("div")
+  chromeTile.className = "tile dashed chrome-tile" + (chromeOn ? " on" : "")
+  chromeTile.role = "button"
+  chromeTile.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Chrome' +
+    '<span class="drop" title="Chrome tabs"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span>'
+  chromeTile.onclick = (e) => { if (e.target.closest(".drop")) { e.stopPropagation(); togglePages(chromeTile) } else showChrome() }
+  list.append(chromeTile)
+  const newTile = document.createElement("button")
+  newTile.className = "tile"
+  newTile.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New tab'
+  newTile.onclick = () => openNew()
+  list.append(newTile)
 
-  // What needs the user, across all tabs: permissions with Allow/Deny right here, questions open their tab.
-  const att = $("#attention")
-  att.innerHTML = ""
-  for (const t of state.tabs) for (const p of t.pending || []) {
-    const row = document.createElement("div")
-    row.className = "need " + p.kind
-    row.innerHTML = `<span class="who">${esc(t.title)}</span><span class="what">${esc(p.text)}</span>` + (p.kind === "permission"
-      ? `<button class="yes" data-d="once">Allow</button><button data-d="always">Always</button><button class="no" data-d="reject">Deny</button><button data-show>Show</button>`
-      : `<button data-show>Answer</button>`)
-    row.querySelector(".who").onclick = () => show(t.id)
-    row.querySelectorAll("button").forEach((b) => b.onclick = () => b.dataset.d
-      ? post("permission", { id: t.id, request: p.id, decision: b.dataset.d }) : show(t.id))
-    att.append(row)
-  }
-
-  // Frames: one per open tab, made the first time it is shown, kept while the tab is open.
   for (const [id, f] of frames) if (!state.tabs.some((t) => t.id === id)) { f.remove(); frames.delete(id) }
   if (shown && !state.tabs.some((t) => t.id === shown)) shown = state.tabs[0]?.id ?? null
   if (!shown && state.tabs.length) shown = state.tabs[0].id
@@ -162,46 +233,174 @@ function render() {
     f.title = "OpenCode"
     f.allow = "clipboard-read; clipboard-write; microphone"
     f.src = `oc/?session=${encodeURIComponent(shown)}`
-    $("#frames").append(f)
+    $("#main").append(f)
     frames.set(shown, f)
   }
-  for (const [id, f] of frames) f.classList.toggle("on", id === shown)
-  $("#empty").hidden = state.tabs.length > 0
-  document.title = (state.tabs.some((t) => t.pending?.length) ? "● " : "") + "Tower (web)"
-  layout()
+  for (const [id, f] of frames) f.classList.toggle("on", id === shown && !chromeOn)
+  $("#chromeview").classList.toggle("on", chromeOn)
+  $("#empty").hidden = state.tabs.length > 0 || chromeOn
+  if ($("#tabmenu").open) drawMenu()
+  const needs = state.tabs.reduce((n, t) => n + (t.pending?.length || 0), 0)
+  const cur = state.tabs.find((t) => t.id === shown)
+  $("#menu-btn .t").textContent = cur ? cur.title : "Tower"
+  $("#menu-need").innerHTML = needs ? `<span class="badge wait">${needs}</span>` : ""
+  document.title = (needs ? `(${needs}) ` : "") + (cur ? cur.title : "Tower (web)")
 }
 
 function show(id) {
+  if (chromeOn) stopChrome()
   shown = id
   seen[id] = Date.now()
   localStorage.setItem("tw.shown", id)
   localStorage.setItem("tw.seen", JSON.stringify(seen))
+  document.body.classList.remove("drawer")
   render()
-  document.querySelector(".tab.on")?.scrollIntoView({ inline: "nearest", block: "nearest" })
 }
-function close(id) { post("close", { id }) }
 function rename(t) { const title = prompt("Tab name", t.title); if (title && title !== t.title) post("rename", { id: t.id, title }) }
 
-function menu(t, x, y) {
-  const m = $("#menu")
-  m.innerHTML = `<button data-a="rename">Rename</button><div class="colors"><button data-c="" title="No colour" style="background:transparent"></button>${
-    Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" title="${k}" style="background:${v}"></button>`).join("")}</div>
-    ${t.status === "busy" || t.status === "waiting" ? '<button data-a="stop">Stop the turn</button>' : ""}
-    <button data-a="new">New tab in this folder…</button><button data-a="close">Close tab</button>`
-  m.hidden = false
-  m.style.left = Math.min(x, innerWidth - 200) + "px"
-  m.style.top = y + "px"
-  m.onclick = (e) => {
-    const b = e.target.closest("button"); if (!b) return
-    m.hidden = true
-    if ("c" in b.dataset) post("color", { id: t.id, color: b.dataset.c })
-    else if (b.dataset.a === "rename") rename(t)
-    else if (b.dataset.a === "stop") post("interrupt", { id: t.id })
-    else if (b.dataset.a === "new") openNew(t.folder)
-    else if (b.dataset.a === "close") close(t.id)
+// ---- Chrome: the shared Chrome's live picture (the tower's /desktop/frame), mouse and keys back (/desktop/input) ----
+let chromeOn = false, frameLoop = 0, frameUrl = null
+const screenImg = $("#screen")
+async function pullFrames(loop) {
+  let seq = 0
+  while (chromeOn && loop === frameLoop && !document.hidden) {
+    try {
+      const r = await fetch("desktop/frame?after=" + seq, { cache: "no-store" })
+      if (!r.ok) throw new Error()
+      seq = Number(r.headers.get("X-Frame")) || 0
+      const url = URL.createObjectURL(await r.blob())
+      if (loop !== frameLoop) { URL.revokeObjectURL(url); return }
+      screenImg.src = url
+      await screenImg.decode().catch(() => {})
+      if (frameUrl) URL.revokeObjectURL(frameUrl)
+      frameUrl = url
+      $("#cmsg").textContent = ""
+    } catch {
+      $("#cmsg").textContent = "Chrome picture unavailable, retrying…"
+      await new Promise((r) => setTimeout(r, 2000))
+    }
   }
 }
-addEventListener("click", (e) => { if (!e.target.closest("#menu")) $("#menu").hidden = true })
+async function showChrome(page) {
+  if (page) await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activate", ids: [page] }) }).catch(() => {})
+  chromeOn = true
+  document.body.classList.remove("drawer")
+  frameLoop++; pullFrames(frameLoop)
+  render()
+  $("#keys").focus({ preventScroll: true })
+}
+function stopChrome() { chromeOn = false; frameLoop++ }
+document.addEventListener("visibilitychange", () => { if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) } })
+
+let inputQueue = Promise.resolve()
+const send = (ev) => (inputQueue = inputQueue.then(() => fetch("desktop/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ev) }).catch(() => {})))
+function point(e) {
+  const r = screenImg.getBoundingClientRect(), w = screenImg.naturalWidth || r.width, h = screenImg.naturalHeight || r.height
+  const scale = Math.min(r.width / w, r.height / h), left = r.left + (r.width - w * scale) / 2
+  return { x: Math.round((e.clientX - left) / scale), y: Math.round((e.clientY - r.top) / scale) }
+}
+const BTN = { 0: 1, 1: 2, 2: 3 }
+let moveTimer = null, lastMove = null
+screenImg.addEventListener("pointerdown", (e) => { e.preventDefault(); screenImg.setPointerCapture(e.pointerId); send({ type: "down", button: BTN[e.button] ?? 1, ...point(e) }); $("#keys").focus({ preventScroll: true }) })
+screenImg.addEventListener("pointerup", (e) => { e.preventDefault(); send({ type: "up", button: BTN[e.button] ?? 1, ...point(e) }) })
+screenImg.addEventListener("pointermove", (e) => { lastMove = point(e); if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; send({ type: "move", ...lastMove }) }, 30) })
+screenImg.addEventListener("contextmenu", (e) => e.preventDefault())
+screenImg.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "wheel", steps: Math.max(-30, Math.min(30, Math.round(e.deltaY / 40) || Math.sign(e.deltaY))), ...point(e) }) }, { passive: false })
+const KEYSYM = { Enter: "Return", Backspace: "BackSpace", Tab: "Tab", Escape: "Escape", Delete: "Delete", ArrowLeft: "Left", ArrowRight: "Right",
+  ArrowUp: "Up", ArrowDown: "Down", Home: "Home", End: "End", PageUp: "Prior", PageDown: "Next", " ": "space" }
+const mods = (e) => [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean)
+$("#keys").addEventListener("keydown", (e) => {
+  const shortcut = e.ctrlKey || e.metaKey || e.altKey
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[vc]$/i.test(e.key)) return
+  const name = KEYSYM[e.key] ?? (shortcut && e.key.length === 1 ? e.key.toLowerCase() : null)
+  if (!name || (!shortcut && !KEYSYM[e.key])) return   // plain characters come through beforeinput
+  e.preventDefault()
+  send({ type: "key", key: name, modifiers: mods(e) })
+})
+$("#keys").addEventListener("beforeinput", (e) => { e.preventDefault(); if (e.data) send({ type: "text", text: e.data }) })
+$("#keys").addEventListener("paste", (e) => { e.preventDefault(); const t = e.clipboardData?.getData("text/plain"); if (t) send({ type: "text", text: t }) })
+
+// The dropdown: every page of the shared Chrome, who opened it, switch to it or close it.
+async function togglePages(anchor) {
+  const box = $("#pagelist")
+  if (!box.hidden) { box.hidden = true; return }
+  const data = await fetch("desktop/tabs", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ tabs: [] }))
+  const ownerOf = (id) => state.tabs.find((t) => (t.chrome || []).some((p) => p.id === id))?.title
+  box.innerHTML = (data.tabs || []).map((p) => `<div class="page" data-id="${p.id}"><span class="tt" title="${esc(p.url)}">${esc(p.title || p.url)}</span>
+    <span class="ow">${esc(ownerOf(p.id) || (p.owner?.kind === "agent" ? p.owner.name : p.owner?.kind === "you" ? "you" : ""))}</span><button data-close="${p.id}" title="Close">×</button></div>`).join("")
+    || "<div class='page'><span class='tt' style='color:var(--dim)'>No Chrome tabs</span></div>"
+  const r = anchor.getBoundingClientRect()
+  box.style.left = Math.min(r.left, innerWidth - 390) + "px"
+  box.style.top = Math.min(r.bottom + 4, innerHeight - 300) + "px"
+  box.hidden = false
+}
+$("#pagelist").addEventListener("click", async (e) => {
+  const close = e.target.closest("[data-close]")
+  if (close) {
+    await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "close", ids: [close.dataset.close] }) })
+    close.closest(".page").remove(); return
+  }
+  const row = e.target.closest(".page[data-id]")
+  if (row) { $("#pagelist").hidden = true; showChrome(row.dataset.id) }
+})
+addEventListener("click", (e) => { if (!e.target.closest("#pagelist,.drop")) $("#pagelist").hidden = true })
+addEventListener("keydown", (e) => { if (e.key === "Escape") $("#pagelist").hidden = true })
+
+// ---- the tab menu: right-click or long-press a card (as the tower's) ----
+let menuFor = null
+function menu(t) {
+  menuFor = t.id
+  drawMenu()
+  $("#tabmenu").showModal()
+}
+function drawMenu() {
+  const t = state.tabs.find((x) => x.id === menuFor)
+  const m = $("#tabmenu")
+  if (!t) { if (m.open) m.close(); return }
+  const busy = t.status === "busy" || t.status === "waiting"
+  const pages = t.chrome || []
+  m.innerHTML = `<h2>${esc(t.title)}</h2>
+    <p class="m-sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}${pages.length ? ` · 🌐${pages.length}` : ""} · ${esc(short(t.folder))}</p>
+    <button class="opt" data-a="rename"><span>Rename</span><kbd>R</kbd></button>
+    <div class="opt"><span>Tab colour</span><span class="colors"><button class="none" data-c="" aria-pressed="${!t.color}" title="No colour (0)"></button>${
+      Object.entries(COLORS).map(([k, v], i) => `<button data-c="${k}" aria-pressed="${t.color === k}" title="${k} (${i + 1})" style="background:${v}"></button>`).join("")}</span></div>
+    <button class="opt" data-a="new"><span>New tab after this…</span><kbd>N</kbd></button>
+    ${busy ? '<button class="opt" data-a="stop"><span>Stop the turn</span><kbd>S</kbd></button>' : ""}
+    <button class="opt" data-a="questions"><span>Ask for open questions</span><kbd>Q</kbd></button>
+    ${pages.length ? `<hr><div class="sect"><span>CHROME TABS · ${pages.length}</span><button data-a="chrome-all">Close all</button></div>
+      ${pages.map((p) => `<div class="page"><span data-show="${p.id}" title="${esc(p.url)}">${esc(p.title)}</span><button data-page="${p.id}" title="Close">×</button></div>`).join("")}` : ""}
+    <hr>
+    <button class="opt danger" data-a="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
+    <button class="opt danger" data-a="close"><span>Close tab…</span><kbd>X</kbd></button>
+    <p class="hint">Esc or a click outside closes this</p>`
+}
+async function menuAction(a, t) {
+  const m = $("#tabmenu")
+  if (a === "rename") { m.close(); rename(t) }
+  else if (a === "new") { m.close(); openNew(t.folder) }
+  else if (a === "stop") { m.close(); post("interrupt", { id: t.id }) }
+  else if (a === "questions") { m.close(); await post("ask", { id: t.id, kind: "questions" }); show(t.id) }
+  else if (a === "learnings") { m.close(); await post("ask", { id: t.id, kind: "learnings" }); show(t.id) }
+  else if (a === "chrome-all") post("chromeClose", { id: t.id })
+  else if (a === "close") { m.close(); if (confirm(`Close "${t.title}"? The session stays (Open… brings it back); its Chrome tabs close.`)) post("close", { id: t.id }) }
+}
+$("#tabmenu").addEventListener("click", (e) => {
+  const m = $("#tabmenu")
+  if (e.target === m) return m.close()   // the backdrop
+  const t = state.tabs.find((x) => x.id === menuFor); if (!t) return
+  const b = e.target.closest("[data-a],[data-c],[data-page],[data-show]"); if (!b) return
+  if ("c" in b.dataset) post("color", { id: t.id, color: b.dataset.c })
+  else if (b.dataset.page) post("chromeClose", { id: t.id, page: b.dataset.page })
+  else if (b.dataset.show) { m.close(); showChrome(b.dataset.show) }
+  else menuAction(b.dataset.a, t)
+})
+$("#tabmenu").addEventListener("keydown", (e) => {
+  const t = state.tabs.find((x) => x.id === menuFor); if (!t || e.ctrlKey || e.metaKey || e.altKey) return
+  const k = e.key.toLowerCase()
+  const a = { r: "rename", n: "new", s: "stop", q: "questions", l: "learnings", x: "close" }[k]
+  if (a) { e.preventDefault(); menuAction(a, t) }
+  else if (/^[0-5]$/.test(k)) post("color", { id: t.id, color: k === "0" ? "" : Object.keys(COLORS)[Number(k) - 1] })
+})
 
 async function openNew(folder) {
   const { home, folders } = await fetch("api/folders").then((r) => r.json())
@@ -214,29 +413,28 @@ async function openNew(folder) {
 $("#newform").onsubmit = async (e) => {
   if (e.submitter?.value !== "go") return
   const { id } = await post("new", { folder: $("#folder").value.trim(), prompt: $("#prompt").value.trim() })
-  if (id) { shown = id; localStorage.setItem("tw.shown", id) }
+  if (id) show(id)
 }
 $("#prompt").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#newform").requestSubmit($("#newform .primary")) }
-$("#newbtn").onclick = () => openNew()
-$("#emptynew").onclick = () => openNew()
 $("#openbtn").onclick = () => {
   $("#olist").innerHTML = state.others.length ? "" : "<p style='color:var(--dim)'>No other sessions.</p>"
   for (const s of state.others) {
     const b = document.createElement("button")
-    b.innerHTML = `<span class="dot ${dotClass(s)}"></span><span>${esc(s.title)}</span><span class="f">${esc(short(s.folder))}</span>`
+    b.innerHTML = `<span>${esc(s.title)}</span><span class="f">${esc(short(s.folder))} · ${ago(s.updated)}</span>`
     b.onclick = async () => { $("#opendlg").close(); await post("open", { id: s.id }); show(s.id) }
     $("#olist").append(b)
   }
   $("#opendlg").showModal()
 }
+$("#bell").onclick = () => { const t = state.tabs.find((x) => x.pending?.length); if (t) show(t.id) }
+$("#menu-btn").onclick = () => document.body.classList.toggle("drawer")
 addEventListener("keydown", (e) => {
   if (!e.altKey) return
   if (e.key === "n" || e.key === "N") { e.preventDefault(); openNew() }
   const n = Number(e.key); if (n >= 1 && n <= 9 && state.tabs[n - 1]) { e.preventDefault(); show(state.tabs[n - 1].id) }
 })
-addEventListener("resize", layout)
+setInterval(render, 15000)   // keeps "13m" fresh between events
 
-const events = new EventSource("api/state")
-events.onmessage = (e) => { state = JSON.parse(e.data); render() }
+new EventSource("api/state").onmessage = (e) => { state = JSON.parse(e.data); render() }
 </script>
 </html>

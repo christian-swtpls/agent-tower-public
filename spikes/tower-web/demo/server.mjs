@@ -21,6 +21,7 @@ const PREFIX = `/apps/${PORT}`
 const HOME = join(homedir(), ".local/share/tower-web-demo")
 const WORK = join(homedir(), "work")
 const HERE = new URL(".", import.meta.url)
+const WINDOW_BAR = join(homedir(), ".local/share/browser-tmux/window-bar.sock")
 const PASSWORD = randomBytes(16).toString("hex")
 const AUTH = "Basic " + Buffer.from(`opencode:${PASSWORD}`).toString("base64")
 const OC = `http://127.0.0.1:${OC_PORT}`
@@ -93,9 +94,61 @@ async function startOpenCode() {
 
 const sessions = new Map()   // id -> { id, title, folder, status, pending: [{kind,id,text}], updated, cost }
 const metaFile = join(HOME, "tabs.json")
-let meta = { open: [], colors: {} }
+let meta = { open: [], colors: {}, chrome: {} }
 try { meta = { ...meta, ...JSON.parse(readFileSync(metaFile, "utf8")) } } catch { /* first run */ }
 const saveMeta = () => writeFileSync(metaFile, JSON.stringify(meta, null, 1))
+
+// ---- what a card shows besides the title: model, context use, the last thing the session did ----
+const modelNames = new Map()   // "provider/id" -> "Claude Opus 5.5"
+const modelLimits = new Map()  // "provider/id" -> context window
+async function loadModels() {
+  try {
+    const list = (await api(`/api/model?location%5Bdirectory%5D=${encodeURIComponent(WORK)}`)).data ?? []
+    for (const m of list) { modelNames.set(`${m.providerID}/${m.id}`, m.name); if (m.limit?.context) modelLimits.set(`${m.providerID}/${m.id}`, m.limit.context) }
+  } catch { /* names come later */ }
+}
+const TOOL = { shell: "Bash", read: "Read", edit: "Edit", write: "Write", grep: "Grep", glob: "Glob", task: "Agent",
+  subagent: "Agent", webfetch: "Fetch", websearch: "Search", todowrite: "Todo", execute: "Code" }
+const toolName = (n) => TOOL[n] ?? String(n ?? "tool").replace(/^mcp__/, "").replace(/^[^_]+_/, "")
+const summary = (input) => {
+  if (!input || typeof input !== "object") return ""
+  const v = input.command ?? input.filePath ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.query ??
+    input.description ?? input.prompt ?? JSON.stringify(input)
+  return String(v).replace(/\s+/g, " ").slice(0, 120)
+}
+const toolNames = new Map()   // tool call id -> name (input.started has the name, tool.called the input)
+
+async function usage(id) {
+  const s = sessions.get(id)
+  if (!s) return
+  try {
+    const u = (await api(`/api/experimental/session/${id}/context/usage`)).data
+    const w = u?.window
+    const key = w?.model ? `${w.model.providerID}/${w.model.id}` : ""
+    const limit = w?.limit || modelLimits.get(key)   // 0 until the folder's models are loaded
+    if (limit) s.ctx = Math.round(100 * (w.measured ?? u.estimatedTotal ?? 0) / limit)
+    if (w?.model) s.model = modelNames.get(`${w.model.providerID}/${w.model.id}`) ?? w.model.id
+  } catch (e) { log("usage", id, e.message) }
+  changed()
+}
+
+// The last action from the history, for sessions that did something before this process started.
+async function lastFromHistory(id) {
+  const s = sessions.get(id)
+  if (!s || s.last) return
+  try {
+    const msgs = (await api(`/api/session/${id}/message?limit=6&order=desc`)).data ?? []
+    for (const m of msgs) {
+      if (m.type !== "assistant") continue
+      const parts = (m.content ?? []).slice().reverse()
+      const tool = parts.find((p) => p.type === "tool")
+      const text = parts.find((p) => p.type === "text" && p.text?.trim())
+      const at = m.time?.completed ?? m.time?.created
+      if (tool) { s.last = { kind: "tool", tool: toolName(tool.name), text: summary(tool.input), at }; break }
+      if (text) { s.last = { kind: "text", text: text.text.replace(/\s+/g, " ").slice(0, 120), at }; break }
+    }
+  } catch { /* none */ }
+}
 
 function upsert(info) {
   if (!info?.id || info.parentID) return   // subagents are not tabs
@@ -104,10 +157,68 @@ function upsert(info) {
   s.folder = info.location?.directory ?? s.folder
   s.updated = info.time?.updated ?? s.updated
   s.cost = info.cost ?? s.cost
+  if (info.model) s.model = modelNames.get(`${info.model.providerID}/${info.model.id}`) ?? s.model ?? info.model.id
   if (info.time?.archived) s.archived = true
   sessions.set(info.id, s)
 }
 const refresh = async (id) => { try { upsert((await api(`/api/session/${id}`)).data) } catch { /* gone */ } changed() }
+
+// ---- which Chrome pages a session opened ----
+// A page that appears while one of the session's chrome-devtools calls runs belongs to it (as the tower's
+// tab_owners.py, but keyed by OpenCode session instead of tmux pane). Kept in tabs.json so it survives restarts.
+const CDP = "http://127.0.0.1:9222"
+let pages = []   // live Chrome pages [{id, title, url}]
+async function chromePages() {
+  try {
+    const list = await (await fetch(CDP + "/json/list", { signal: AbortSignal.timeout(3000) })).json()
+    return list.filter((p) => p.type === "page").map((p) => ({ id: p.id, title: p.title || p.url, url: p.url }))
+  } catch { return pages }
+}
+const chromeCalls = new Map()   // tool call id -> {session, before: Set}
+async function chromeCallStarted(session, callId) {
+  chromeCalls.set(callId, { session, before: new Set((await chromePages()).map((p) => p.id)) })
+}
+async function chromeCallEnded(callId) {
+  const call = chromeCalls.get(callId)
+  if (!call) return
+  chromeCalls.delete(callId)
+  pages = await chromePages()
+  const owned = new Set(meta.chrome[call.session] ?? [])
+  for (const p of pages) if (!call.before.has(p.id)) owned.add(p.id)
+  meta.chrome[call.session] = [...owned]
+  saveMeta(); changed()
+}
+const chromeOf = (id) => (meta.chrome[id] ?? []).map((pid) => pages.find((p) => p.id === pid)).filter(Boolean)
+async function closePages(ids) {
+  for (const pid of ids) await fetch(`${CDP}/json/close/${pid}`).catch(() => {})
+  pages = await chromePages(); changed()
+}
+setInterval(async () => {
+  const before = JSON.stringify(pages.map((p) => [p.id, p.title]))
+  pages = await chromePages()
+  if (JSON.stringify(pages.map((p) => [p.id, p.title])) !== before) changed()
+}, 4000)
+
+// ---- the box: CPU, RAM, disk (header of the sidebar) ----
+import { statfsSync } from "node:fs"
+let cpuPrev = null
+function system() {
+  const out = {}
+  try {
+    const f = readFileSync("/proc/stat", "utf8").split("\n")[0].trim().split(/\s+/).slice(1).map(Number)
+    const idle = f[3] + (f[4] || 0), total = f.reduce((a, b) => a + b, 0)
+    if (cpuPrev) out.cpu = Math.round(100 * (1 - (idle - cpuPrev.idle) / Math.max(1, total - cpuPrev.total)))
+    cpuPrev = { idle, total }
+  } catch { /* no /proc */ }
+  try {
+    const m = Object.fromEntries(readFileSync("/proc/meminfo", "utf8").split("\n").map((l) => l.split(/:\s+/)).filter((x) => x[1]).map(([k, v]) => [k, parseInt(v)]))
+    out.ram = Math.round(100 * (1 - m.MemAvailable / m.MemTotal))
+  } catch { /* no /proc */ }
+  try { const d = statfsSync(homedir()); out.disk = Math.round(100 * (1 - d.bavail / d.blocks)) } catch { /* no statfs */ }
+  return out
+}
+let sys = system()
+setInterval(() => { sys = system(); changed() }, 5000)
 
 async function bootstrap() {
   const list = await api("/api/session?limit=100&order=desc&parentID=null&archived=false")
@@ -117,6 +228,7 @@ async function bootstrap() {
   for (const id of Object.keys(active?.data ?? {})) { const s = sessions.get(id); if (s) s.status = "busy" }   // {id: {type: "running"}}
   for (const s of sessions.values()) {
     if (!meta.open.includes(s.id)) continue
+    await Promise.all([usage(s.id), lastFromHistory(s.id)])
     const perms = (await api(`/api/session/${s.id}/permission`).catch(() => null))?.data ?? []
     for (const p of perms) addPending(s, { kind: "permission", id: p.id, text: describe(p) })
     const forms = (await api(`/api/session/${s.id}/form`).catch(() => null))?.data ?? []
@@ -143,8 +255,22 @@ function onEvent(ev) {
   const s = sessions.get(id)
   if (!s) { if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id); return }
   switch (ev.type) {
-    case "session.execution.started": s.status = s.pending.length ? "waiting" : "busy"; break
-    case "session.execution.succeeded": s.status = "idle"; s.pending = []; s.done = Date.now(); refresh(id); break
+    case "session.tool.input.started":
+      toolNames.set(d.id, d.name)
+      if (/chrome|new_page|navigate/i.test(d.name ?? "")) chromeCallStarted(id, d.id)
+      return
+    case "session.tool.called":
+      s.last = { kind: "tool", tool: toolName(toolNames.get(d.id)), text: summary(d.input), at: Date.now() }
+      toolNames.delete(d.id)
+      break
+    case "session.tool.success": case "session.tool.failed": chromeCallEnded(d.id); return
+    case "session.text.ended": if (d.text?.trim()) s.last = { kind: "text", text: d.text.replace(/\s+/g, " ").slice(0, 120), at: Date.now() }; break
+    case "session.step.ended": usage(id); return
+    case "session.execution.started": s.status = s.pending.length ? "waiting" : "busy"; s.since = Date.now(); break
+    case "session.execution.succeeded":
+      s.status = "idle"; s.pending = []; s.done = Date.now(); refresh(id); usage(id)
+      if (s.closeAfter) { s.closeAfter = false; actions.close({ id }) }   // "Close with learnings": the wrap-up turn ended
+      break
     case "session.execution.failed": s.status = "error"; s.pending = []; break
     case "session.execution.interrupted": s.status = "idle"; s.pending = []; break
     case "permission.asked": addPending(s, { kind: "permission", id: d.id, text: describe(d) }); break
@@ -182,8 +308,9 @@ async function follow() {
 // The shell's view: open tabs in order, then the rest (for "Open…").
 function view() {
   const all = [...sessions.values()].filter((s) => !s.archived)
-  const tab = (s) => ({ ...s, color: meta.colors[s.id] ?? "" })
+  const tab = (s) => ({ ...s, color: meta.colors[s.id] ?? "", chrome: chromeOf(s.id) })
   return {
+    sys, now: Date.now(),
     tabs: meta.open.map((id) => sessions.get(id)).filter(Boolean).map(tab),
     others: all.filter((s) => !meta.open.includes(s.id)).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 40).map(tab),
   }
@@ -222,8 +349,29 @@ function folders() {
 
 const actions = {
   async new(b) { return newSession(b) },
-  async open({ id }) { if (!meta.open.includes(id)) meta.open.push(id); saveMeta(); await refresh(id); return {} },
-  async close({ id }) { meta.open = meta.open.filter((x) => x !== id); saveMeta(); changed(); return {} },
+  async open({ id }) {
+    if (!meta.open.includes(id)) meta.open.push(id)
+    saveMeta(); await refresh(id); await Promise.all([usage(id), lastFromHistory(id)]); return {}
+  },
+  async close({ id }) {   // the session stays; the Chrome pages it opened close with its tab (as in the tower)
+    meta.open = meta.open.filter((x) => x !== id)
+    await closePages(meta.chrome[id] ?? []); delete meta.chrome[id]
+    saveMeta(); changed(); return {}
+  },
+  async chromeClose({ id, page }) {
+    const ids = page ? [page] : meta.chrome[id] ?? []
+    await closePages(ids)
+    meta.chrome[id] = (meta.chrome[id] ?? []).filter((p) => !ids.includes(p))
+    saveMeta(); changed(); return {}
+  },
+  async ask({ id, kind }) {
+    const text = kind === "learnings"
+      ? "Use the learnings skill: wrap up this session - review it, propose what is worth keeping, let me pick with your question tool, save the chosen ones, and stop."
+      : "What open decisions or questions do you have for me? Ask them all at once with your question tool."
+    await api(`/api/session/${id}/prompt`, { text })
+    if (kind === "learnings") { const s = sessions.get(id); if (s) s.closeAfter = true }
+    return {}
+  },
   async move({ id, to }) {
     meta.open = meta.open.filter((x) => x !== id); meta.open.splice(Math.max(0, Math.min(to, meta.open.length)), 0, id)
     saveMeta(); changed(); return {}
@@ -291,6 +439,15 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/" || url.pathname === PREFIX) return res.writeHead(302, { location: PREFIX + "/" }).end()
   if (!url.pathname.startsWith(PREFIX + "/")) return res.writeHead(404).end()
   const at = url.pathname.slice(PREFIX.length)
+  if (at.startsWith("/desktop/")) {   // the shared Chrome's picture, input and tab list: the tower's window bar serves them
+    const up = request({ socketPath: WINDOW_BAR, method: req.method, path: at + url.search,
+      headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {
+      res.writeHead(answer.statusCode, { ...answer.headers, "cache-control": "no-store" })
+      answer.pipe(res)
+    })
+    up.on("error", () => { if (!res.headersSent) res.writeHead(502).end() })
+    return req.pipe(up)
+  }
   if (at === "/oc/__demo/dark.js") return res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(DARK)
   if (at.startsWith("/oc/") || at === "/oc") return proxy(req, res, (at.slice(3) || "/") + url.search)
   if (at === "/") {
@@ -331,6 +488,7 @@ server.on("upgrade", (req, socket, head) => {
 
 mkdirSync(HOME, { recursive: true })
 await startOpenCode()
+await loadModels()
 await bootstrap()
 follow()
 server.listen(PORT, "127.0.0.1", () => log(`tower-web demo on http://127.0.0.1:${PORT}${PREFIX}/`))
