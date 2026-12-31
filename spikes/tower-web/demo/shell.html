@@ -67,6 +67,9 @@
   #main > .tower-control { position:absolute; inset:0; z-index:3 }
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
+  #bell.on svg { stroke:var(--on) } #bell.on { position:relative } #bell.on::after { content:""; position:absolute; right:7px; top:7px; width:7px; height:7px; border-radius:50%; background:var(--on) }
+  #toast { position:fixed; left:12px; bottom:56px; max-width:min(360px, calc(100vw - 24px)); z-index:9; padding:9px 12px; border-radius:10px;
+    background:#272c34; border:1px solid #3c424c; color:#eaedf2; font-size:13px; box-shadow:0 4px 14px #0008 }
   @media (max-width:767px) {
     #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
     body.drawer #side { transform:none }
@@ -145,7 +148,7 @@
   <div id="list"></div>
   <div id="foot">
     <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
-    <button title="Needs you" id="bell"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
+    <button title="Notifications on this device" id="bell" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
   </div>
 </nav>
 <main id="main"><div class="phone-terminal-toolbar" hidden></div><div id="empty">No tabs open. Use “New tab”.</div>
@@ -179,6 +182,13 @@ const frames = new Map()
 let state = { tabs: [], others: [], sys: {}, now: Date.now() }
 let shown = localStorage.getItem("tw.shown")
 const seen = JSON.parse(localStorage.getItem("tw.seen") || "{}")
+// A short message at the bottom of the sidebar, as the tower's status line.
+function toast(text) {
+  let el = document.getElementById("toast")
+  if (!el) { el = document.createElement("div"); el.id = "toast"; document.body.append(el) }
+  el.textContent = text; el.hidden = false
+  clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true }, 4000)
+}
 const post = (action, body) => fetch(`api/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
   .then((r) => r.json()).then((j) => { if (j.error) alert(j.error); return j })
 const short = (folder) => (folder || "").split("/").filter(Boolean).pop() || "/"
@@ -490,7 +500,57 @@ $("#openbtn").onclick = () => {
   }
   $("#opendlg").showModal()
 }
-$("#bell").onclick = () => { const t = state.tabs.find((x) => x.pending?.length); if (t) show(t.id) }
+// ---- Notifications on this device (the tower's bell, window-bar.html): the tower's service worker (/sw.js, scope /) and
+// its /push/* routes. One subscription per browser serves the tower and this page alike; a tap on a push about a web
+// session opens its tab here (#tab=..., push.py tab_of -> web_tabs.page_for).
+const pushSupported = "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext
+const swReady = pushSupported ? navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).catch(() => null) : Promise.resolve(null)
+const b64 = (t) => Uint8Array.from(atob((t + "=".repeat((4 - t.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
+const pushPost = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch((e) => ({ error: String(e) }))
+let pushOn = false
+async function pushState() {
+  const reg = await swReady
+  const sub = reg && await reg.pushManager.getSubscription()
+  pushOn = Boolean(sub) && Notification.permission === "granted"
+  if (sub && pushOn) await pushPost("/push/subscribe", sub.toJSON())   // the tower may have dropped this device
+  const bell = $("#bell")
+  bell.setAttribute("aria-pressed", String(pushOn))
+  bell.classList.toggle("on", pushOn)
+  bell.title = !pushSupported ? (window.isSecureContext ? "Notifications: not supported here" : "Notifications need https")
+    : pushOn ? "Notifications on: tap to turn off on this device" : "Turn on notifications on this device"
+}
+$("#bell").onclick = async () => {
+  if (!pushSupported) return toast($("#bell").title)
+  const reg = await swReady
+  if (pushOn) {
+    const sub = await reg.pushManager.getSubscription()
+    if (sub) { await pushPost("/push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe() }
+    toast("Notifications off on this device")
+  } else {
+    if (await Notification.requestPermission() !== "granted") return toast("Allow notifications when the browser asks")
+    try {
+      const { key } = await (await fetch("/push/key", { cache: "no-store" })).json()
+      const old = await reg.pushManager.getSubscription()
+      if (old) { await pushPost("/push/unsubscribe", { endpoint: old.endpoint }); await old.unsubscribe() }
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) })
+      const answer = await pushPost("/push/subscribe", sub.toJSON())
+      toast(answer.ok ? "Notifications on: agents ping this device (try /pingme)" : answer.error || "Could not subscribe")
+    } catch (e) { toast("Could not turn on notifications: " + e.message) }
+  }
+  pushState()
+}
+pushState()
+// A tapped push: "do you show this web session?" from the service worker, or #tab= in the address.
+function openTab(id) { if (id && state?.tabs?.some((t) => t.id === id)) { show(id); return true } return false }
+if (pushSupported) navigator.serviceWorker.addEventListener("message", (e) => {
+  if (e.data?.type !== "tower-web-open") return
+  const known = Boolean(e.data.tab) && (state?.tabs ?? []).concat(state?.others ?? []).some((t) => t.id === e.data.tab)
+  e.ports[0]?.postMessage(known)
+  if (known) { if (!openTab(e.data.tab)) post("open", { id: e.data.tab }).then(() => show(e.data.tab)) }
+})
+let pendingTab = new URLSearchParams(location.hash.slice(1)).get("tab")
+if (pendingTab) history.replaceState(null, "", location.pathname + location.search)
+setInterval(() => { if (pendingTab && openTab(pendingTab)) pendingTab = null }, 300)
 // Phone bar: the logo opens Tower control, the open tab, the meter and the count show the tab list (a drawer).
 $("#pb-home").onclick = () => { document.body.classList.remove("drawer"); $("#logo").click() }
 for (const b of ["#pb-current", "#pb-count"]) $(b).onclick = () => document.body.classList.add("drawer")

@@ -134,7 +134,7 @@ try { meta = { ...meta, ...JSON.parse(readFileSync(metaFile, "utf8")) } } catch 
 // web-tabs.json tells the tower which sessions have a tab here and how to reach their server (web_tabs.py): its
 // questions, drafts and messages then reach them through OpenCode's API. Rewritten while this runs (stale after 2 min).
 const writeWebTabs = () => writeFileSync(WEB_TABS, JSON.stringify({ server: { url: OC, password: PASSWORD },
-  sessions: meta.open, updated: Date.now() / 1000 }), { mode: 0o600 })
+  sessions: meta.open, page: PREFIX + "/", updated: Date.now() / 1000 }), { mode: 0o600 })
 setInterval(writeWebTabs, 30000)
 // ... and the tower counts them live again after a restart of this server (`agent-tower web-tabs sync`).
 const syncTower = () => { try { spawn(join(BIN, "agent-tower"), ["web-tabs", "sync"], { stdio: "ignore" }).on("error", () => {}) } catch { /* no tower */ } }
@@ -478,7 +478,7 @@ const readBody = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) =
 
 // The tower's window bar (its unix socket) answers /cron, /tower, /desktop/*, ... Pages reused from the tower call
 // them at the site root; behind the tower's front door that is the window bar already, here they are passed on.
-const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices)$/
+const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices|icon\.svg|icon-192\.png|icon-badge\.png)$/
 function toBar(req, res, path) {
   const up = request({ socketPath: WINDOW_BAR, method: req.method, path,
     headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {

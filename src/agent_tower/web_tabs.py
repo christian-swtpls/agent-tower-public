@@ -7,7 +7,7 @@ home; this module lets the rest of the Tower treat such a session like one in a 
   send_when_idle()    the user's next message, sent through OpenCode's API once the session is idle (no typing)
 
 web-tabs.json: {"server": {"url": "http://127.0.0.1:47811", "password": "..."}, "sessions": ["ses_...", ...],
-"updated": <unix time>}. A file older than STALE_S counts as gone (the web tower rewrites it while it runs).
+"page": "/apps/47900/" (the web tower's address under the front door), "updated": <unix time>}. A file older than STALE_S counts as gone (the web tower rewrites it while it runs).
 """
 from __future__ import annotations
 
@@ -41,6 +41,14 @@ def pane_for(session: str | None) -> str | None:
     if not session or not session.startswith("ses_"):
         return None
     return PREFIX + session if session in (_read().get("sessions") or []) else None
+
+
+def page_for(session: str | None) -> str | None:
+    """The address that opens this session's tab in the web tower (a push's tap), or None."""
+    page = _read().get("page")
+    if not page or not pane_for(session):
+        return None
+    return f"{page}#tab={session}"
 
 
 def is_web(pane: str | None) -> bool:
@@ -77,6 +85,23 @@ def send_when_idle(pane: str, text: str, timeout: float = 4 * 3600, session: str
             pass
         time.sleep(poll)
     return False
+
+
+def answer_permission(session: str, allow: bool) -> str | None:
+    """Answer the session's open permission prompt (a push's Allow / Deny): "once" or "reject" through OpenCode's API.
+    Returns what it asked about, or None when nothing is open (or the web tower is gone)."""
+    try:
+        asked = (_api(f"/api/session/{session}/permission") or {}).get("data") or []
+    except (OSError, ValueError):
+        return None
+    if not asked:
+        return None
+    first = asked[0]
+    try:
+        _api(f"/api/session/{session}/permission/{first['id']}/reply", {"decision": "once" if allow else "reject"})
+    except (OSError, ValueError, KeyError):
+        return None
+    return str(first.get("action") or first.get("permission") or "")
 
 
 def sync(conn) -> list[str]:

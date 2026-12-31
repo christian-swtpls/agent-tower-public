@@ -663,7 +663,7 @@ def cmd_push(cfg, args) -> int:
         return out(push.cron_push(conn, cfg.home, a[0], float(a[1])))
     if args.action == "type":    # detached, from a say: button: <pane> <text>
         from . import tabs
-        return 0 if tabs.type_when_idle(a[0], a[1], timeout=3600) else 1
+        return 0 if tabs.send_when_idle(a[0], a[1], timeout=3600) else 1   # typed, or handed to OpenCode
     if args.action == "question":   # detached, from ask_user: <key> <body>
         return out(push.question_push(conn, cfg.home, a[0], a[1] if len(a) > 1 else ""))
     if args.action == "fire":    # detached, from an MCP report: <key> <kind> <detail>
