@@ -34,3 +34,10 @@ opencode = ["anthropic/claude-opus-5-5"]
 [score]
 dir = "~/.local/state/acme-objective"   # default: $XDG_STATE_HOME (else ~/.local/state)/tower-score
 repos = { web = "acme-org/acme-web", api = "acme-org/acme-api" }
+
+# Issue and PR hover cards in the browser terminal (browser/issue_info.py, hover-refs.js). Hovering "web#12" (an alias
+# from [score].repos or here), "acme-web#12", "owner/repo#12" or a GitHub issue/PR address shows its title, state and
+# board column, read with `gh` under the tower's account. A bare "#12" never gets a card.
+[issues]
+repos = { docs = "acme-org/acme-docs" }   # merged over [score].repos
+project = "Acme board"                   # an item on several GitHub Projects: the column comes from this one

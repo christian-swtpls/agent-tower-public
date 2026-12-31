@@ -24,6 +24,7 @@ import resume
 import tab_groups
 import tab_load
 import score_state
+import issue_info
 import tab_owners
 import time
 
@@ -2213,7 +2214,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "hover-refs.js", "hover-refs.css")
 
 
 def page_version():
@@ -2236,7 +2237,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "drafts-panel.css", "speech-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "speech-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css", "hover-refs.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -2256,7 +2257,7 @@ def page():
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "drafts-panel.js", "speech-panel.js", "score-panel.js", "dagu-panel.js",
-                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js"))
+                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js", "hover-refs.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2703,6 +2704,12 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.NOT_FOUND, {"text": "No score for this session."})
                 else:
                     self.send(HTTPStatus.OK, data)
+            elif url.path == "/issue":   # hover cards (hover-refs.js): one issue or PR, or the repo prefixes
+                ref = parse_qs(url.query, keep_blank_values=True).get("ref")
+                self.send(*issue_info.answer(ref[0] if ref else None))
+            elif url.path in ("/hover-refs.js", "/hover-refs.css"):   # for pages outside this one (OpenCode's)
+                self.send(HTTPStatus.OK, (ROOT / url.path[1:]).read_bytes(),
+                          "text/javascript" if url.path.endswith(".js") else "text/css")
             elif url.path == "/tower" and query.get("part", [""])[0] == "mcp-bundle":   # Tower control → MCP
                 status, data = tower_mcp_bundle(query.get("url", [""])[0])
                 if status != HTTPStatus.OK:

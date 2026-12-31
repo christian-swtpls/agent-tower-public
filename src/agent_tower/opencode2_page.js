@@ -61,6 +61,8 @@ function sharedIsUp({ secret, version, port }) {
   }
 }
 
+// tools.js also loads /hover-refs.js from the Tower's window bar (same origin): hover cards for issue and PR refs in the
+// chat, read from the app's accessibility layer (browser/hover-refs.js).
 // OpenCode draws its bars itself (on a canvas), so they can only be cropped: the page sits in a frame that is taller
 // than its window and pushed up. Narrow: tab row, Session | Changes, project (133 px). Wide: the tab row (44 px).
 const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>OpenCode</title>
