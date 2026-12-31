@@ -16,7 +16,7 @@ export function menuCss(css) {
       const body = text.slice(open + 1, k - 1)
       if (head.startsWith("@media") || head.startsWith("@supports")) { const inner = block(body, true); if (inner.length) acc.push(`${head} {\n${inner.join("\n")}\n}`) }
       else if (head.startsWith("@keyframes")) acc.push(`${head} {${body}}`)
-      else if (/\.phone-tab-(menu|voice|mic|group-\d|colors|resume|agents|models|new|esc|cancel|chrome|closing|danger|options|model)/.test(head)) acc.push(`${head} {${body}}`)
+      else if (/\.phone-tab-(menu|voice|mic|group-\d|colors|resume|agents|models|new|esc|cancel|chrome|closing|danger|options|model)|\.phone-load/.test(head)) acc.push(`${head} {${body}}`)
       j = k
     }
     return acc

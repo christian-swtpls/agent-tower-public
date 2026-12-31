@@ -68,6 +68,13 @@
   #main > .tower-control { position:absolute; inset:0; z-index:3 }
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
+  #sys { cursor:pointer }
+  /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
+  #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #353a43; color:#9aa3b0; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
+  #limits > span { display:flex; gap:8px; white-space:nowrap }
+  #limits b { min-width:6ch; color:#c7cdd6; font-weight:700 }
+  #limits .raised { color:#f5d547 }
+  #limits .high { color:#ff6b6b }
   #new-folder-row:not([hidden]) { display:grid; gap:6px }
   #new-where a { color:inherit }
   #bell.on svg { stroke:var(--on) } #bell.on { position:relative } #bell.on::after { content:""; position:absolute; right:7px; top:7px; width:7px; height:7px; border-radius:50%; background:var(--on) }
@@ -131,6 +138,7 @@
   </div>
   <span class="phone-tabs-end" hidden></span>
   <div id="list"></div>
+  <div class="phone-terminal-limits" id="limits"></div>
   <div id="foot">
     <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
     <button title="Notifications on this device" id="bell" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
@@ -144,6 +152,19 @@
 
 <!-- New tab: the tower's own form (window-bar.html .phone-tab-new, styles from its window-bar.css). Only OpenCode starts
      here (no terminal agents); Resume lists this server's other sessions. -->
+<!-- The meter by what uses it: the tower's sheet (window-bar.html .phone-load). -->
+<dialog class="phone-tab-menu phone-load" id="loaddlg" aria-labelledby="phone-load-title">
+  <h2 id="phone-load-title">What uses this machine</h2>
+  <div class="phone-load-views" role="group" aria-label="Show">
+    <button type="button" data-view="cpu">CPU</button>
+    <button type="button" data-view="mem">RAM</button>
+    <button type="button" data-view="disk">Disk</button>
+  </div>
+  <p class="phone-load-total"></p>
+  <ul class="phone-load-rows"></ul>
+  <p class="phone-load-note" role="status"></p>
+  <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
+</dialog>
 <dialog id="newdlg" class="phone-tab-menu" aria-labelledby="new-title">
   <h2 id="new-title">New tab</h2>
   <p class="phone-tab-model" id="new-where"></p>
@@ -568,6 +589,82 @@ $("#newform").addEventListener("submit", async (e) => {
 })
 // The folder icon: past sessions to open again (the tower's New tab → Resume).
 $("#openbtn").onclick = () => openNew().then(() => chooseAgent("resume"))
+// ---- The meter by what uses it (the tower's load sheet, window-bar.html renderLoad). The tower's /system-load?by=tab
+// measures its terminal tabs, Chrome and the folders; every web tab runs in the one OpenCode server, so they are one
+// row (the server and what it started, from this page's state), taken out of "everything else".
+const loadDlg = $("#loaddlg")
+let loadView = "cpu", loadData = null, loadTimer
+const gb = (v) => v >= 10 ? `${Math.round(v)} GB` : v >= 0.1 ? `${v.toFixed(1)} GB` : `${Math.round(v * 1024)} MB`
+function loadRow({ name, sub, value, part, muted }) {
+  return `<li><div class="phone-load-row${muted ? " is-muted" : ""}" style="--part:${Math.min(100, Math.max(0, part))}%"><span class="phone-load-name">${esc(name)}${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="phone-load-value">${esc(value)}</span></div></li>`
+}
+function renderLoad() {
+  for (const b of loadDlg.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === loadView))
+  const total = loadDlg.querySelector(".phone-load-total"), note = loadDlg.querySelector(".phone-load-note"), list = loadDlg.querySelector(".phone-load-rows")
+  if (!loadData) { list.innerHTML = ""; total.textContent = ""; note.textContent = "Measuring…"; return }
+  if (loadView === "disk") {
+    const [used, size] = loadData.disk_gb, part = (v) => 100 * v / used
+    const rows = loadData.folders.slice(0, 12).map((f) => loadRow({ name: f.path, value: gb(f.gb), part: part(f.gb),
+      sub: [f.cache ? "shared by all tabs" : "", f.tabs.length ? `in use by ${f.tabs.join(", ")}` : ""].filter(Boolean).join(" · ") }))
+    const small = loadData.folders.slice(12)
+    if (small.length) { const sum = small.reduce((a, f) => a + f.gb, 0); rows.push(loadRow({ name: `${small.length} smaller folders`, value: gb(sum), part: part(sum), muted: true })) }
+    if (!loadData.measuring) rows.push(loadRow({ name: "Everything else", sub: "other folders and the rest of the machine", value: gb(loadData.disk_rest_gb), part: part(loadData.disk_rest_gb), muted: true }))
+    total.textContent = `${gb(used)} of ${gb(size)} in use`
+    list.innerHTML = rows.join("")
+    note.textContent = loadData.measuring ? "Still measuring folders…" : "Files belong to no tab: these are the checkouts of the repos the tabs work in, and the caches. Measured every 10 minutes."
+    return
+  }
+  const cpu = loadView === "cpu", [used, size] = loadData.mem_gb
+  const oc = state.sys?.opencode || { cpu: 0, mem_gb: 0 }
+  const sum = (rows) => ({ cpu: rows.reduce((a, r) => a + r.cpu, 0), mem_gb: rows.reduce((a, r) => a + r.mem_gb, 0) })
+  const term = sum(loadData.tabs)
+  const rows = [{ ...oc, name: `Web tabs · ${state.tabs.length}`, sub: "the OpenCode server and what it started" },
+    { ...loadData.chrome, name: "Chrome", sub: "shared by all tabs" }]
+  if (loadData.tabs.length) rows.push({ ...term, name: `Terminal tabs · ${loadData.tabs.length}`, sub: "the tower's tmux tabs" })
+  if (loadData.elsewhere) rows.push({ ...loadData.elsewhere, name: "Tabs in other workspaces" })
+  rows.sort((a, b) => cpu ? b.cpu - a.cpu : b.mem_gb - a.mem_gb)
+  rows.push({ cpu: Math.max(0, loadData.rest.cpu - oc.cpu), mem_gb: Math.max(0, loadData.rest.mem_gb - oc.mem_gb), name: "Everything else", sub: "the Tower and the rest of the machine", muted: true })
+  total.textContent = cpu ? `${rows.reduce((a, r) => a + r.cpu, 0).toFixed(0)}% of all cores together` : `${gb(used)} of ${gb(size)} in use`
+  list.innerHTML = rows.map((r) => loadRow({ ...r, value: cpu ? `${r.cpu.toFixed(1)}%` : gb(r.mem_gb), part: cpu ? r.cpu : 100 * r.mem_gb / size })).join("")
+  note.textContent = ""
+}
+async function refreshLoad() {
+  clearTimeout(loadTimer)
+  try { const r = await fetch("/system-load?by=tab", { cache: "no-store" }); if (!r.ok) throw 0; loadData = await r.json(); if (loadDlg.open) renderLoad() }
+  catch { loadDlg.querySelector(".phone-load-note").textContent = "No numbers right now. Trying again…" }
+  if (loadDlg.open) loadTimer = setTimeout(refreshLoad, 3000)
+}
+function openLoad(view) {
+  loadView = view || "cpu"; loadData = null
+  loadDlg.showModal(); renderLoad(); refreshLoad()
+}
+loadDlg.addEventListener("click", (e) => {
+  if (e.target === loadDlg || e.target.closest(".phone-tab-cancel")) return loadDlg.close()
+  const v = e.target.closest("[data-view]"); if (v) { loadView = v.dataset.view; renderLoad() }
+})
+loadDlg.addEventListener("close", () => clearTimeout(loadTimer))
+$("#sys").addEventListener("click", (e) => openLoad({ CPU: "cpu", RAM: "mem", Disk: "disk" }[e.target.closest("span")?.firstChild?.textContent]))
+$("#sys").title = "Click: what uses this machine"
+$("#pb-meter").addEventListener("click", () => openLoad())
+
+// ---- Subscription limits (the tower's loadLimits): the 5-hour and weekly use of each CLI with a subscription; a
+// limit that has reset since its CLI last said is left out, one that is only remembered gets a "?".
+async function loadLimits() {
+  try {
+    const r = await fetch("/limits", { cache: "no-store" }); if (!r.ok) return
+    const subs = (await r.json()).limits ?? []
+    $("#limits").innerHTML = subs.map((sub) => {
+      const shown = (sub.limits ?? []).filter((l) => l.stale !== "reset")
+      if (!shown.length) return ""
+      const name = sub.name === "claude" ? "Claude" : sub.name === "codex" ? "Codex" : sub.name
+      return `<span><b>${esc(name)}</b>${shown.map((l) => `<span class="${l.used_pct >= 90 ? "high" : l.used_pct >= 75 ? "raised" : ""}"${l.stale ? ' title="Not live: from the last time that CLI reported it"' : ""}>${esc(l.name)} ${Math.round(l.used_pct)}%${l.stale ? "?" : ""}</span>`).join("")}</span>`
+    }).join("")
+    $("#limits").title = "Subscription use: the 5-hour and weekly limits of each coding CLI with a subscription"
+  } catch {}
+}
+loadLimits()
+setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
+
 // ---- Notifications on this device (the tower's bell, window-bar.html): the tower's service worker (/sw.js, scope /) and
 // its /push/* routes. One subscription per browser serves the tower and this page alike; a tap on a push about a web
 // session opens its tab here (#tab=..., push.py tab_of -> web_tabs.page_for).
@@ -622,7 +719,6 @@ setInterval(() => { if (pendingTab && openTab(pendingTab)) pendingTab = null }, 
 // Phone bar: the logo opens Tower control, the open tab, the meter and the count show the tab list (a drawer).
 $("#pb-home").onclick = () => { document.body.classList.remove("drawer"); $("#logo").click() }
 for (const b of ["#pb-current", "#pb-count"]) $(b).onclick = () => document.body.classList.add("drawer")
-$("#pb-meter").onclick = () => document.body.classList.add("drawer")
 document.addEventListener("click", (e) => {   // a tap outside the drawer closes it
   if (document.body.classList.contains("drawer") && !e.target.closest("#side, #pbar")) document.body.classList.remove("drawer")
 }, true)

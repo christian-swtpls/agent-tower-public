@@ -111,6 +111,7 @@ async function startOpenCode() {
   try { program = realpathSync("/usr/local/bin/opencode2") } catch { /* PATH's */ }
   const child = spawn(program, ["serve", "--hostname", "127.0.0.1", "--port", String(OC_PORT)],
     { cwd: WORK, env, stdio: ["ignore", "inherit", "inherit"] })
+  ocPid = child.pid
   child.on("exit", (code) => { log("opencode exited", code); process.exit(1) })
   process.on("exit", () => child.kill("SIGTERM"))   // also when this process crashes: no orphan server
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(0))
@@ -259,8 +260,34 @@ function system() {
   try { const d = statfsSync(homedir()); out.disk = Math.round(100 * (1 - d.bavail / d.blocks)) } catch { /* no statfs */ }
   return out
 }
+// The OpenCode server and everything it started (its tools, MCP servers): all web tabs together, as the load sheet's
+// row (one process serves every tab, so there is no split by tab). CPU in % of one core, like ps.
+let ocPid = 0, treePrev = null
+function treeUsage() {
+  if (!ocPid) return null
+  const kids = new Map(), stat = new Map()
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const text = readFileSync(`/proc/${name}/stat`, "utf8")
+      const f = text.slice(text.lastIndexOf(")") + 2).split(" ")   // f[1] = ppid, f[11..12] = utime, stime, f[21] = rss pages
+      const pid = Number(name), ppid = Number(f[1])
+      stat.set(pid, { ticks: Number(f[11]) + Number(f[12]), rss: Number(f[21]) })
+      if (!kids.has(ppid)) kids.set(ppid, [])
+      kids.get(ppid).push(pid)
+    } catch { /* gone */ }
+  }
+  let ticks = 0, rss = 0, n = 0
+  const walk = (pid) => { const st = stat.get(pid); if (st) { ticks += st.ticks; rss += st.rss; n++ } for (const k of kids.get(pid) ?? []) walk(k) }
+  walk(ocPid)
+  const now = Date.now(), prev = treePrev
+  treePrev = { ticks, now }
+  // 100 ticks a second (USER_HZ); a child that exited between two reads takes its ticks along: never below 0.
+  const cpu = prev ? Math.max(0, (ticks - prev.ticks) / ((now - prev.now) / 1000)) : 0
+  return { cpu: Math.round(cpu * 10) / 10, mem_gb: Math.round(rss * 4096 / 2 ** 30 * 100) / 100, processes: n }
+}
 let sys = system()
-setInterval(() => { sys = system(); changed() }, 5000)
+setInterval(() => { sys = { ...system(), opencode: treeUsage() }; changed() }, 5000)
 
 async function bootstrap() {
   const list = await api("/api/session?limit=100&order=desc&parentID=null&archived=false")
