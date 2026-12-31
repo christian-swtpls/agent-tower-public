@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="tower-assets/icons.css">
 <link rel="stylesheet" href="tower-assets/tower-control.css">
 <link rel="stylesheet" href="tower-assets/phone-bar.css">
+<link rel="stylesheet" href="tower-assets/menu.css">
 <style>
   :root { --side:#272b32; --card:#343941; --card-line:#474d57; --fg:#e8ebef; --dim:#9aa2ad; --on:#d8f0a2; --on-fg:#1d2410;
           --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#3d4a66; --w:256px }
@@ -67,6 +68,8 @@
   #main > .tower-control { position:absolute; inset:0; z-index:3 }
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
+  #new-folder-row:not([hidden]) { display:grid; gap:6px }
+  #new-where a { color:inherit }
   #bell.on svg { stroke:var(--on) } #bell.on { position:relative } #bell.on::after { content:""; position:absolute; right:7px; top:7px; width:7px; height:7px; border-radius:50%; background:var(--on) }
   #toast { position:fixed; left:12px; bottom:56px; max-width:min(360px, calc(100vw - 24px)); z-index:9; padding:9px 12px; border-radius:10px;
     background:#272c34; border:1px solid #3c424c; color:#eaedf2; font-size:13px; box-shadow:0 4px 14px #0008 }
@@ -94,24 +97,6 @@
   #olist button:hover { background:var(--card) }
   #olist .f { color:var(--dim); font-size:12px; margin-left:auto }
   /* the tab menu (as the tower's) */
-  #tabmenu { width:min(400px,94vw); padding:18px 16px 10px; font-size:15px }
-  #tabmenu h2 { margin:0 0 2px 2px; font-size:19px }
-  #tabmenu .m-sub { color:var(--dim); margin:0 0 10px 2px; font-size:14px }
-  #tabmenu .opt { display:flex; align-items:center; justify-content:space-between; width:100%; padding:8px 2px; border-radius:6px; text-align:left }
-  #tabmenu .opt:hover { background:#ffffff0a }
-  #tabmenu kbd { font:600 12px ui-monospace,monospace; background:#3a4049; color:#c3c9d2; border-radius:5px; padding:3px 7px }
-  #tabmenu .colors { display:flex; gap:12px }
-  #tabmenu .colors button { width:24px; height:24px; border-radius:50% }
-  #tabmenu .colors button[aria-pressed=true] { box-shadow:0 0 0 2px var(--side), 0 0 0 4px #e8ebef }
-  #tabmenu .colors .none { border:2px solid #9aa2ad; background:linear-gradient(135deg,transparent 45%,#9aa2ad 45%,#9aa2ad 55%,transparent 55%) }
-  #tabmenu hr { border:0; border-top:1px solid var(--card-line); margin:8px 0 }
-  #tabmenu .sect { display:flex; justify-content:space-between; align-items:center; color:var(--dim); font:700 12.5px system-ui; letter-spacing:.06em; padding:6px 2px }
-  #tabmenu .sect button { font-size:14px; letter-spacing:0; font-weight:500; color:#c3c9d2 }
-  #tabmenu .page { display:flex; align-items:center; gap:8px; padding:6px 2px; font-size:14.5px }
-  #tabmenu .page span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer }
-  #tabmenu .page button { color:var(--dim); font-size:18px; width:24px }
-  #tabmenu .danger { color:#f2a9a3 }
-  #tabmenu .hint { text-align:center; color:var(--dim); font-size:12.5px; margin-top:6px }
   /* Chrome tile, its page list, the live view */
   .chrome-tile { position:relative; justify-content:flex-start }
   .chrome-tile.on { border-color:var(--on); color:var(--on) }
@@ -155,23 +140,34 @@
   <section id="chromeview"><img id="screen" alt="Shared Chrome" draggable="false"><p class="msg" id="cmsg"></p><input id="keys" autocomplete="off" autocapitalize="off"></section>
 </main>
 <div id="pagelist" hidden></div>
-<dialog id="tabmenu"></dialog>
+<dialog id="tabmenu" class="phone-tab-menu" aria-labelledby="tm-title"></dialog>
 
-<dialog id="newdlg">
-  <form method="dialog" id="newform">
-    <h2>New tab</h2>
-    <label for="folder">Folder</label>
-    <input id="folder" list="folders" autocomplete="off">
-    <datalist id="folders"></datalist>
-    <label for="prompt">First prompt (optional)</label>
-    <textarea id="prompt" placeholder="What should it do?  (Ctrl+Enter starts)"></textarea>
-    <div class="row"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="go">Start</button></div>
+<!-- New tab: the tower's own form (window-bar.html .phone-tab-new, styles from its window-bar.css). Only OpenCode starts
+     here (no terminal agents); Resume lists this server's other sessions. -->
+<dialog id="newdlg" class="phone-tab-menu" aria-labelledby="new-title">
+  <h2 id="new-title">New tab</h2>
+  <p class="phone-tab-model" id="new-where"></p>
+  <form class="phone-tab-new" id="newform">
+    <label for="newname" class="phone-tab-new-label">Name or prompt</label>
+    <div class="phone-tab-voice-field">
+      <textarea id="newname" rows="1" maxlength="8000" autocomplete="off" placeholder="Optional: a name, or what the agent should do"></textarea>
+    </div>
+    <p class="phone-tab-new-hint" id="new-hint" aria-live="polite" hidden></p>
+    <div class="phone-tab-new-folder" id="new-folder-row" hidden>
+      <label for="newfolder" class="phone-tab-new-label">Folder</label>
+      <input id="newfolder" list="folders" autocomplete="off"><datalist id="folders"></datalist>
+    </div>
+    <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
+      <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="true"><span>OpenCode</span><kbd>O</kbd></button>
+      <button type="button" data-agent="resume" data-key="r" aria-keyshortcuts="Control+Alt+R" aria-pressed="false"><span>Resume</span><kbd>R</kbd></button>
+    </div>
+    <p class="phone-tab-agent-keys">Pick with Control + Option (Ctrl + Alt) + key</p>
+    <ul class="phone-tab-resume" id="resume-list" role="listbox" aria-label="Past sessions" hidden></ul>
+    <div class="phone-tab-models" id="new-models" role="group" aria-label="Model" hidden></div>
+    <button type="submit">Open tab</button>
   </form>
-</dialog>
-<dialog id="opendlg">
-  <h2>Open a session</h2>
-  <div id="olist"></div>
-  <div class="row"><button onclick="opendlg.close()">Close</button></div>
+  <button class="phone-tab-cancel" type="button" data-close><span>Cancel</span><kbd>Esc</kbd></button>
+  <p class="phone-tab-esc">Esc or a click outside closes this</p>
 </dialog>
 
 <script>
@@ -190,7 +186,7 @@ function toast(text) {
   clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true }, 4000)
 }
 const post = (action, body) => fetch(`api/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-  .then((r) => r.json()).then((j) => { if (j.error) alert(j.error); return j })
+  .then((r) => r.json()).then((j) => { if (j.error) toast(j.error); return j })
 const short = (folder) => (folder || "").split("/").filter(Boolean).pop() || "/"
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
 const ago = (t) => { if (!t) return ""; const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d` }
@@ -433,25 +429,33 @@ function drawMenu() {
   if (!t) { if (m.open) m.close(); return }
   const busy = t.status === "busy" || t.status === "waiting"
   const pages = t.chrome || []
-  m.innerHTML = `<h2>${esc(t.title)}</h2>
-    <p class="m-sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}${pages.length ? ` · 🌐${pages.length}` : ""} · ${esc(short(t.folder))}</p>
-    <button class="opt" data-a="rename"><span>Rename</span><kbd>R</kbd></button>
-    <div class="opt"><span>Tab colour</span><span class="colors"><button class="none" data-c="" aria-pressed="${!t.color}" title="No colour (0)"></button>${
-      Object.entries(COLORS).map(([k, v], i) => `<button data-c="${k}" aria-pressed="${t.color === k}" title="${k} (${i + 1})" style="background:${v}"></button>`).join("")}</span></div>
-    <button class="opt" data-a="new"><span>New tab after this…</span><kbd>N</kbd></button>
-    ${busy ? '<button class="opt" data-a="stop"><span>Stop the turn</span><kbd>S</kbd></button>' : ""}
-    <button class="opt" data-a="questions"><span>Ask for open questions</span><kbd>Q</kbd></button>
-    ${pages.length ? `<hr><div class="sect"><span>CHROME TABS · ${pages.length}</span><button data-a="chrome-all">Close all</button></div>
-      ${pages.map((p) => `<div class="page"><span data-show="${p.id}" title="${esc(p.url)}">${esc(p.title)}</span><button data-page="${p.id}" title="Close">×</button></div>`).join("")}` : ""}
-    <hr>
-    <button class="opt danger" data-a="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
-    <button class="opt danger" data-a="close"><span>Close tab…</span><kbd>X</kbd></button>
-    <p class="hint">Esc or a click outside closes this</p>`
+  // The tower's tab menu (window-bar.html .phone-tab-menu, its styles): what a web tab can do of it.
+  const colorIndex = Object.keys(COLORS).indexOf(t.color)
+  m.innerHTML = `<h2 id="tm-title">${esc(t.title)}</h2>
+    <p class="phone-tab-model">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""} · ${esc(short(t.folder))}</p>
+    <div class="phone-tab-options">
+      <button type="button" data-a="rename"><span>Rename</span><kbd>R</kbd></button>
+      <div class="phone-tab-colors" role="group" aria-label="Tab colour"><span>Tab colour</span>
+        <button type="button" data-c="" aria-label="No colour" title="No colour (0)" aria-pressed="${colorIndex < 0}"></button>${
+        Object.keys(COLORS).map((k, i) => `<button type="button" class="phone-tab-group-${i}" data-c="${k}" aria-label="${k}" title="${k[0].toUpperCase() + k.slice(1)} (${i + 1})" aria-pressed="${colorIndex === i}"></button>`).join("")}
+      </div>
+      <button type="button" data-a="new"><span>New tab after this…</span><kbd>N</kbd></button>
+      ${busy ? '<button type="button" data-a="stop"><span>Stop the turn</span><kbd>S</kbd></button>' : ""}
+      <button type="button" data-a="questions"><span>Ask for open questions</span><kbd>Q</kbd></button>
+      ${pages.length ? `<div class="phone-tab-chrome"><div class="phone-tab-chrome-head"><span>Chrome tabs · ${pages.length}</span><button type="button" class="phone-tab-chrome-all" data-a="chrome-all" title="Close the ${pages.length} Chrome tab(s) this tab's agents opened">Close all</button></div>${
+        pages.map((p) => `<div class="phone-tab-chrome-row"><button type="button" class="phone-tab-chrome-page" data-show="${p.id}" title="${esc(p.url)}\nShow this tab">${esc(p.title || p.url)}</button><button type="button" class="phone-tab-chrome-close" data-page="${p.id}" title="Close this Chrome tab">✕</button></div>`).join("")}</div>` : ""}
+      <div class="phone-tab-closing">
+        <button type="button" class="phone-tab-danger" data-a="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
+        <button type="button" class="phone-tab-danger" data-a="close"><span>Close tab…</span><kbd>X</kbd></button>
+      </div>
+    </div>
+    <button class="phone-tab-cancel" type="button" data-cancel><span>Cancel</span><kbd>Esc</kbd></button>
+    <p class="phone-tab-esc">Esc or a click outside closes this</p>`
 }
 async function menuAction(a, t) {
   const m = $("#tabmenu")
   if (a === "rename") { m.close(); rename(t) }
-  else if (a === "new") { m.close(); openNew(t.folder) }
+  else if (a === "new") { m.close(); openNew(undefined, t.id) }
   else if (a === "stop") { m.close(); post("interrupt", { id: t.id }) }
   else if (a === "questions") { m.close(); await post("ask", { id: t.id, kind: "questions" }); show(t.id) }
   else if (a === "learnings") { m.close(); await post("ask", { id: t.id, kind: "learnings" }); show(t.id) }
@@ -460,7 +464,7 @@ async function menuAction(a, t) {
 }
 $("#tabmenu").addEventListener("click", (e) => {
   const m = $("#tabmenu")
-  if (e.target === m) return m.close()   // the backdrop
+  if (e.target === m || e.target.closest("[data-cancel]")) return m.close()   // the backdrop, Cancel
   const t = state.tabs.find((x) => x.id === menuFor); if (!t) return
   const b = e.target.closest("[data-a],[data-c],[data-page],[data-show]"); if (!b) return
   if ("c" in b.dataset) post("color", { id: t.id, color: b.dataset.c })
@@ -476,30 +480,94 @@ $("#tabmenu").addEventListener("keydown", (e) => {
   else if (/^[0-5]$/.test(k)) post("color", { id: t.id, color: k === "0" ? "" : Object.keys(COLORS)[Number(k) - 1] })
 })
 
-async function openNew(folder) {
+// ---- New tab (the tower's form, window-bar.html): a long text or one of several words is the first prompt (OpenCode
+// starts on it and names the tab), a short one the tab's name. In the open tab's folder, after it; with no tab open, or
+// after a click on "in its folder", a folder field. Resume: this server's other sessions, filtered by what is typed.
+let newAgent = "opencode", newModel = "", newAfter = null, models = null, resumeIndex = 0, resumeMatches = []
+const isPrompt = (text) => text.length > 48 || text.includes("\n") || text.split(/\s+/).length > 4
+async function openNew(folder, after) {
+  newAfter = after ?? (state.tabs.some((t) => t.id === shown) ? shown : null)
+  const cur = state.tabs.find((t) => t.id === newAfter)
+  if (models === null) { try { models = (await fetch("/boxes", { cache: "no-store" }).then((r) => r.json())).models?.opencode ?? [] } catch { models = [] } }
   const { home, folders } = await fetch("api/folders").then((r) => r.json())
   $("#folders").innerHTML = folders.map((f) => `<option value="${esc(f)}">`).join("")
-  $("#folder").value = folder || state.tabs.find((t) => t.id === shown)?.folder || home
-  $("#prompt").value = ""
+  $("#newfolder").value = folder || cur?.folder || home
+  $("#new-folder-row").hidden = Boolean(cur) && !folder
+  $("#new-where").innerHTML = cur ? `After “${esc(cur.title)}”, in <a href="#" id="new-change">its folder</a>` : "In a folder of your choice"
+  $("#new-where").hidden = false
+  $("#newname").value = ""
+  newModel = ""
+  chooseAgent("opencode")
   $("#newdlg").showModal()
-  $("#prompt").focus()
+  $("#newname").focus()
 }
-$("#newform").onsubmit = async (e) => {
-  if (e.submitter?.value !== "go") return
-  const { id } = await post("new", { folder: $("#folder").value.trim(), prompt: $("#prompt").value.trim() })
-  if (id) show(id)
+function chooseAgent(agent) {
+  newAgent = agent
+  for (const b of document.querySelectorAll("#newform [data-agent]")) b.setAttribute("aria-pressed", String(b.dataset.agent === agent))
+  const resuming = agent === "resume"
+  document.querySelector("#newform .phone-tab-new-label").textContent = resuming ? "Search past sessions" : "Name or prompt"
+  $("#newname").placeholder = resuming ? "Title, prompt, folder…" : "Optional: a name, or what the agent should do"
+  $("#resume-list").hidden = !resuming
+  $("#new-models").hidden = resuming || !models?.length
+  document.querySelector("#newform [type=submit]").hidden = resuming
+  if (resuming) { resumeIndex = 0; renderResume() }
+  renderModels(); newHint()
 }
-$("#prompt").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#newform").requestSubmit($("#newform .primary")) }
-$("#openbtn").onclick = () => {
-  $("#olist").innerHTML = state.others.length ? "" : "<p style='color:var(--dim)'>No other sessions.</p>"
-  for (const s of state.others) {
-    const b = document.createElement("button")
-    b.innerHTML = `<span>${esc(s.title)}</span><span class="f">${esc(short(s.folder))} · ${ago(s.updated)}</span>`
-    b.onclick = async () => { $("#opendlg").close(); await post("open", { id: s.id }); show(s.id) }
-    $("#olist").append(b)
-  }
-  $("#opendlg").showModal()
+function renderModels() {
+  const row = $("#new-models")
+  row.innerHTML = (models ?? []).map((m, i) => `<button type="button" data-model="${esc(m.id)}" data-key="${i + 1}" aria-keyshortcuts="Control+Alt+${i + 1}" aria-pressed="${m.id === newModel}" title="${esc(m.id || "OpenCode's own default")}"><span>${esc(m.label)}</span><kbd>${i + 1}</kbd></button>`).join("")
 }
+function newHint() {
+  const el = $("#newname"), text = el.value.trim(), hint = $("#new-hint")
+  el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`
+  hint.hidden = newAgent !== "opencode" || !text
+  hint.textContent = isPrompt(text) ? "✨ Prompt: OpenCode starts on it, AI names the tab" : `Name: the tab is called “${text}”`
+  if (newAgent === "resume") { resumeIndex = 0; renderResume() }
+}
+function renderResume() {
+  const words = $("#newname").value.toLowerCase().split(/\s+/).filter(Boolean)
+  const all = state.others.map((s) => ({ ...s, search: `${s.title} ${s.folder}`.toLowerCase() }))
+  resumeMatches = all.filter((s) => words.every((w) => s.search.includes(w))).slice(0, 60)
+  resumeIndex = Math.min(resumeIndex, Math.max(0, resumeMatches.length - 1))
+  $("#resume-list").innerHTML = resumeMatches.length ? resumeMatches.map((s, i) =>
+    `<li role="option" data-index="${i}" aria-selected="${i === resumeIndex}" title="${esc(s.title)}"><span class="phone-tab-resume-tool is-opencode">OpenCode</span><span class="phone-tab-resume-label">${esc(s.title)}</span><span class="phone-tab-resume-meta">${esc(short(s.folder))} · ${ago(s.updated)}</span></li>`).join("")
+    : `<li class="phone-tab-resume-note">${words.length ? "No session matches." : "No past sessions found."}</li>`
+}
+async function openResume(i) {
+  const s = resumeMatches[i]; if (!s) return
+  $("#newdlg").close(); await post("open", { id: s.id }); show(s.id)
+}
+$("#newname").addEventListener("input", newHint)
+$("#newname").addEventListener("keydown", (e) => {
+  if (newAgent === "resume" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault(); if (resumeMatches.length) { resumeIndex = (resumeIndex + (e.key === "ArrowDown" ? 1 : -1) + resumeMatches.length) % resumeMatches.length; renderResume() }
+  } else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#newform").requestSubmit() }
+})
+$("#newdlg").addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey && e.altKey)) return
+  const k = e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.code.startsWith("Digit") ? e.code.slice(5) : ""
+  const b = document.querySelector(`#newform [data-agent][data-key="${k}"]`) || document.querySelector(`#new-models [data-key="${k}"]`)
+  if (b) { e.preventDefault(); b.click() }
+})
+$("#newdlg").addEventListener("click", (e) => {
+  const d = $("#newdlg")
+  if (e.target === d || e.target.closest("[data-close]")) return d.close()
+  if (e.target.id === "new-change") { e.preventDefault(); $("#new-folder-row").hidden = false; $("#newfolder").focus(); return }
+  const a = e.target.closest("[data-agent]"); if (a) return chooseAgent(a.dataset.agent)
+  const m = e.target.closest("[data-model]"); if (m) { newModel = newModel === m.dataset.model ? "" : m.dataset.model; renderModels(); return }
+  const r = e.target.closest("#resume-list [data-index]"); if (r) openResume(Number(r.dataset.index))
+})
+$("#newform").addEventListener("submit", async (e) => {
+  e.preventDefault()
+  if (newAgent === "resume") return openResume(resumeIndex)
+  const text = $("#newname").value.trim()
+  $("#newdlg").close()
+  const { id, error } = await post("new", { folder: $("#newfolder").value.trim(), after: newAfter, model: newModel || undefined,
+    ...(isPrompt(text) ? { prompt: text } : text ? { title: text } : {}) })
+  if (id) show(id); else toast(error || "Could not open the tab")
+})
+// The folder icon: past sessions to open again (the tower's New tab → Resume).
+$("#openbtn").onclick = () => openNew().then(() => chooseAgent("resume"))
 // ---- Notifications on this device (the tower's bell, window-bar.html): the tower's service worker (/sw.js, scope /) and
 // its /push/* routes. One subscription per browser serves the tower and this page alike; a tap on a push about a web
 // session opens its tab here (#tab=..., push.py tab_of -> web_tabs.page_for).

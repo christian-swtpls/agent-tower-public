@@ -366,14 +366,18 @@ function changed() {
 
 // ------------------------------------------------------------------ actions ----
 
-async function newSession({ folder, prompt, title }) {
+// model: "provider/model" (the tower's model buttons, /boxes), else the config's default. after: the tab it goes after.
+async function newSession({ folder, prompt, title, model, after }) {
   folder = folder || WORK
   if (!existsSync(folder)) throw new Error(`no folder ${folder}`)
   const body = { location: { directory: folder } }
   if (title) body.title = title
+  if (model && model.includes("/")) { const [providerID, ...rest] = model.split("/"); body.model = { providerID, id: rest.join("/") } }
   const id = (await api("/api/session", body)).data.id
   upsert({ id, title: title || "New session", location: { directory: folder } })
-  meta.open.push(id); saveMeta(); changed()
+  const at = after ? meta.open.indexOf(after) : -1
+  if (at >= 0) meta.open.splice(at + 1, 0, id); else meta.open.push(id)
+  saveMeta(); changed()
   if (prompt) {   // models of a new folder load a few seconds after the session ("Model unavailable" until then)
     until(async () => { await api(`/api/session/${id}/prompt`, { text: prompt }); return true }, 25, 1000)
       .then((ok) => ok || log("prompt failed for", id))
@@ -478,7 +482,7 @@ const readBody = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) =
 
 // The tower's window bar (its unix socket) answers /cron, /tower, /desktop/*, ... Pages reused from the tower call
 // them at the site root; behind the tower's front door that is the window bar already, here they are passed on.
-const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices|icon\.svg|icon-192\.png|icon-badge\.png)$/
+const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices|boxes|icon\.svg|icon-192\.png|icon-badge\.png)$/
 function toBar(req, res, path) {
   const up = request({ socketPath: WINDOW_BAR, method: req.method, path,
     headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {
@@ -526,6 +530,10 @@ const server = createServer(async (req, res) => {
   if (!url.pathname.startsWith(PREFIX + "/")) return res.writeHead(404).end()
   const at = url.pathname.slice(PREFIX.length)
   if (at.startsWith("/desktop/")) return toBar(req, res, at + url.search)   // the shared Chrome's picture, input, tabs
+  if (at === "/tower-assets/menu.css") {
+    const { menuCss } = await import("./menu-css.mjs")
+    return res.writeHead(200, { "content-type": "text/css", "cache-control": "no-store" }).end(menuCss(readFileSync(new URL("window-bar.css", ASSETS), "utf8")))
+  }
   const asset = at.match(/^\/tower-assets\/([\w.-]+\.(js|css|svg|png))$/)
   if (asset) {
     try {
