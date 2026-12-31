@@ -77,3 +77,27 @@ def send_when_idle(pane: str, text: str, timeout: float = 4 * 3600, session: str
             pass
         time.sleep(poll)
     return False
+
+
+def sync(conn) -> list[str]:
+    """Sessions a web tab shows are live: one only unloaded (its server restarted, the plugin's SessionEnd at exit) is
+    open again, as after a resume in a tmux tab. Others (deleted, handed back) stay ended. Returns the keys reopened."""
+    import time as _time
+    opened = []
+    for session in _read().get("sessions") or []:
+        row = conn.execute("SELECT key FROM agents WHERE session_id=? AND kind='session' AND ended_at IS NOT NULL "
+                           "AND end_reason='unloaded'", (session,)).fetchone()
+        if row:
+            conn.execute("UPDATE agents SET ended_at=NULL, end_reason=NULL, status='idle', last_activity_at=? WHERE key=?",
+                         (_time.time(), row["key"]))
+            opened.append(row["key"])
+    return opened
+
+
+def cli(cfg, args) -> int:
+    from . import db
+    if args.action == "sync":
+        conn = db.connect(cfg.db)
+        print(json.dumps({"ok": True, "reopened": sync(conn)}))
+        return 0
+    return 2

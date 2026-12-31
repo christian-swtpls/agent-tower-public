@@ -58,21 +58,23 @@ function writeConfig() {
   mkdirSync(join(dir, "plugins"), { recursive: true })
   const file = join(dir, "opencode.jsonc")
   writeFileSync(join(dir, "plugins", "agent-tower.js"), `export { default } from ${JSON.stringify(join(TOWER, "opencode2_plugin.js"))}\n`)
-  let permissions = [], model = "claude-agent/sonnet"
+  // The tower's OpenCode config as it is (model, permissions, every MCP server: linear, notion, slack, browse, ...) and
+  // its slash commands; only the agent-tower MCP runs from this checkout, and the plugins are ours. Sign-ins (Slack's
+  // OAuth) are not copied: two servers sharing one refresh token can log each other out. Sign in once with /mcps.
+  const TOWER_CONFIG = join(homedir(), ".local/share/agent-tower/opencode2/config")
+  let parsed = {}
   try {
-    const real = readFileSync(join(homedir(), ".local/share/agent-tower/opencode2/config/opencode.jsonc"), "utf8")
-    const parsed = JSON.parse(real.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"))
-    permissions = parsed.permissions ?? []
-    model = parsed.model ?? model
+    parsed = JSON.parse(readFileSync(join(TOWER_CONFIG, "opencode.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"))
   } catch { /* defaults */ }
+  const servers = { ...(parsed.mcp?.servers ?? {}) }
+  servers["agent-tower"] = { ...(servers["agent-tower"] ?? { type: "local", codemode: false }), command: [join(BIN, "agent-tower"), "mcp"] }
+  servers["chrome-devtools"] ??= { type: "local", codemode: false, command: ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"] }
+  try { cpSync(join(TOWER_CONFIG, "commands"), join(dir, "commands"), { recursive: true }) } catch { /* none */ }
   writeFileSync(file, JSON.stringify({
-    $schema: "https://opencode.ai/config.json", model, permissions,
+    ...parsed, $schema: "https://opencode.ai/config.json", model: parsed.model ?? "claude-agent/sonnet",
     plugins: existsSync(join(TOWER, "opencode2_gui")) ? [join(TOWER, "opencode2_gui")] : [],
-    mcp: { servers: {
-      "agent-tower": { type: "local", codemode: false, command: [join(BIN, "agent-tower"), "mcp"] },
-      "chrome-devtools": { type: "local", codemode: false, command: ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"] },
-    } },
-  }, null, 2))
+    mcp: { ...(parsed.mcp ?? {}), servers },
+  }, null, 2), { mode: 0o600 })
   return dir
 }
 
@@ -102,6 +104,8 @@ async function startOpenCode() {
     PATH: `${BIN}:${process.env.PATH}`, AGENT_TOWER_WEB_TABS: WEB_TABS }
   delete env.OPENCODE_SERVER_PASSWORD
   delete env.TMUX_PANE; delete env.TMUX   // not this tab's pane: the web tower's sessions have none
+  // Nor the session that started this demo (its tower markers, OpenCode's own ids).
+  for (const k of Object.keys(env)) if (/^(AGENT_TOWER_OPENCODE|OPENCODE_SESSION|OPENCODE_RUN|CLAUDECODE|CLAUDE_CODE_)/.test(k)) delete env[k]
   // The real binary, not the `opencode2` link: the tower knows an OpenCode server by its process name `opencode`.
   let program = "opencode2"
   try { program = realpathSync("/usr/local/bin/opencode2") } catch { /* PATH's */ }
@@ -132,7 +136,9 @@ try { meta = { ...meta, ...JSON.parse(readFileSync(metaFile, "utf8")) } } catch 
 const writeWebTabs = () => writeFileSync(WEB_TABS, JSON.stringify({ server: { url: OC, password: PASSWORD },
   sessions: meta.open, updated: Date.now() / 1000 }), { mode: 0o600 })
 setInterval(writeWebTabs, 30000)
-const saveMeta = () => { writeFileSync(metaFile, JSON.stringify(meta, null, 1)); writeWebTabs() }
+// ... and the tower counts them live again after a restart of this server (`agent-tower web-tabs sync`).
+const syncTower = () => { try { spawn(join(BIN, "agent-tower"), ["web-tabs", "sync"], { stdio: "ignore" }).on("error", () => {}) } catch { /* no tower */ } }
+const saveMeta = () => { writeFileSync(metaFile, JSON.stringify(meta, null, 1)); writeWebTabs(); syncTower() }
 
 // ---- what a card shows besides the title: model, context use, the last thing the session did ----
 const modelNames = new Map()   // "provider/id" -> "Claude Opus 5.5"
@@ -346,7 +352,7 @@ function view() {
   const all = [...sessions.values()].filter((s) => !s.archived)
   const tab = (s) => ({ ...s, color: meta.colors[s.id] ?? "", chrome: chromeOf(s.id) })
   return {
-    sys, now: Date.now(),
+    sys, now: Date.now(), page: page?.path,
     tabs: meta.open.map((id) => sessions.get(id)).filter(Boolean).map(tab),
     others: all.filter((s) => !meta.open.includes(s.id)).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 40).map(tab),
   }
@@ -485,8 +491,36 @@ function toBar(req, res, path) {
 const ASSETS = new URL("../../../browser/", import.meta.url)   // the tower's own page scripts and styles
 const TYPES = { js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" }
 
+// The session pages: the tower's own OpenCode page (src/agent_tower/opencode2_page.js), one for the shared server, so
+// a tab looks and works as in the tower: its crop, photo and mic buttons, dark and quiet scripts, previews, hover cards.
+// Behind the tower's front door /apps/<port>/ reaches it directly; opened here (local tests) this passes it on.
+let page = null
+async function startTowerPage() {
+  const { startPage } = await import(join(TOWER_SRC, "agent_tower", "opencode2_page.js"))
+  page = await startPage({ target: OC, password: PASSWORD, secret: randomBytes(16).toString("hex") })
+  log(`session pages on ${page.path.replace(/token=.*/, "token=…")}`)
+}
+function toPage(req, res, head) {
+  if (head !== undefined) {   // a socket
+    const up = connect(page.port, "127.0.0.1", () => {
+      up.write(`${req.method} ${req.url} HTTP/1.1\r\n` + Object.entries(req.headers).map(([k, v]) => `${k}: ${v}\r\n`).join("") + "\r\n")
+      if (head?.length) up.write(head)
+      up.pipe(res); res.pipe(up)
+    })
+    for (const [a, b] of [[up, res], [res, up]]) { a.on("error", () => b.destroy()); a.on("close", () => b.destroy()) }
+    return
+  }
+  const up = request({ host: "127.0.0.1", port: page.port, method: req.method, path: req.url, headers: req.headers }, (answer) => {
+    res.writeHead(answer.statusCode, answer.headers); answer.pipe(res)
+  })
+  up.on("error", () => { if (!res.headersSent) res.writeHead(502).end() })
+  res.on("close", () => up.destroy())
+  req.pipe(up)
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x")
+  if (page && url.pathname.startsWith(`/apps/${page.port}/`)) return toPage(req, res)
   if (BAR_PATHS.test(url.pathname)) return toBar(req, res, url.pathname + url.search)
   if (url.pathname === "/" || url.pathname === PREFIX) return res.writeHead(302, { location: PREFIX + "/" }).end()
   if (!url.pathname.startsWith(PREFIX + "/")) return res.writeHead(404).end()
@@ -537,6 +571,7 @@ const server = createServer(async (req, res) => {
 // OpenCode's terminal panel and other sockets: same request with the password, then bytes both ways.
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url, "http://x")
+  if (page && url.pathname.startsWith(`/apps/${page.port}/`)) return toPage(req, socket, head)
   const at = url.pathname.slice(PREFIX.length)
   if (!url.pathname.startsWith(PREFIX + "/oc/")) return socket.end("HTTP/1.1 404 Not Found\r\n\r\n")
   const headers = { ...req.headers, host: `127.0.0.1:${OC_PORT}`, authorization: AUTH }
@@ -552,6 +587,8 @@ server.on("upgrade", (req, socket, head) => {
 mkdirSync(HOME, { recursive: true })
 writeWebTabs()
 await startOpenCode()
+setTimeout(syncTower, 3000)   // after the plugin's SessionStart/End of this start settled
+await startTowerPage()
 await loadModels()
 await bootstrap()
 follow()

@@ -178,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
                                     "SESSION with the action as JSON on stdin")
     p.add_argument("action", choices=("state", "act"))
     p.add_argument("session", help="the session key (OpenCode's session id)")
+    p = sub.add_parser("web-tabs", help="sessions shown in a web tower's tabs (web_tabs.py): sync reopens the ones only "
+                                        "unloaded by a server restart")
+    p.add_argument("action", choices=("sync",))
     p = sub.add_parser("speech", help="spoken replies the browser reads aloud (the speak tool): say TEXT (or stdin), "
                                       "show ID")
     p.add_argument("action", choices=("say", "show"))
@@ -358,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "dock":
         from . import dock
         return dock.cli(cfg, args)
+    elif args.cmd == "web-tabs":
+        from . import web_tabs
+        return web_tabs.cli(cfg, args)
     elif args.cmd == "speech":
         from . import speech
         return speech.cli(cfg, args)

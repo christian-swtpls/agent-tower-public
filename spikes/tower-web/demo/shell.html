@@ -51,7 +51,7 @@
   #foot { border-top:1px solid #1b1e23; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#c9ced6 }
   #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
   #main { position:absolute; left:var(--w); right:0; top:0; bottom:0; overflow:hidden }
-  #main iframe { --crop:44px; position:absolute; left:0; top:calc(-1*var(--crop)); width:100%; height:calc(100% + var(--crop)); border:0; background:#080808; visibility:hidden }
+  #main iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#080808; visibility:hidden }
   #main iframe.on { visibility:visible }
   #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim) }
   #empty[hidden] { display:none }
@@ -71,7 +71,6 @@
     #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
     body.drawer #side { transform:none }
     #main { left:0; top:calc(62px + env(safe-area-inset-top)); border-radius:0 }
-    #main iframe { --crop:133px }
     #pbar { display:flex; position:absolute; left:0; right:0; top:0; z-index:4; min-width:0; align-items:center; gap:6px; min-height:62px;
       box-sizing:border-box; padding:max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
       background:#181b20; border-bottom:1px solid #353a43; user-select:none }
@@ -258,7 +257,8 @@ function render() {
     const f = document.createElement("iframe")
     f.title = "OpenCode"
     f.allow = "clipboard-read; clipboard-write; microphone"
-    f.src = `oc/?session=${encodeURIComponent(shown)}`
+    // The tower's session page (opencode2_page.js): it crops OpenCode's bars itself and adds the photo and mic buttons.
+    f.src = state.page ? `${state.page}&session=${encodeURIComponent(shown)}` : `oc/?session=${encodeURIComponent(shown)}`
     $("#main").append(f)
     frames.set(shown, f)
   }

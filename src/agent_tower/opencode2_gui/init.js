@@ -725,8 +725,19 @@ module.exports = plugin.defineWindow((ctx) => {
   // On a phone a panel replaces the chat ("menu", as OpenCode's own Media panel); the page shows OpenCode's
   // Session | Changes | More bar meanwhile (opencode2_tools.js): Session is the way back. ("drawer" stacked a second copy
   // of the panel as a sheet over the first when it was opened from More.)
+  // What each panel is, in OpenCode's panel list (without one it shows the plugin's description for every panel).
+  const DESCRIPTIONS = {
+    questions: "Answer the session's open decisions",
+    drafts: "Messages the session drafted for you",
+    plan: "The session's steps and where it is",
+    signin: "A sign-in that waits on you",
+    dagu: "Dagu runs the session started",
+    score: "The session's score and its cards",
+    panes: "Live tables the session keeps beside it",
+    browse: "Your own Chrome, through browse",
+  }
   const panel = (id, title, icon, order, draw, has, tabTitle, foot) => ctx.AddPanel({
-    id, title, icon, order, tabTitle,
+    id, title, icon, order, tabTitle, description: DESCRIPTIONS[id],
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
