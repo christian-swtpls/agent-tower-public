@@ -3,6 +3,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>Tower (web)</title>
+<link rel="stylesheet" href="tower-assets/icons.css">
+<link rel="stylesheet" href="tower-assets/tower-control.css">
+<link rel="stylesheet" href="tower-assets/phone-bar.css">
 <style>
   :root { --side:#272b32; --card:#343941; --card-line:#474d57; --fg:#e8ebef; --dim:#9aa2ad; --on:#d8f0a2; --on-fg:#1d2410;
           --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#3d4a66; --w:256px }
@@ -12,7 +15,7 @@
   #side { position:absolute; left:0; top:0; bottom:0; width:var(--w); background:var(--side); display:flex; flex-direction:column;
           border-right:1px solid #1b1e23; z-index:5; transition:transform .18s }
   #head { display:flex; align-items:center; gap:10px; padding:8px 8px 6px }
-  #logo { width:46px; height:38px; border-radius:9px; background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
+  #logo { position:relative; width:46px; height:38px; border-radius:9px; background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
   #sys { flex:1; display:flex; justify-content:space-around; font:600 11px/1.15 ui-monospace,monospace; color:#c9ced6; text-align:center }
   #sys b { display:block; font-weight:600 }
   #list { flex:1; overflow-y:auto; padding:2px 8px 8px; display:flex; flex-direction:column; gap:7px; scrollbar-width:thin }
@@ -52,15 +55,28 @@
   #main iframe.on { visibility:visible }
   #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim) }
   #empty[hidden] { display:none }
+  /* the tower's own pieces (tower-control.js): its Patrols tile in the sidebar, its page over the main area */
+  #list > .phone-cron-tab { display:flex; align-items:center; gap:6px; padding:11px 12px; white-space:nowrap; overflow:hidden; flex:none; border-radius:10px; background:var(--card);
+      border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0; text-align:left; position:relative }
+  #list > .phone-cron-tab.tower-control-active { border-color:var(--on); color:var(--on) }
+  #list > .phone-cron-tab.phone-tab-needs-input { background:#4a3d1c; border-color:var(--wait) }
+  #list > .phone-cron-tab .phone-cron-short, #list > .phone-cron-tab .phone-tab-dot { display:none }
+  #list > .phone-cron-tab .phone-cron-badge { margin-left:auto; font-size:12px; padding:1px 7px; border-radius:9px; background:var(--wait); color:#2b1d00 }
+  #logo.tower-control-active { border-color:var(--on) }
+  #logo.tower-control-alert[data-alert=fail]::after { content:""; position:absolute; margin:-22px 0 0 30px; width:9px; height:9px; border-radius:50%; background:var(--err) }
+  #main > .tower-control { position:absolute; inset:0; z-index:3 }
+  .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
   @media (max-width:767px) {
     #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
     body.drawer #side { transform:none }
-    #main { left:0; top:44px }
+    #main { left:0; top:calc(62px + env(safe-area-inset-top)); border-radius:0 }
     #main iframe { --crop:133px }
-    #menu-btn { display:flex; position:absolute; left:0; right:0; top:0; height:44px; align-items:center; gap:10px; padding:0 12px;
-                background:var(--side); font-weight:700; z-index:4; text-align:left }
-    #menu-btn .t { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    #pbar { display:flex; position:absolute; left:0; right:0; top:0; z-index:4; min-width:0; align-items:center; gap:6px; min-height:62px;
+      box-sizing:border-box; padding:max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+      background:#181b20; border-bottom:1px solid #353a43; user-select:none }
+    body.drawer #side { top:0; z-index:6 }
+    body.drawer::after { content:""; position:fixed; inset:0; background:#0008; z-index:5 }
   }
   dialog { background:var(--side); color:var(--fg); border:1px solid var(--card-line); border-radius:12px; padding:16px; width:min(560px,94vw) }
   dialog::backdrop { background:#000a }
@@ -114,19 +130,26 @@
   #keys { position:absolute; opacity:0; width:1px; height:1px; left:-10px }
 </style>
 
-<button id="menu-btn"><span>☰</span><span class="t">Tower</span><span id="menu-need"></span></button>
-<nav id="side">
+<!-- Phones: the tower's compact bar (browser/phone-bar.css): logo, the open tab, the machine meter, the tab count. -->
+<div class="pb-bar" id="pbar">
+  <button type="button" class="pb-home" id="pb-home" aria-label="Tower control"><img src="tower-assets/icon.svg" alt=""><span class="pb-count-badge pb-home-badge" hidden></span></button>
+  <button type="button" class="pb-current" id="pb-current"><span class="pb-current-top"><span class="pb-current-name"></span><span class="pb-dot" aria-hidden="true"></span></span><span class="pb-current-sub"></span><span class="pb-current-sub pb-current-doing"></span></button>
+  <button type="button" class="pb-meter" id="pb-meter" aria-label="Machine load"><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="cpu"></span></span><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="ram"></span></span><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="disk"></span></span></button>
+  <button type="button" class="pb-count" id="pb-count"><span class="pb-count-box"></span><span class="pb-count-badge" hidden></span></button>
+</div>
+<nav id="side" class="phone-tabs">
   <div id="head">
-    <div id="logo" title="Tower (web demo)">📡</div>
+    <button id="logo" class="phone-tab-home" title="Tower control"><img src="tower-assets/icon.svg" alt="" style="width:26px;height:26px"></button>
     <div id="sys"><span>CPU<b id="cpu">–</b></span><span>RAM<b id="ram">–</b></span><span>Disk<b id="disk">–</b></span></div>
   </div>
+  <span class="phone-tabs-end" hidden></span>
   <div id="list"></div>
   <div id="foot">
     <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
     <button title="Needs you" id="bell"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
   </div>
 </nav>
-<main id="main"><div id="empty">No tabs open. Use “New tab”.</div>
+<main id="main"><div class="phone-terminal-toolbar" hidden></div><div id="empty">No tabs open. Use “New tab”.</div>
   <section id="chromeview"><img id="screen" alt="Shared Chrome" draggable="false"><p class="msg" id="cmsg"></p><input id="keys" autocomplete="off" autocapitalize="off"></section>
 </main>
 <div id="pagelist" hidden></div>
@@ -150,6 +173,7 @@
 </dialog>
 
 <script>
+let patrolsTile = null   // tower-control.js makes it once; render() moves it into the list
 const $ = (s) => document.querySelector(s)
 const COLORS = { violet: "#a371f7", pink: "#f778ba", cyan: "#39c5cf", orange: "#f0883e", green: "#3fb950" }
 const frames = new Map()
@@ -174,7 +198,7 @@ function activity(t) {
 function card(t, i) {
   const el = document.createElement("div")
   const unseen = t.done && t.id !== shown && t.done > (seen[t.id] || 0) && t.status === "idle"
-  el.className = "card" + (t.id === shown && !chromeOn ? " on" : "") + (unseen ? " done-dot" : "")
+  el.className = "card" + (t.id === shown && !chromeOn && !document.body.classList.contains("control-mode") ? " on" : "") + (unseen ? " done-dot" : "")
   el.draggable = true
   el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
   const waiting = t.pending?.length || 0
@@ -212,6 +236,8 @@ function render() {
   const list = $("#list")
   list.innerHTML = ""
   state.tabs.forEach((t, i) => list.append(card(t, i)))
+  patrolsTile ??= document.querySelector(".phone-cron-tab")   // tower-control.js's Patrols tile, after the tabs as in the tower
+  if (patrolsTile) list.append(patrolsTile)
   const chromeTile = document.createElement("div")
   chromeTile.className = "tile dashed chrome-tile" + (chromeOn ? " on" : "")
   chromeTile.role = "button"
@@ -242,12 +268,49 @@ function render() {
   if ($("#tabmenu").open) drawMenu()
   const needs = state.tabs.reduce((n, t) => n + (t.pending?.length || 0), 0)
   const cur = state.tabs.find((t) => t.id === shown)
-  $("#menu-btn .t").textContent = cur ? cur.title : "Tower"
-  $("#menu-need").innerHTML = needs ? `<span class="badge wait">${needs}</span>` : ""
+  drawPhoneBar(cur, needs, s)
   document.title = (needs ? `(${needs}) ` : "") + (cur ? cur.title : "Tower (web)")
 }
 
+
+// The phone bar, as the tower's phone-bar.js draws it: name and state dot, then what it wants (else the model), then
+// what runs now; the meter's bars are CPU, RAM and disk; the count box has a yellow badge for tabs that need you.
+const DOT = { busy: "working", waiting: "needs", error: "long-wait", idle: "idle" }
+function drawPhoneBar(cur, needs, s) {
+  const control = document.body.classList.contains("control-mode")
+  const [name, sub, doing] = ["name", "sub:not(.pb-current-doing)", "doing"].map((k) => $(`#pb-current .pb-current-${k}`))
+  const dot = $("#pb-current .pb-dot")
+  if (chromeOn) { name.textContent = "🌐 Chrome"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
+  else if (cur && !control) {
+    const i = state.tabs.indexOf(cur)
+    name.textContent = `${i + 1} ${cur.title}`
+    sub.textContent = (cur.pending?.[0]?.text) || `${(cur.model || "OpenCode").replace(/^Claude /, "")}${cur.ctx != null ? ` · ctx ${cur.ctx}%` : ""}`
+    const last = cur.last ? (cur.last.kind === "tool" ? `>_ ${cur.last.tool}: ${cur.last.text}` : cur.last.text) : ""
+    doing.textContent = cur.status === "busy" ? (last || "Working") : (last || "Idle")
+    const unseen = cur.done && cur.done > (seen[cur.id] || 0) && cur.status === "idle"
+    dot.dataset.state = unseen ? "unread" : DOT[cur.status] || "idle"
+  } else { name.textContent = "Tower control"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
+  const level = (v) => v >= 90 ? "high" : v >= 75 ? "raised" : ""
+  for (const bar of document.querySelectorAll("#pb-meter .pb-meter-bar")) {
+    const v = s?.[bar.dataset.k]
+    bar.style.height = `${Math.max(8, v ?? 0)}%`
+    bar.dataset.level = level(v ?? 0)
+  }
+  $("#pb-meter").title = s ? `CPU ${s.cpu}% · RAM ${s.ram}% · Disk ${s.disk}%` : ""
+  $("#pb-count .pb-count-box").textContent = String(state.tabs.length)
+  const waiting = state.tabs.filter((t) => t.pending?.length && t.id !== shown).length
+  const badge = $("#pb-count .pb-count-badge")
+  badge.hidden = !waiting
+  badge.textContent = String(waiting)
+}
+document.addEventListener("tower-control:waiting", (e) => {
+  const b = $("#pb-home .pb-count-badge"), n = e.detail || 0
+  b.hidden = !n; b.textContent = n > 9 ? "9+" : String(n || "")
+})
+
+const leaveControl = () => document.dispatchEvent(new Event("phone-tabs:terminal"))   // tower-control.js steps aside
 function show(id) {
+  leaveControl()
   if (chromeOn) stopChrome()
   shown = id
   seen[id] = Date.now()
@@ -282,6 +345,7 @@ async function pullFrames(loop) {
   }
 }
 async function showChrome(page) {
+  leaveControl()
   if (page) await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activate", ids: [page] }) }).catch(() => {})
   chromeOn = true
   document.body.classList.remove("drawer")
@@ -427,7 +491,13 @@ $("#openbtn").onclick = () => {
   $("#opendlg").showModal()
 }
 $("#bell").onclick = () => { const t = state.tabs.find((x) => x.pending?.length); if (t) show(t.id) }
-$("#menu-btn").onclick = () => document.body.classList.toggle("drawer")
+// Phone bar: the logo opens Tower control, the open tab, the meter and the count show the tab list (a drawer).
+$("#pb-home").onclick = () => { document.body.classList.remove("drawer"); $("#logo").click() }
+for (const b of ["#pb-current", "#pb-count"]) $(b).onclick = () => document.body.classList.add("drawer")
+$("#pb-meter").onclick = () => document.body.classList.add("drawer")
+document.addEventListener("click", (e) => {   // a tap outside the drawer closes it
+  if (document.body.classList.contains("drawer") && !e.target.closest("#side, #pbar")) document.body.classList.remove("drawer")
+}, true)
 addEventListener("keydown", (e) => {
   if (!e.altKey) return
   if (e.key === "n" || e.key === "N") { e.preventDefault(); openNew() }
@@ -435,6 +505,17 @@ addEventListener("keydown", (e) => {
 })
 setInterval(render, 15000)   // keeps "13m" fresh between events
 
+// Tower control opened (control-mode on body): Chrome's picture stops, the cards lose their highlight.
+new MutationObserver(() => { if (document.body.classList.contains("control-mode") && chromeOn) stopChrome(); render() })
+  .observe(document.body, { attributes: true, attributeFilter: ["class"] })
+// Resume in Tower control: an OpenCode session this server knows opens as a tab here.
+document.addEventListener("phone-tabs:resume", async (e) => {
+  const { tool, id } = e.detail || {}
+  if (tool === "opencode" && id) { await post("open", { id }); show(id) }
+})
+
 new EventSource("api/state").onmessage = (e) => { state = JSON.parse(e.data); render() }
 </script>
+<script src="tower-assets/icons.js"></script>
+<script src="tower-assets/tower-control.js"></script>
 </html>

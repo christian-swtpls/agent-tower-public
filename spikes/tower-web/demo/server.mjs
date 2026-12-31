@@ -10,8 +10,8 @@
 import { spawn } from "node:child_process"
 import { createServer, request } from "node:http"
 import { connect } from "node:net"
-import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -29,12 +29,35 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
 
 // ------------------------------------------------------------------ OpenCode server ----
 
+// The tower's own pieces, loaded into this one server so its logic is reused, not rewritten:
+//   plugins/agent-tower.js  the tower's OpenCode plugin: hooks -> the tower's DB (status, questions, drafts, plan),
+//                           its reporting rules in each session's system prompt, Claude Code's hooks
+//   opencode2_gui           the tower's panels in OpenCode's own dock
+//   agent-tower MCP         ask_user, draft_message, notify_user, message_session, ... (caller found by its open tool call)
+// The tower's code comes from this checkout (TOWER_SRC, default: the repo this demo lives in), run through a wrapper
+// `agent-tower` with PYTHONPATH set, so the demo can use tower changes (web_tabs.py) before they are released.
+const TOWER_SRC = process.env.TOWER_SRC ?? new URL("../../../src", import.meta.url).pathname
+const TOWER_PY = process.env.TOWER_PYTHON ?? "/opt/agent-tower/venv/bin/python"
+const BIN = join(HOME, "bin")
+const WEB_TABS = join(HOME, "web-tabs.json")
+const TOWER = join(HOME, "tower")   // copies of the tower's OpenCode plugin files, with BIN filled in
+function installTower() {
+  mkdirSync(BIN, { recursive: true })
+  writeFileSync(join(BIN, "agent-tower"), `#!/bin/sh\nexport PYTHONPATH=${JSON.stringify(TOWER_SRC)}\nexport AGENT_TOWER_WEB_TABS=${JSON.stringify(WEB_TABS)}\n` +
+    `exec ${TOWER_PY} -c "import sys; from agent_tower.cli import main; sys.exit(main())" "$@"\n`, { mode: 0o755 })
+  const src = join(TOWER_SRC, "agent_tower")
+  mkdirSync(TOWER, { recursive: true })
+  for (const f of ["opencode2_plugin.js", "opencode_plugin.js"]) {
+    writeFileSync(join(TOWER, f), readFileSync(join(src, f), "utf8").replaceAll("__AGENT_TOWER_BIN__", join(BIN, "agent-tower")))
+  }
+  cpSync(join(src, "opencode2_gui"), join(TOWER, "opencode2_gui"), { recursive: true })
+}
 function writeConfig() {
+  installTower()
   const dir = join(HOME, "config")
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(join(dir, "plugins"), { recursive: true })
   const file = join(dir, "opencode.jsonc")
-  if (existsSync(file)) return dir
-  // The tower's OpenCode permissions and model, its Chrome MCP; not its plugins (they assume one tmux pane per server).
+  writeFileSync(join(dir, "plugins", "agent-tower.js"), `export { default } from ${JSON.stringify(join(TOWER, "opencode2_plugin.js"))}\n`)
   let permissions = [], model = "claude-agent/sonnet"
   try {
     const real = readFileSync(join(homedir(), ".local/share/agent-tower/opencode2/config/opencode.jsonc"), "utf8")
@@ -44,8 +67,11 @@ function writeConfig() {
   } catch { /* defaults */ }
   writeFileSync(file, JSON.stringify({
     $schema: "https://opencode.ai/config.json", model, permissions,
-    mcp: { servers: { "chrome-devtools": { type: "local", codemode: false,
-      command: ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"] } } },
+    plugins: existsSync(join(TOWER, "opencode2_gui")) ? [join(TOWER, "opencode2_gui")] : [],
+    mcp: { servers: {
+      "agent-tower": { type: "local", codemode: false, command: [join(BIN, "agent-tower"), "mcp"] },
+      "chrome-devtools": { type: "local", codemode: false, command: ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"] },
+    } },
   }, null, 2))
   return dir
 }
@@ -72,9 +98,14 @@ const until = async (fn, seconds, every = 500) => {
 
 async function startOpenCode() {
   const env = { ...process.env, OPENCODE_PASSWORD: PASSWORD, OPENCODE_CONFIG_DIR: writeConfig(),
-    OPENCODE_DB: join(HOME, "opencode.db"), OPENCODE_DISABLE_AUTOUPDATE: "1" }
+    OPENCODE_DB: join(HOME, "opencode.db"), OPENCODE_DISABLE_AUTOUPDATE: "1",
+    PATH: `${BIN}:${process.env.PATH}`, AGENT_TOWER_WEB_TABS: WEB_TABS }
   delete env.OPENCODE_SERVER_PASSWORD
-  const child = spawn("opencode2", ["serve", "--hostname", "127.0.0.1", "--port", String(OC_PORT)],
+  delete env.TMUX_PANE; delete env.TMUX   // not this tab's pane: the web tower's sessions have none
+  // The real binary, not the `opencode2` link: the tower knows an OpenCode server by its process name `opencode`.
+  let program = "opencode2"
+  try { program = realpathSync("/usr/local/bin/opencode2") } catch { /* PATH's */ }
+  const child = spawn(program, ["serve", "--hostname", "127.0.0.1", "--port", String(OC_PORT)],
     { cwd: WORK, env, stdio: ["ignore", "inherit", "inherit"] })
   child.on("exit", (code) => { log("opencode exited", code); process.exit(1) })
   process.on("exit", () => child.kill("SIGTERM"))   // also when this process crashes: no orphan server
@@ -96,7 +127,12 @@ const sessions = new Map()   // id -> { id, title, folder, status, pending: [{ki
 const metaFile = join(HOME, "tabs.json")
 let meta = { open: [], colors: {}, chrome: {} }
 try { meta = { ...meta, ...JSON.parse(readFileSync(metaFile, "utf8")) } } catch { /* first run */ }
-const saveMeta = () => writeFileSync(metaFile, JSON.stringify(meta, null, 1))
+// web-tabs.json tells the tower which sessions have a tab here and how to reach their server (web_tabs.py): its
+// questions, drafts and messages then reach them through OpenCode's API. Rewritten while this runs (stale after 2 min).
+const writeWebTabs = () => writeFileSync(WEB_TABS, JSON.stringify({ server: { url: OC, password: PASSWORD },
+  sessions: meta.open, updated: Date.now() / 1000 }), { mode: 0o600 })
+setInterval(writeWebTabs, 30000)
+const saveMeta = () => { writeFileSync(metaFile, JSON.stringify(meta, null, 1)); writeWebTabs() }
 
 // ---- what a card shows besides the title: model, context use, the last thing the session did ----
 const modelNames = new Map()   // "provider/id" -> "Claude Opus 5.5"
@@ -434,21 +470,48 @@ function proxy(req, res, path) {
 const json = (res, code, body) => res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body))
 const readBody = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { try { ok(JSON.parse(b || "{}")) } catch { ok({}) } }) })
 
+// The tower's window bar (its unix socket) answers /cron, /tower, /desktop/*, ... Pages reused from the tower call
+// them at the site root; behind the tower's front door that is the window bar already, here they are passed on.
+const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices)$/
+function toBar(req, res, path) {
+  const up = request({ socketPath: WINDOW_BAR, method: req.method, path,
+    headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {
+    res.writeHead(answer.statusCode, { ...answer.headers, "cache-control": "no-store" })
+    answer.pipe(res)
+  })
+  up.on("error", () => { if (!res.headersSent) res.writeHead(502).end() })
+  req.pipe(up)
+}
+const ASSETS = new URL("../../../browser/", import.meta.url)   // the tower's own page scripts and styles
+const TYPES = { js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" }
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x")
+  if (BAR_PATHS.test(url.pathname)) return toBar(req, res, url.pathname + url.search)
   if (url.pathname === "/" || url.pathname === PREFIX) return res.writeHead(302, { location: PREFIX + "/" }).end()
   if (!url.pathname.startsWith(PREFIX + "/")) return res.writeHead(404).end()
   const at = url.pathname.slice(PREFIX.length)
-  if (at.startsWith("/desktop/")) {   // the shared Chrome's picture, input and tab list: the tower's window bar serves them
-    const up = request({ socketPath: WINDOW_BAR, method: req.method, path: at + url.search,
-      headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {
-      res.writeHead(answer.statusCode, { ...answer.headers, "cache-control": "no-store" })
-      answer.pipe(res)
-    })
-    up.on("error", () => { if (!res.headersSent) res.writeHead(502).end() })
-    return req.pipe(up)
+  if (at.startsWith("/desktop/")) return toBar(req, res, at + url.search)   // the shared Chrome's picture, input, tabs
+  const asset = at.match(/^\/tower-assets\/([\w.-]+\.(js|css|svg|png))$/)
+  if (asset) {
+    try {
+      return res.writeHead(200, { "content-type": TYPES[asset[2]], "cache-control": "no-store" }).end(readFileSync(new URL(asset[1], ASSETS)))
+    } catch { return res.writeHead(404).end() }
   }
-  if (at === "/oc/__demo/dark.js") return res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(DARK)
+  if (at === "/oc/__demo/dark.js") {
+    // Also trust the tower's dock plugin in this browser, as opencode2_page.js does: OpenCode keeps the "yes" per page
+    // address and plugin files (rune.plugin_trust:srv:<origin><prefix>/<id> = sha256 over "path\0content\0").
+    let trust = ""
+    try {
+      const files = (await api("/api/plugin/gui?id=opencode2_gui&include=files")).data?.files ?? []
+      if (files.length) {
+        const hash = createHash("sha256")
+        for (const f of files) hash.update(`${f.path}\0${f.content}\0`)
+        trust = `try { localStorage.setItem("rune.plugin_trust:srv:" + location.origin + ${JSON.stringify(`${PREFIX}/oc/agent-tower-dock`)}, ${JSON.stringify(hash.digest("hex"))}) } catch {}\n`
+      }
+    } catch { /* no dock plugin */ }
+    return res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(DARK + "\n" + trust)
+  }
   if (at.startsWith("/oc/") || at === "/oc") return proxy(req, res, (at.slice(3) || "/") + url.search)
   if (at === "/") {
     return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
@@ -487,6 +550,7 @@ server.on("upgrade", (req, socket, head) => {
 })
 
 mkdirSync(HOME, { recursive: true })
+writeWebTabs()
 await startOpenCode()
 await loadModels()
 await bootstrap()
