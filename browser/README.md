@@ -70,6 +70,17 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   marks a low one), each row opening its hint, its own history and a link to GitHub, and the last change. It refreshes every
   20 s while open. `GET /score?session=<key>` serves the same numbers. The 24 h line starts from card scores only,
   with today's idle and no-beat penalties taken off every point, so its last point is the total.
+- **Issue hover cards** (`hover-refs.js`, `hover-refs.css`, `issue_info.py`): hovering an issue or PR reference for
+  300 ms shows a small card with its title, state (open, closed, merged, draft) and board column (the GitHub Projects
+  "Status"); a click opens it on GitHub the way terminal links open. A reference needs a prefix: an alias from
+  config.toml (`[score].repos`, merged with `[issues].repos`: `app#812`), a configured repo's name (`acme-app#812`),
+  `owner/repo#812`, or a GitHub issue/PR address. A bare `#812` never gets a card. It works on all DOM text of this
+  page (tower control, the side panels; found under the pointer, no per-panel code), in the terminal (an xterm link
+  provider, registered again when ttyd makes a new terminal), and in OpenCode tabs: OpenCode 2 draws on a canvas, so
+  the card follows its invisible accessibility text inside the frame; OpenCode 1.x's page gets the DOM version. Data:
+  `GET /issue?ref=<ref>` runs one `gh api graphql` under the tower's signed-in account (3.5 s timeout, cached 60 s,
+  errors 30 s); `GET /issue` lists the prefixes. `[issues].project` picks the board when an item is on several.
+  `tests/hover-refs-demo.html` shows it without a tower (mocked data).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 

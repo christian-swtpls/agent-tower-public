@@ -645,6 +645,10 @@ opencode = ["anthropic/claude-opus-5-5"]
 [score]   # the browser terminal's score panel (browser/score_state.py)
 dir = "~/.local/state/acme-objective"   # where your hook writes <session_id>.json (default $XDG_STATE_HOME/tower-score)
 repos = { web = "acme-org/acme-web", api = "acme-org/acme-api" }   # card "web#12" links acme-web #12, "web-pr#12" its PR #12
+
+[issues]   # issue/PR hover cards in the browser terminal (browser/issue_info.py); [score].repos counts too
+repos = { docs = "acme-org/acme-docs" }   # "docs#3" (and "acme-docs#3") gets a card; a bare "#3" never does
+project = "Acme board"   # the board whose Status column the card shows, when an item is on several projects
 ```
 
 A commented template with every key: [`examples/config.toml`](examples/config.toml).
