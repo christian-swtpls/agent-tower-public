@@ -69,6 +69,7 @@
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
   #sys { cursor:pointer }
+  .pb-grid .pb-card-peek, .pb-grid .pb-needs pre { white-space:pre-wrap; overflow-wrap:anywhere }
   /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
   #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #353a43; color:#9aa3b0; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
   #limits > span { display:flex; gap:8px; white-space:nowrap }
@@ -296,6 +297,7 @@ function render() {
   const needs = state.tabs.reduce((n, t) => n + (t.pending?.length || 0), 0)
   const cur = state.tabs.find((t) => t.id === shown)
   drawPhoneBar(cur, needs, s)
+  renderGrid()
   document.title = (needs ? `(${needs}) ` : "") + (cur ? cur.title : "Tower (web)")
 }
 
@@ -452,22 +454,35 @@ function drawMenu() {
   const pages = t.chrome || []
   // The tower's tab menu (window-bar.html .phone-tab-menu, its styles): what a web tab can do of it.
   const colorIndex = Object.keys(COLORS).indexOf(t.color)
-  m.innerHTML = `<h2 id="tm-title">${esc(t.title)}</h2>
-    <p class="phone-tab-model">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""} · ${esc(short(t.folder))}</p>
+  // On a phone (body.phone-compact) phone-bar.css makes it the tower's bottom sheet: the head (grab bar, colour dot, name
+  // and model, pencil, ✕), icons on the rows, pills for what is open, the notifications switch.
+  const ico = (name) => window.TowerIcons?.icon(name)?.outerHTML.replace("<svg", '<svg class="ti pb-menu-only"') ?? ""
+  const pill = t.pending?.length ? `<button type="button" class="pb-menu-pill pb-menu-pill-questions" data-action="open-tab">${t.pending.length} waiting</button>` : ""
+  m.dataset.mode = "options"
+  m.innerHTML = `<div class="pb-menu-head"><span class="pb-menu-only pb-menu-grab" aria-hidden="true"></span>
+      <span class="pb-menu-only pb-menu-dot${colorIndex >= 0 ? ` pb-color pb-color-${colorIndex}` : ""}" aria-hidden="true"></span>
+      <div class="pb-menu-words"><h2 id="tm-title" data-action="rename">${esc(t.title)}</h2>
+        <p class="phone-tab-model">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""} · ${esc(short(t.folder))}</p></div>
+      <button type="button" class="pb-menu-only pb-menu-pencil" data-action="rename" aria-label="Rename this tab">${window.TowerIcons?.icon("pencil")?.outerHTML ?? "✎"}</button>
+      <button type="button" class="pb-menu-only pb-menu-x" data-cancel aria-label="Close menu">${window.TowerIcons?.icon("x")?.outerHTML ?? "✕"}</button></div>
     <div class="phone-tab-options">
-      <button type="button" data-a="rename"><span>Rename</span><kbd>R</kbd></button>
+      <div class="pb-menu-only pb-menu-pills" role="group" aria-label="Open in this tab"${pill ? "" : " hidden"}>${pill}</div>
+      <button type="button" data-action="rename"><span>Rename</span><kbd>R</kbd></button>
       <div class="phone-tab-colors" role="group" aria-label="Tab colour"><span>Tab colour</span>
         <button type="button" data-c="" aria-label="No colour" title="No colour (0)" aria-pressed="${colorIndex < 0}"></button>${
         Object.keys(COLORS).map((k, i) => `<button type="button" class="phone-tab-group-${i}" data-c="${k}" aria-label="${k}" title="${k[0].toUpperCase() + k.slice(1)} (${i + 1})" aria-pressed="${colorIndex === i}"></button>`).join("")}
       </div>
-      <button type="button" data-a="new"><span>New tab after this…</span><kbd>N</kbd></button>
-      ${busy ? '<button type="button" data-a="stop"><span>Stop the turn</span><kbd>S</kbd></button>' : ""}
-      <button type="button" data-a="questions"><span>Ask for open questions</span><kbd>Q</kbd></button>
-      ${pages.length ? `<div class="phone-tab-chrome"><div class="phone-tab-chrome-head"><span>Chrome tabs · ${pages.length}</span><button type="button" class="phone-tab-chrome-all" data-a="chrome-all" title="Close the ${pages.length} Chrome tab(s) this tab's agents opened">Close all</button></div>${
+      <div class="pb-menu-only pb-menu-line pb-menu-line-top"></div>
+      <button type="button" data-action="new-form">${ico("plus")}<span>New tab after this…</span><kbd>N</kbd></button>
+      ${busy ? `<button type="button" data-action="stop">${ico("x")}<span>Stop the turn</span><kbd>S</kbd></button>` : ""}
+      <button type="button" data-action="questions" class="pb-ask">${ico("question")}<span>Ask for open questions</span><kbd>Q</kbd></button>
+      ${pages.length ? `<div class="phone-tab-chrome"><div class="phone-tab-chrome-head"><span>Chrome tabs · ${pages.length}</span><button type="button" class="phone-tab-chrome-all" data-action="chrome-all" title="Close the ${pages.length} Chrome tab(s) this tab's agents opened">Close all</button></div>${
         pages.map((p) => `<div class="phone-tab-chrome-row"><button type="button" class="phone-tab-chrome-page" data-show="${p.id}" title="${esc(p.url)}\nShow this tab">${esc(p.title || p.url)}</button><button type="button" class="phone-tab-chrome-close" data-page="${p.id}" title="Close this Chrome tab">✕</button></div>`).join("")}</div>` : ""}
+      <div class="pb-menu-only pb-menu-line pb-menu-line-phone"></div>
+      <button type="button" class="pb-menu-only pb-menu-bell" role="switch" aria-checked="${pushOn}" data-action="bell">${window.TowerIcons?.icon("bell")?.outerHTML ?? ""}<span>Notifications on this phone<small>${pushSupported ? "" : esc($("#bell").title)}</small></span><span class="pb-menu-switch" aria-hidden="true"></span></button>
       <div class="phone-tab-closing">
-        <button type="button" class="phone-tab-danger" data-a="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
-        <button type="button" class="phone-tab-danger" data-a="close"><span>Close tab…</span><kbd>X</kbd></button>
+        <button type="button" class="phone-tab-danger" data-action="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
+        <button type="button" class="phone-tab-danger" data-action="close"><span>Close tab…</span><kbd>X</kbd></button>
       </div>
     </div>
     <button class="phone-tab-cancel" type="button" data-cancel><span>Cancel</span><kbd>Esc</kbd></button>
@@ -487,11 +502,13 @@ $("#tabmenu").addEventListener("click", (e) => {
   const m = $("#tabmenu")
   if (e.target === m || e.target.closest("[data-cancel]")) return m.close()   // the backdrop, Cancel
   const t = state.tabs.find((x) => x.id === menuFor); if (!t) return
-  const b = e.target.closest("[data-a],[data-c],[data-page],[data-show]"); if (!b) return
+  const b = e.target.closest("[data-action],[data-c],[data-page],[data-show]"); if (!b) return
   if ("c" in b.dataset) post("color", { id: t.id, color: b.dataset.c })
   else if (b.dataset.page) post("chromeClose", { id: t.id, page: b.dataset.page })
   else if (b.dataset.show) { m.close(); showChrome(b.dataset.show) }
-  else menuAction(b.dataset.a, t)
+  else if (b.dataset.action === "bell") { m.close(); $("#bell").click() }
+  else if (b.dataset.action === "open-tab") { m.close(); show(t.id) }
+  else menuAction({ "new-form": "new", "chrome-all": "chrome-all" }[b.dataset.action] || b.dataset.action, t)
 })
 $("#tabmenu").addEventListener("keydown", (e) => {
   const t = state.tabs.find((x) => x.id === menuFor); if (!t || e.ctrlKey || e.metaKey || e.altKey) return
@@ -716,9 +733,82 @@ if (pushSupported) navigator.serviceWorker.addEventListener("message", (e) => {
 let pendingTab = new URLSearchParams(location.hash.slice(1)).get("tab")
 if (pendingTab) history.replaceState(null, "", location.pathname + location.search)
 setInterval(() => { if (pendingTab && openTab(pendingTab)) pendingTab = null }, 300)
-// Phone bar: the logo opens Tower control, the open tab, the meter and the count show the tab list (a drawer).
+const narrow = matchMedia("(max-width: 599px)")
+const compact = () => document.body.classList.toggle("phone-compact", narrow.matches)
+compact(); narrow.addEventListener("change", compact)
+// Phone bar (the tower's phone-bar.js): the logo opens Tower control, the open tab's chip its menu (with no tab open,
+// Chrome or Tower control: the grid), the count the session grid. Swipe the bar sideways for the previous or next
+// tab, down for the grid.
 $("#pb-home").onclick = () => { document.body.classList.remove("drawer"); $("#logo").click() }
-for (const b of ["#pb-current", "#pb-count"]) $(b).onclick = () => document.body.classList.add("drawer")
+$("#pb-count").onclick = () => openGrid()
+$("#pb-current").onclick = () => {
+  if (swiped) return
+  const cur = state.tabs.find((t) => t.id === shown)
+  if (!cur || chromeOn || document.body.classList.contains("control-mode")) return openGrid()
+  menu(cur)
+}
+let swipe = null, swiped = false
+$("#pbar").addEventListener("pointerdown", (e) => { swiped = false; if (e.isPrimary) swipe = { x: e.clientX, y: e.clientY, id: e.pointerId } })
+$("#pbar").addEventListener("pointercancel", () => { swipe = null })
+$("#pbar").addEventListener("pointerup", (e) => {
+  if (!swipe || swipe.id !== e.pointerId) return
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y
+  swipe = null
+  if (Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(dy) && state.tabs.length) {
+    const at = state.tabs.findIndex((t) => t.id === shown)
+    show(state.tabs[(at + (dx < 0 ? 1 : -1) + state.tabs.length) % state.tabs.length].id)
+    swiped = true
+  } else if (dy > 40 && dy > 2 * Math.abs(dx)) { openGrid(); swiped = true }
+})
+$("#pbar").addEventListener("click", (e) => { if (swiped) { e.stopPropagation(); e.preventDefault(); swiped = false } }, true)
+
+// The session grid (phone-bar.js renderGrid, its markup and phone-bar.css): Needs you on top, then every tab as a card
+// with its last lines. A tap opens the tab, a hold its menu, the ✕ its close question.
+const grid = document.createElement("dialog")
+grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
+document.body.append(grid)
+const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
+  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : "idle"
+const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
+const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
+const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
+const colorCls = (t) => { const i = Object.keys(COLORS).indexOf(t.color); return i >= 0 ? ` pb-color pb-color-${i}` : "" }
+function renderGrid() {
+  if (!grid.open) return
+  const tabs = state.tabs, waiting = tabs.filter((t) => t.pending?.length)
+  const scroll = grid.querySelector(".pb-grid-body")?.scrollTop ?? 0
+  grid.innerHTML = `<div class="pb-sheet-head"><div class="pb-switch" role="group" aria-label="Show">
+      <button type="button" aria-pressed="true">Sessions ${tabs.length}</button><button type="button" data-g="chrome">Chrome</button><button type="button" data-g="patrols">Patrols</button></div>
+      <button type="button" class="pb-done" data-g="done">Done</button></div>
+    <div class="pb-grid-body">${waiting.length ? `<p class="pb-label pb-label-needs">Needs you · ${waiting.length}</p>${waiting.map((t) => `
+      <div class="pb-needs pb-state-needs"><div class="pb-needs-top"><strong>${state.tabs.indexOf(t) + 1} ${esc(t.title)}</strong><span></span></div>
+        <p>${esc(t.pending[0]?.text || "Needs your input")}</p><pre>${esc(peekOf(t))}</pre><button type="button" class="pb-go" data-open="${t.id}">Open</button></div>`).join("")}` : ""}
+      <p class="pb-label">All sessions</p><div class="pb-cards">${tabs.map((t, i) => { const st = cardState(t); return `
+        <button type="button" class="pb-card pb-state-${st}${colorCls(t)}" data-window="${t.id}"${t.id === shown ? ' aria-current="page"' : ""} aria-label="${esc(`${i + 1} ${t.title}, ${STATE_WORDS[st]}`)}">
+          <span class="pb-card-head"><span class="pb-dot" data-state="${st}" aria-hidden="true"></span><span class="pb-card-name">${i + 1} ${esc(t.title)}</span><span class="pb-card-x" role="button" tabindex="-1" aria-label="Close ${esc(t.title)}" title="Close…">✕</span></span>
+          <span class="pb-card-peek" aria-hidden="true">${esc(peekOf(t))}</span><span class="pb-card-foot">${esc(modelOf(t))}</span></button>` }).join("")}</div></div>
+    <button type="button" class="pb-new" data-g="new">+ New session</button>`
+  grid.querySelector(".pb-grid-body").scrollTop = scroll
+}
+function openGrid() { document.body.classList.remove("drawer"); if (!grid.open) grid.showModal(); renderGrid() }
+let gridHold = 0, gridHeld = false
+grid.addEventListener("pointerdown", (e) => {
+  const card = e.target.closest(".pb-card"); gridHeld = false; clearTimeout(gridHold)
+  if (!card || e.target.closest(".pb-card-x")) return
+  gridHold = setTimeout(() => { gridHeld = true; navigator.vibrate?.(10); const t = state.tabs.find((x) => x.id === card.dataset.window); if (t) { grid.close(); menu(t) } }, 600)
+})
+for (const type of ["pointerup", "pointercancel", "pointermove"]) grid.addEventListener(type, (e) => { if (type !== "pointermove" || e.movementX ** 2 + e.movementY ** 2 > 50) clearTimeout(gridHold) })
+grid.addEventListener("click", (e) => {
+  if (e.target === grid) return grid.close()
+  if (gridHeld) { gridHeld = false; return }
+  const g = e.target.closest("[data-g]")?.dataset.g
+  if (g) { grid.close(); if (g === "chrome") showChrome(); else if (g === "patrols") patrolsTile?.click(); else if (g === "new") openNew(); return }
+  const open = e.target.closest("[data-open]"); if (open) { grid.close(); return show(open.dataset.open) }
+  const card = e.target.closest(".pb-card"); if (!card) return
+  const t = state.tabs.find((x) => x.id === card.dataset.window); if (!t) return
+  grid.close()
+  if (e.target.closest(".pb-card-x")) menuAction("close", t); else show(t.id)
+})
 document.addEventListener("click", (e) => {   // a tap outside the drawer closes it
   if (document.body.classList.contains("drawer") && !e.target.closest("#side, #pbar")) document.body.classList.remove("drawer")
 }, true)
