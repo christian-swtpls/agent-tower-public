@@ -159,3 +159,6 @@
     }, true)
   })
 })()
+// Hover cards for issue and PR refs in the chat (browser/hover-refs.js, from the window bar: Caddy's @toolbar). Added
+// here, not in the wrapper's HTML: this file is read at every request, so pages started before an update get it too.
+{ const s = document.createElement("script"); s.src = "/hover-refs.js"; s.dataset.mode = "opencode"; document.head.append(s) }

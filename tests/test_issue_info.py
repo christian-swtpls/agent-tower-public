@@ -232,5 +232,6 @@ def test_the_files_are_served_inlined_and_installed():
 
 
 def test_the_opencode_pages_load_it_from_the_window_bar():
-    assert '<script src="/hover-refs.js" data-mode="opencode"></script>' in (ROOT / "src/agent_tower/opencode2_page.js").read_text()
+    tools = (ROOT / "src/agent_tower/opencode2_tools.js").read_text()   # read per request: old pages get it too
+    assert 's.src = "/hover-refs.js"; s.dataset.mode = "opencode"' in tools
     assert '<script src="/hover-refs.js" data-mode="dom" defer></script>' in (ROOT / "src/agent_tower/opencode_web.js").read_text()

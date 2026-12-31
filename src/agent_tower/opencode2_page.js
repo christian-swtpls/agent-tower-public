@@ -61,8 +61,8 @@ function sharedIsUp({ secret, version, port }) {
   }
 }
 
-// /hover-refs.js comes from the Tower's window bar (same origin, Caddy's @toolbar), with its /issue cards: hover cards
-// for issue and PR refs in the chat, read from the app's accessibility layer (browser/hover-refs.js).
+// tools.js also loads /hover-refs.js from the Tower's window bar (same origin): hover cards for issue and PR refs in the
+// chat, read from the app's accessibility layer (browser/hover-refs.js).
 // OpenCode draws its bars itself (on a canvas), so they can only be cropped: the page sits in a frame that is taller
 // than its window and pushed up. Narrow: tab row, Session | Changes, project (133 px). Wide: the tab row (44 px).
 const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>OpenCode</title>
@@ -71,7 +71,7 @@ const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset
 #tools svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}#mic[aria-pressed=true]{background:#c93a35;color:#fff}
 #words{position:fixed;left:14px;right:14px;bottom:64px;padding:12px 14px;border-radius:12px;background:#272c34;color:#eaedf2;font:15px/1.4 system-ui,sans-serif;max-height:35vh;overflow:auto;box-shadow:0 4px 14px #0008}#words[hidden]{display:none}
 @media (max-width:767px){iframe{--crop:133px}iframe.bars{--crop:0px}#tools{right:auto;left:192px;bottom:5px}}</style>
-<iframe title="OpenCode" allow="clipboard-read; clipboard-write; microphone" src="${prefix}/?${query.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe><script src="${prefix}/__tower/tools.js"></script><script src="/hover-refs.js" data-mode="opencode"></script></html>`
+<iframe title="OpenCode" allow="clipboard-read; clipboard-write; microphone" src="${prefix}/?${query.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe><script src="${prefix}/__tower/tools.js"></script></html>`
 
 // Always dark: OpenCode's "system" appearance follows prefers-color-scheme, so the page is told the system is dark, and
 // its boot screen gets theme=dark. Runs in OpenCode's page before its own scripts (page() below).
