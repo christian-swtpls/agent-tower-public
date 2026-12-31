@@ -79,7 +79,10 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   provider, registered again when ttyd makes a new terminal), and in OpenCode tabs: OpenCode 2 draws on a canvas, so
   the card follows its invisible accessibility text inside the frame; OpenCode 1.x's page gets the DOM version. Data:
   `GET /issue?ref=<ref>` runs one `gh api graphql` under the tower's signed-in account (3.5 s timeout, cached 60 s,
-  errors 30 s); `GET /issue` lists the prefixes. `[issues].project` picks the board when an item is on several.
+  errors 30 s); `GET /issue` lists the prefixes. Once the card is up, a second request (`GET /issue?ref=…&more=1`, its
+  own gh call and cache) adds below it what is there: who and when, comments, labels, assignees, the start of the text
+  and the last comment as plain text, and the linked PRs (issue) or review, checks, size, branches and closing issues
+  (PR); a field gh can't read stays out. `[issues].project` picks the board when an item is on several.
   `tests/hover-refs-demo.html` shows it without a tower (mocked data).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:

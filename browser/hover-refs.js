@@ -37,13 +37,52 @@
       else if (g.n) { repo = `${g.o}/${g.r}`; number = +g.n }
       else { repo = Object.prototype.hasOwnProperty.call(names, g.a.toLowerCase()) ? names[g.a.toLowerCase()] : null; number = +g.an }
       if (!repo) continue
-      out.push({ start: m.index, end: m.index + m[0].length, text: m[0], repo, number, kind, ref: `${repo}#${number}`,
+      out.push({ start: m.index, end: m.index + m[0].length, text: m[0], repo, number, kind, ref: `${repo}#${number}`, alias: !!g.a,
         url: `https://github.com/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${number}` })
     }
     return out
   }
 
-  const api = { REF_SOURCE, find, namesOf }
+  // ---- The second card's lines (GET /issue?more=1), as data: [class, text] or ['chips', [[class, text], …]]
+  function ago(iso, now = Date.now()) {
+    const t = Date.parse(iso)
+    if (!Number.isFinite(t)) return null
+    const s = Math.max(0, (now - t) / 1000)
+    for (const [n, unit] of [[31536000, 'y'], [2592000, 'mo'], [604800, 'w'], [86400, 'd'], [3600, 'h'], [60, 'min']]) {
+      if (s >= n) return `${Math.floor(s / n)} ${unit} ago`
+    }
+    return 'just now'
+  }
+  const REVIEW = { approved: 'approved', changes_requested: 'changes requested', review_required: 'required' }
+  const CHECKS = { success: '✓', failure: '✗', error: '✗', pending: '…', expected: '…' }
+  const refState = (r) => r.state === 'merged' ? 'merged' : r.draft && r.state === 'open' ? 'draft' : r.state || ''
+  function moreLines(d, label, now = Date.now()) {
+    const lines = [], join = (parts) => parts.filter(Boolean).join(' · ')
+    const opened = d.created_at && ago(d.created_at, now), updated = d.updated_at && ago(d.updated_at, now)
+    lines.push(['info', join([label, d.kind === 'pr' ? 'PR' : 'issue', d.author && `by ${d.author}`, opened && `opened ${opened}`,
+      updated && `updated ${updated}`, Number.isInteger(d.comments) && d.comments > 0 && `💬 ${d.comments}`])])
+    const chips = [...(d.labels || []).map((l) => ['label', l]), ...(d.assignees || []).map((a) => ['assignee', `→ ${a}`])]
+    if (chips.length) lines.push(['chips', chips])
+    if (d.excerpt) lines.push(['excerpt', d.excerpt])
+    const c = d.last_comment
+    if (c && c.text) lines.push(['comment', `${join([c.author, c.at && ago(c.at, now)]).replace(' · ', ', ')}: ${c.text}`])
+    const row = (kind, r) => {
+      const name = r.repo && r.repo !== d.repo ? `${r.repo.split('/')[1]}#${r.number}` : `#${r.number}`
+      return ['ref', join([`${kind} ${name}`, refState(r), r.title])]
+    }
+    if (d.kind === 'pr') {
+      const diff = Number.isInteger(d.additions) && Number.isInteger(d.deletions) ? `+${d.additions} −${d.deletions}` : null
+      const pr = join([d.review && REVIEW[d.review] && `review: ${REVIEW[d.review]}`, d.checks && `checks: ${CHECKS[d.checks] || d.checks}`,
+        diff, d.base && d.head && `${d.base} ← ${d.head}`])
+      if (pr) lines.push(['pr', pr])
+      for (const r of (d.closing_issues || []).slice(0, 3)) lines.push(row('Issue', r))
+    } else {
+      for (const r of (d.linked_prs || []).slice(0, 3)) lines.push(row('PR', r))
+    }
+    return lines
+  }
+
+  const api = { REF_SOURCE, find, namesOf, ago, moreLines }
   root.HoverRefs = api
   if (typeof document === 'undefined' || root.__hoverRefs) return
   root.__hoverRefs = true
@@ -61,13 +100,14 @@
     })
   }
   const ask = (url) => (root.HoverRefsFetch || getJSON)(url).catch(() => ({ error: 'unavailable' }))
-  const cards = new Map()   // ref -> {until, promise}
-  function load(ref) {
-    const hit = cards.get(ref)
+  const cards = new Map()   // ref (+ " more") -> {until, promise}
+  function load(ref, more = false) {
+    const key = more ? `${ref} more` : ref
+    const hit = cards.get(key)
     if (hit && hit.until > Date.now()) return hit.promise
-    const promise = ask('/issue?ref=' + encodeURIComponent(ref))
-    cards.set(ref, { until: Date.now() + 30e3, promise })
-    promise.then((d) => cards.set(ref, { until: Date.now() + (d && !d.error ? 60e3 : 30e3), promise }))
+    const promise = ask('/issue?ref=' + encodeURIComponent(ref) + (more ? '&more=1' : ''))
+    cards.set(key, { until: Date.now() + 30e3, promise })
+    promise.then((d) => cards.set(key, { until: Date.now() + (d && !d.error ? 60e3 : 30e3), promise }))
     if (cards.size > 300) cards.delete(cards.keys().next().value)
     return promise
   }
@@ -97,29 +137,38 @@
     if (d.state === 'open') return ['Open', 'open']
     return ['Closed', d.kind === 'pr' ? 'closed-pr' : 'closed']
   }
-  function render(d) {
-    card.replaceChildren()
-    const row = document.createElement('div')
-    row.className = 'hover-ref-meta'
-    const quiet = (text) => Object.assign(document.createElement('span'), { className: 'hover-ref-quiet', textContent: text })
-    if (!d) row.append(quiet('Loading…'))
-    else if (d.error) row.append(quiet(ERRORS[d.error] || 'Unavailable'))
+  const el = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent })
+  // base: the first answer (null while it loads); more: undefined while the second loads, null when it failed
+  function render(base, more, label) {
+    const row = el('div', 'hover-ref-meta')
+    const parts = [row]
+    if (!base) row.append(el('span', 'hover-ref-quiet', 'Loading…'))
+    else if (base.error) row.append(el('span', 'hover-ref-quiet', ERRORS[base.error] || 'Unavailable'))
     else {
-      card.append(Object.assign(document.createElement('div'), { className: 'hover-ref-title', textContent: d.title }))
-      const [label, kind] = state(d)
-      row.append(Object.assign(document.createElement('span'), { className: `hover-ref-state is-${kind}`, textContent: label }),
-        d.column ? Object.assign(document.createElement('span'), { className: 'hover-ref-col', textContent: d.column })
-          : quiet('Not on the board'))
+      parts.unshift(el('div', 'hover-ref-title', base.title))
+      const [text, kind] = state(base)
+      row.append(el('span', `hover-ref-state is-${kind}`, text),
+        base.column ? el('span', 'hover-ref-col', base.column) : el('span', 'hover-ref-quiet', 'Not on the board'))
+      if (more === undefined) parts.push(el('div', 'hover-ref-more hover-ref-quiet', '…'))
+      else if (more && !more.error) {
+        for (const [kind, value] of moreLines(more, label)) {
+          if (kind !== 'chips') { parts.push(el('div', `hover-ref-more hover-ref-${kind}`, value)); continue }
+          const chips = el('div', 'hover-ref-more hover-ref-chips')
+          chips.append(...value.map(([cls, text]) => el('span', `hover-ref-${cls}`, text)))
+          parts.push(chips)
+        }
+      }
     }
-    card.append(row)
+    card.replaceChildren(...parts)   // one swap: no flicker
   }
-  function place(x, y) {
+  // Near the pointer, inside the window. The side chosen first is kept when the card grows (the second answer), so it
+  // never jumps across the pointer; it only slides to stay inside.
+  function place(x, y, sides) {
     if (!card.isConnected) document.body.append(card)
     card.style.left = card.style.top = '0px'
     const w = card.offsetWidth, h = card.offsetHeight, W = innerWidth, H = innerHeight
-    let left = x + 12, top = y + 18
-    if (left + w > W - 6) left = x - 12 - w
-    if (top + h > H - 6) top = y - 10 - h
+    if (!sides.chosen) Object.assign(sides, { chosen: true, left: x + 12 + w > W - 6, up: y + 18 + h > H - 6 })
+    const left = sides.left ? x - 12 - w : x + 12, top = sides.up ? y - 10 - h : y + 18
     card.style.left = `${Math.round(Math.max(6, Math.min(left, W - w - 6)))}px`
     card.style.top = `${Math.round(Math.max(6, Math.min(top, H - h - 6)))}px`
   }
@@ -144,15 +193,19 @@
       timer = setTimeout(() => {
         const mine = active
         if (!mine) return
-        render(null); card.hidden = false; place(mine.x, mine.y)
-        load(mine.match.ref).then((d) => {
-          if (active !== mine) return
-          render(d || { error: 'unavailable' }); place(mine.x, mine.y)
-        })
+        const label = mine.match.alias ? mine.match.text : mine.match.ref
+        const sides = {}, show = () => { if (active === mine) { render(mine.base, mine.more, label); place(mine.x, mine.y, sides) } }
+        mine.base = null
+        render(null); card.hidden = false; place(mine.x, mine.y, sides)
+        // The first answer shows at once; the second (more) is asked at the same time and added below when it comes.
+        // An answer for a card that was closed or moved to another ref is dropped.
+        load(mine.match.ref).then((d) => { mine.base = d || { error: 'unavailable' }; show() })
+        load(mine.match.ref, true).then((d) => { mine.more = d && !d.error ? d : null; if (mine.base) show() })
       }, 300)
     },
     end() {
       clearTimeout(timer)
+      if (active?.titled) { const [node, title] = active.titled; if (!node.hasAttribute('title')) node.setAttribute('title', title) }
       active = null
       card.hidden = true
       mark(null)
@@ -208,6 +261,13 @@
       const rects = [...range.getClientRects()]
       if (!rects.some((r) => inside(r, e.clientX, e.clientY))) return end()
       hover.start(m, e.clientX, e.clientY, rects, `dom:${idOf(node)}:${m.start}`)
+      // The browser's own tooltip of a tower element (a title) would sit on the card: it is lifted while the card is
+      // up. Only on the tower page; OpenCode's tooltips are its own.
+      const a = hover.active
+      if (mode === 'tower' && a && !a.titled) {
+        const titled = node.parentElement?.closest('[title]')
+        if (titled) { a.titled = [titled, titled.getAttribute('title')]; titled.removeAttribute('title') }
+      }
     }
     doc.addEventListener('mousemove', (e) => { last = e; if (!frame) frame = requestAnimationFrame(probe) }, { passive: true })
     doc.documentElement.addEventListener('mouseleave', end)
