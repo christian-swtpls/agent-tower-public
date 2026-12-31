@@ -2706,7 +2706,7 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.OK, data)
             elif url.path == "/issue":   # hover cards (hover-refs.js): one issue or PR, or the repo prefixes
                 ref = parse_qs(url.query, keep_blank_values=True).get("ref")
-                self.send(*issue_info.answer(ref[0] if ref else None))
+                self.send(*issue_info.answer(ref[0] if ref else None, more=query.get("more") == ["1"]))
             elif url.path in ("/hover-refs.js", "/hover-refs.css"):   # for pages outside this one (OpenCode's)
                 self.send(HTTPStatus.OK, (ROOT / url.path[1:]).read_bytes(),
                           "text/javascript" if url.path.endswith(".js") else "text/css")

@@ -1,14 +1,15 @@
 <!doctype html>
 <!-- Issue hover cards (hover-refs.js) without a tower: open this file in a browser and hover the refs. The card data
-     comes from the mocked fetch below, never from GitHub. Add ?auto to show the first card at once (screenshots). -->
+     (first answer after 250 ms, the ?more=1 answer about 400 ms later) comes from the mocked fetch below, never GitHub. Add ?auto to show the first card at once (screenshots). -->
 <html lang="en">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hover refs demo</title>
 <link rel="stylesheet" href="../questions-panel.css">
 <link rel="stylesheet" href="../hover-refs.css">
 <style>
   body { margin: 0; min-height: 100vh; background: #0e1013; color: #eaedf2; font: 15px/1.45 system-ui, sans-serif; }
-  .questions-panel { position: static; width: 520px; margin: 40px; border: 1px solid #353a43; border-radius: 8px; }
+  .questions-panel { position: static; width: min(520px, calc(100vw - 32px)); margin: 40px 16px; border: 1px solid #353a43; border-radius: 8px; }
 </style>
 <body>
 <section class="questions-panel">
@@ -32,22 +33,45 @@
     'acme/acme-app#2790': { kind: 'pr', title: 'Google sign-in on the web app', state: 'open', draft: true, column: 'Review on test' },
     'acme/acme-web#77': { kind: 'issue', title: 'Old landing page', state: 'closed', draft: false, column: null },
   }
-  window.HoverRefsFetch = (url) => new Promise((resolve) => setTimeout(() => {
-    const ref = new URL(url, location.href).searchParams.get('ref')
-    if (ref === null) return resolve({ repos: { app: 'acme/acme-app', backend: 'acme/acme-api', 'lola-market-app': 'acme/acme-app' } })
-    const card = CARDS[ref]
-    resolve(card ? { ref, url: 'https://github.com/' + ref.replace('#', '/issues/'), ...card } : { error: 'not found' })
-  }, 250))
+  const H = 3600e3, D = 24 * H, at = (ms) => new Date(Date.now() - ms).toISOString()
+  // The second answer (?more=1), about 400 ms after the first
+  const MORE = {
+    'acme/acme-app#812': { author: 'ana', created_at: at(3 * D), updated_at: at(2 * H), comments: 4, labels: ['bug', 'web', 'auth'],
+      assignees: ['citizenkeynes'], excerpt: 'After the Google sign-in Safari lands on the start page again instead of the listing the user came from. Happens only on iOS 18 Safari with "Prevent cross-site tracking" on; Chrome on the same phone is fine…',
+      last_comment: { author: 'citizenkeynes', at: at(2 * H), text: 'Reproduced on test7: the return URL is lost when the cookie is blocked. Fix in progress, see the linked PR.' },
+      linked_prs: [{ number: 2833, repo: 'acme/acme-app', state: 'open', draft: true, title: 'Keep the return URL in the OAuth state instead of a cookie' },
+        { number: 3433, repo: 'acme/acme-api', state: 'merged', draft: false, title: 'Sign-in: accept a return path in the state parameter' }] },
+    'acme/acme-api#3437': { author: 'citizenkeynes', created_at: at(5 * D), updated_at: at(20 * 60e3), comments: 2, labels: ['BE', 'db'],
+      assignees: [], excerpt: 'Rotates the refresh token on every use and revokes the whole family when an old one comes back. Database: one new column on directus_sessions.',
+      last_comment: { author: 'ana', at: at(3 * H), text: 'Looks good, approved.' }, review: 'approved', checks: 'success',
+      additions: 120, deletions: 30, base: 'develop', head: 'feat/rotate-refresh',
+      closing_issues: [{ number: 3401, repo: 'acme/acme-api', state: 'closed', title: 'Users signed out after a week on iOS' }] },
+  }
+  window.HoverRefsFetch = (url) => {
+    const q = new URL(url, location.href).searchParams, ref = q.get('ref'), more = q.get('more') === '1'
+    return new Promise((resolve) => setTimeout(() => {
+      if (ref === null) return resolve({ repos: { app: 'acme/acme-app', backend: 'acme/acme-api', 'lola-market-app': 'acme/acme-app' } })
+      const card = CARDS[ref]
+      if (!card) return resolve({ error: 'not found' })
+      resolve({ ref, repo: ref.split('#')[0], url: 'https://github.com/' + ref.replace('#', '/issues/'), ...card,
+        ...(more ? MORE[ref] || { author: 'ana', created_at: at(9 * D), updated_at: at(D), comments: 0 } : {}) })
+    }, more ? 650 : 250))
+  }
 </script>
 <script src="../hover-refs.js"></script>
 <script>
-  // ?auto: hover the first ref by itself (for a screenshot without a mouse)
+  // ?auto: hover app#812 by itself (for a screenshot without a mouse); ?auto=pr: backend#3437; &touch: tap it instead
   if (location.search.includes('auto')) setTimeout(() => {
-    const h3 = document.querySelector('.questions-item h3'), text = h3.lastChild
-    const range = document.createRange(), at = text.data.indexOf('app#812')
+    const pr = location.search.includes('auto=pr'), word = pr ? 'backend#3437' : 'app#812'
+    const host = document.querySelector(pr ? '.questions-why' : '.questions-item h3'), text = pr ? host.firstChild : host.lastChild
+    const range = document.createRange(), at = text.data.indexOf(word)
     range.setStart(text, at + 2); range.setEnd(text, at + 3)
     const r = range.getBoundingClientRect()
-    h3.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + 1, clientY: r.top + r.height / 2, bubbles: true }))
+    const at2 = { clientX: r.left + 1, clientY: r.top + r.height / 2, bubbles: true }
+    if (!location.search.includes('touch')) return host.dispatchEvent(new MouseEvent('mousemove', at2))
+    // ?touch: a finger's short tap (pointer events of type touch) previews the ref, as on a phone
+    host.dispatchEvent(new PointerEvent('pointerdown', { ...at2, pointerType: 'touch', isPrimary: true }))
+    host.dispatchEvent(new PointerEvent('pointerup', { ...at2, pointerType: 'touch', isPrimary: true }))
   }, 500)
 </script>
 </body>

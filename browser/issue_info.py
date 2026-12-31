@@ -110,10 +110,21 @@ def parse(ref, repos=None):
 
 ITEMS = ('projectItems(first: 5) { nodes { project { title } '
          'fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }')
-QUERY = ("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { "
-         "issueOrPullRequest(number: $number) { __typename "
-         f"... on Issue {{ title state url {ITEMS} }} "
+HEAD = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { " \
+       "issueOrPullRequest(number: $number) { __typename "
+QUERY = (HEAD + f"... on Issue {{ title state url {ITEMS} }} "
          f"... on PullRequest {{ title state isDraft url {ITEMS} }} }} }} }}")
+# The second, slower card (?more=1): who, when, labels, the start of the text, the last comment, and what it links to.
+COMMON = ("author { login } createdAt updatedAt body commentCount: comments { totalCount } "
+          "labels(first: 6) { nodes { name } } assignees(first: 3) { nodes { login } } "
+          "lastComment: comments(last: 1) { nodes { author { login } createdAt body } }")
+REF_NODE = "number title state repository { nameWithOwner }"
+QUERY_MORE = (HEAD + f"... on Issue {{ title state url {ITEMS} {COMMON} "
+              f"closedByPullRequestsReferences(first: 3, includeClosedPrs: true) {{ nodes {{ {REF_NODE} isDraft }} }} }} "
+              f"... on PullRequest {{ title state isDraft url {ITEMS} {COMMON} reviewDecision additions deletions "
+              "baseRefName headRefName commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } "
+              f"closingIssuesReferences(first: 3) {{ nodes {{ {REF_NODE} }} }} }} }} }} }}")
+EXCERPT_CHARS, COMMENT_CHARS = 220, 160
 
 
 def column(items, project=None):
@@ -136,14 +147,97 @@ def _error_of(text):
     return "unavailable"
 
 
-def fetch(repo, number, project=None):
-    """The card for owner/repo#number from gh: {ref, repo, number, kind, title, state, draft, column, url} or {error}."""
+_STRIP = [
+    (re.compile(r"<!--.*?-->", re.S), " "),
+    (re.compile(r"^ {0,3}(```|~~~).*?(^ {0,3}\1[^\n]*$|\Z)", re.S | re.M), " "),   # fenced code
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), " "),                                   # images
+    (re.compile(r"<img\b[^>]*>", re.I), " "),
+    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),                                 # [text](url) -> text
+    (re.compile(r"\[([^\]]+)\]\[[^\]]*\]"), r"\1"),                                # [text][ref]
+    (re.compile(r"^ {0,3}\[[^\]]+\]:\s*\S+.*$", re.M), " "),                      # [ref]: url
+    (re.compile(r"<(https?://[^>\s]+)>"), r"\1"),
+    (re.compile(r"</?[A-Za-z][^>]*>"), " "),                                       # other HTML tags
+    (re.compile(r"`([^`]*)`"), r"\1"),
+    (re.compile(r"^ {0,3}(#{1,6}|>+|[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])\s+", re.M), ""),  # headings, quotes, lists
+    (re.compile(r"^ {0,3}([-*_]\s*){3,}$", re.M), " "),                            # rules
+    (re.compile(r"(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1"), r"\2"),
+    (re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\w)"), r"\1"),
+    (re.compile(r"(?<![\w_])_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)"), r"\1"),
+    (re.compile(r"&nbsp;"), " "), (re.compile(r"&amp;"), "&"), (re.compile(r"&lt;"), "<"), (re.compile(r"&gt;"), ">"),
+    (re.compile(r"\|"), " "),
+]
+
+
+def plain(text, limit):
+    """Markdown/HTML as one line of plain text, at most limit characters (cut at a word, then "…"); None when empty."""
+    if not isinstance(text, str):
+        return None
+    for pattern, repl in _STRIP:
+        text = pattern.sub(repl, text)
+    text = " ".join(text.split())
+    if len(text) > limit:
+        cut = text[:limit - 1]
+        cut = cut[:cut.rfind(" ")] if " " in cut[limit // 2:] else cut
+        text = cut.rstrip(" ,.;:-") + "…"
+    return text or None
+
+
+def _nodes(conn):
+    return [n for n in ((conn or {}).get("nodes") or []) if isinstance(n, dict)] if isinstance(conn, dict) else []
+
+
+def _login(actor):
+    return actor.get("login") if isinstance(actor, dict) else None
+
+
+def _refs(conn, draft=False):
+    out = []
+    for n in _nodes(conn)[:3]:
+        if not isinstance(n.get("number"), int):
+            continue
+        row = {"number": n["number"], "repo": (n.get("repository") or {}).get("nameWithOwner"),
+               "title": n.get("title"), "state": str(n.get("state") or "").lower() or None}
+        if draft:
+            row["draft"] = bool(n.get("isDraft"))
+        out.append(row)
+    return out
+
+
+def more_fields(node):
+    """The ?more=1 extras of a GraphQL item; a field gh left out (scope, error) is None."""
+    pr = node.get("__typename") == "PullRequest"
+    has = lambda k: k in node and node[k] is not None   # noqa: E731
+    last = (_nodes(node.get("lastComment")) or [None])[-1]
+    out = {"author": _login(node.get("author")), "created_at": node.get("createdAt"), "updated_at": node.get("updatedAt"),
+           "comments": (node.get("commentCount") or {}).get("totalCount") if has("commentCount") else None,
+           "labels": [n["name"] for n in _nodes(node.get("labels")) if n.get("name")][:6] if has("labels") else None,
+           "assignees": [n["login"] for n in _nodes(node.get("assignees")) if n.get("login")][:3] if has("assignees") else None,
+           "excerpt": plain(node.get("body"), EXCERPT_CHARS),
+           "last_comment": {"author": _login(last.get("author")), "at": last.get("createdAt"),
+                            "text": plain(last.get("body"), COMMENT_CHARS)} if last else None}
+    if pr:
+        commit = ((_nodes(node.get("commits")) or [{}])[-1].get("commit") or {})
+        rollup = commit.get("statusCheckRollup")
+        out.update({"review": str(node["reviewDecision"]).lower() if has("reviewDecision") else None,
+                    "checks": str(rollup["state"]).lower() if isinstance(rollup, dict) and rollup.get("state") else None,
+                    "additions": node.get("additions"), "deletions": node.get("deletions"),
+                    "base": node.get("baseRefName"), "head": node.get("headRefName"),
+                    "closing_issues": _refs(node["closingIssuesReferences"]) if has("closingIssuesReferences") else None})
+    else:
+        out["linked_prs"] = _refs(node["closedByPullRequestsReferences"], draft=True) \
+            if has("closedByPullRequestsReferences") else None
+    return out
+
+
+def fetch(repo, number, project=None, more=False):
+    """The card for owner/repo#number from gh: {ref, repo, number, kind, title, state, draft, column, url} (more: plus
+    more_fields) or {error}."""
     gh = shutil.which("gh")
     if not gh:
         return {"error": "gh not installed"}
     owner, name = repo.split("/", 1)
-    args = [gh, "api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
-            "-F", f"number={number}"]
+    args = [gh, "api", "graphql", "-f", f"query={QUERY_MORE if more else QUERY}", "-f", f"owner={owner}",
+            "-f", f"name={name}", "-F", f"number={number}"]
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=GH_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -167,25 +261,26 @@ def fetch(repo, number, project=None):
         # An answer whose repository or item is null, without a reason we know: there is no such item
         return {"error": "not found" if error == "unavailable" and data is not None else error}
     pr = node.get("__typename") == "PullRequest"
-    return {"ref": f"{repo}#{number}", "repo": repo, "number": number, "kind": "pr" if pr else "issue",
+    card = {"ref": f"{repo}#{number}", "repo": repo, "number": number, "kind": "pr" if pr else "issue",
             "title": node["title"], "state": str(node.get("state") or "").lower(), "draft": bool(pr and node.get("isDraft")),
             "column": column(node.get("projectItems"), project), "url": node.get("url") or
             f"https://github.com/{repo}/{'pull' if pr else 'issues'}/{number}"}
+    return {**card, **more_fields(node)} if more else card
 
 
-def info(ref, now=None):
-    """The card for a ref string (cached), or {error: "bad ref"} when it is no reference."""
+def info(ref, now=None, more=False):
+    """The card for a ref string (cached; the more card under its own key), or {error: "bad ref"} for no reference."""
     parsed = parse(ref)
     if not parsed:
         return {"error": "bad ref"}
     repo, number = parsed
-    key = f"{repo.lower()}#{number}"
+    key = f"{repo.lower()}#{number}" + (" more" if more else "")
     now = time.time() if now is None else now
     with _lock:
         hit = _cache.get(key)
         if hit and hit[0] > now:
             return hit[1]
-    data = fetch(repo, number, config()["project"])
+    data = fetch(repo, number, config()["project"], more=more)
     with _lock:
         if len(_cache) >= CACHE_MAX:
             for k in [k for k, (until, _) in _cache.items() if until <= now] or sorted(_cache, key=lambda k: _cache[k][0])[:CACHE_MAX // 4]:
@@ -194,10 +289,10 @@ def info(ref, now=None):
     return data
 
 
-def answer(ref):
+def answer(ref, more=False):
     """GET /issue: (status, data). No ref: the prefixes the frontends may match (hover-refs.js loads them once)."""
     from http import HTTPStatus
     if ref is None:
         return HTTPStatus.OK, {"repos": names()}
-    data = info(ref)
+    data = info(ref, more=more)
     return (HTTPStatus.BAD_REQUEST if data.get("error") == "bad ref" else HTTPStatus.OK), data
