@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- Issue hover cards (hover-refs.js) without a tower: open this file in a browser and hover the refs. The card data
+     comes from the mocked fetch below, never from GitHub. Add ?auto to show the first card at once (screenshots). -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Hover refs demo</title>
+<link rel="stylesheet" href="../questions-panel.css">
+<link rel="stylesheet" href="../hover-refs.css">
+<style>
+  body { margin: 0; min-height: 100vh; background: #0e1013; color: #eaedf2; font: 15px/1.45 system-ui, sans-serif; }
+  .questions-panel { position: static; width: 520px; margin: 40px; border: 1px solid #353a43; border-radius: 8px; }
+</style>
+<body>
+<section class="questions-panel">
+  <header><div><h2>2 questions for you</h2><p>From the tab “signin-2790”</p></div></header>
+  <div class="questions-list">
+    <div class="questions-item">
+      <h3><span>1.</span>Deploy window for app#812?</h3>
+      <p class="questions-why">It touches the login (backend#3437 is merged, lola-market-app#2790 still a draft PR).</p>
+    </div>
+    <div class="questions-item">
+      <h3><span>2.</span>Close the duplicate?</h3>
+      <p class="questions-why">https://github.com/acme/acme-app/issues/404 looks like acme/acme-web#77. Bare #1235 and
+        colour #1e1e1e get no card.</p>
+    </div>
+  </div>
+</section>
+<script>
+  const CARDS = {
+    'acme/acme-app#812': { kind: 'issue', title: 'Sign-in loops back to the start page on Safari', state: 'open', draft: false, column: 'Building' },
+    'acme/acme-api#3437': { kind: 'pr', title: 'Refresh tokens: rotate on use', state: 'merged', draft: false, column: 'On staging' },
+    'acme/acme-app#2790': { kind: 'pr', title: 'Google sign-in on the web app', state: 'open', draft: true, column: 'Review on test' },
+    'acme/acme-web#77': { kind: 'issue', title: 'Old landing page', state: 'closed', draft: false, column: null },
+  }
+  window.HoverRefsFetch = (url) => new Promise((resolve) => setTimeout(() => {
+    const ref = new URL(url, location.href).searchParams.get('ref')
+    if (ref === null) return resolve({ repos: { app: 'acme/acme-app', backend: 'acme/acme-api', 'lola-market-app': 'acme/acme-app' } })
+    const card = CARDS[ref]
+    resolve(card ? { ref, url: 'https://github.com/' + ref.replace('#', '/issues/'), ...card } : { error: 'not found' })
+  }, 250))
+</script>
+<script src="../hover-refs.js"></script>
+<script>
+  // ?auto: hover the first ref by itself (for a screenshot without a mouse)
+  if (location.search.includes('auto')) setTimeout(() => {
+    const h3 = document.querySelector('.questions-item h3'), text = h3.lastChild
+    const range = document.createRange(), at = text.data.indexOf('app#812')
+    range.setStart(text, at + 2); range.setEnd(text, at + 3)
+    const r = range.getBoundingClientRect()
+    h3.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + 1, clientY: r.top + r.height / 2, bubbles: true }))
+  }, 500)
+</script>
+</body>
+</html>

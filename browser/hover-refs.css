@@ -1,0 +1,21 @@
+/* Issue and PR hover cards (hover-refs.js): a small dark card near the pointer, like the tower's panels. */
+.hover-ref-card {
+  position: fixed; z-index: 2147483000; box-sizing: border-box; max-width: min(340px, calc(100vw - 12px)); padding: 8px 11px;
+  color: #eaedf2; background: #181b20; border: 1px solid #353a43; border-radius: 8px; box-shadow: 0 6px 18px #000a;
+  font: 13px/1.35 system-ui, sans-serif; pointer-events: none; text-align: left; white-space: normal;
+}
+.hover-ref-card[hidden] { display: none; }
+.hover-ref-title {
+  margin-bottom: 6px; font-weight: 600; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.hover-ref-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; }
+.hover-ref-state { padding: 1px 7px; border-radius: 9px; font-weight: 600; color: #0e1013; }
+.hover-ref-state.is-open { background: #7fd18b; }
+.hover-ref-state.is-closed, .hover-ref-state.is-merged { background: #b9a4f5; }
+.hover-ref-state.is-closed-pr { background: #f08a86; }
+.hover-ref-state.is-draft { background: #8d96a3; }
+.hover-ref-col { color: #cfd5de; }
+.hover-ref-col::before { content: "▦ "; color: #9aa3b0; }
+.hover-ref-quiet { color: #9aa3b0; }
+.hover-ref-mark { position: fixed; z-index: 2147482999; height: 1px; background: #cfed94; pointer-events: none; }
