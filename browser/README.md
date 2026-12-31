@@ -82,7 +82,8 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   errors 30 s); `GET /issue` lists the prefixes. Once the card is up, a second request (`GET /issue?ref=…&more=1`, its
   own gh call and cache) adds below it what is there: who and when, comments, labels, assignees, the start of the text
   and the last comment as plain text, and the linked PRs (issue) or review, checks, size, branches and closing issues
-  (PR); a field gh can't read stays out. `[issues].project` picks the board when an item is on several.
+  (PR); a field gh can't read stays out. On a touch screen a short tap on a ref shows the card (under the ref, with
+  **Open on GitHub** and ×), a second tap opens it, a tap elsewhere closes it; long-press still selects text. `[issues].project` picks the board when an item is on several.
   `tests/hover-refs-demo.html` shows it without a tower (mocked data).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:

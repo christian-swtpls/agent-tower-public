@@ -87,7 +87,20 @@
     return lines
   }
 
-  const api = { REF_SOURCE, find, namesOf, ago, moreLines }
+  // ---- Touch (phones): a short tap previews, a second tap opens
+  // A tap: let go within 10 px and 500 ms of the touch (longer is a long-press: text selection stays the browser's)
+  const isTap = (down, up) => !!down && !!up && Math.hypot(up.x - down.x, up.y - down.y) <= 10 && up.t - down.t <= 500
+  // The touch card sits under the ref's box (above it when there is no room below), inside the window horizontally.
+  // below: keep the side chosen before (the card grows when the second answer comes).
+  function placeNear(anchor, w, h, W, H, below) {
+    const fitsBelow = anchor.bottom + 8 + h <= H - 8, fitsAbove = anchor.top - 8 - h >= 8
+    if (below === undefined) below = fitsBelow || !fitsAbove
+    const top = below ? anchor.bottom + 8 : anchor.top - 8 - h
+    return { left: Math.round(Math.max(8, Math.min(anchor.left, W - w - 8))),
+      top: Math.round(Math.max(8, Math.min(top, H - h - 8))), below }
+  }
+
+  const api = { REF_SOURCE, find, namesOf, ago, moreLines, isTap, placeNear }
   root.HoverRefs = api
   if (typeof document === 'undefined' || root.__hoverRefs) return
   root.__hoverRefs = true
@@ -144,7 +157,7 @@
   }
   const el = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent })
   // base: the first answer (null while it loads); more: undefined while the second loads, null when it failed
-  function render(base, more, label) {
+  function render(base, more, label, touch) {
     const row = el('div', 'hover-ref-meta')
     const parts = [row]
     if (!base) row.append(el('span', 'hover-ref-quiet', 'Loading…'))
@@ -164,6 +177,16 @@
         }
       }
     }
+    if (touch) {   // a finger has no hover: open and close are buttons
+      const x = el('button', 'hover-ref-close', '×')
+      Object.assign(x, { type: 'button', ariaLabel: 'Close' })
+      x.dataset.act = 'close'
+      const open = el('button', 'hover-ref-open', 'Open on GitHub')
+      open.type = 'button'
+      open.dataset.act = 'open'
+      parts.unshift(x)
+      parts.push(open)
+    }
     card.replaceChildren(...parts)   // one swap: no flicker
   }
   // Near the pointer, inside the window. The side chosen first is kept when the card grows (the second answer), so it
@@ -177,6 +200,20 @@
     card.style.left = `${Math.round(Math.max(6, Math.min(left, W - w - 6)))}px`
     card.style.top = `${Math.round(Math.max(6, Math.min(top, H - h - 6)))}px`
   }
+  function placeTouch(anchor, sides) {
+    if (!card.isConnected) document.body.append(card)
+    const at = placeNear(anchor, card.offsetWidth, card.offsetHeight, innerWidth, innerHeight, sides.below)
+    sides.below = at.below
+    card.style.left = `${at.left}px`
+    card.style.top = `${at.top}px`
+  }
+  card.addEventListener('click', (e) => {
+    const act = e.target.closest?.('button')?.dataset.act, a = active
+    if (!act || !a) return
+    e.preventDefault()
+    if (act === 'open') openUrl(a.match.url)
+    hover.end()
+  })
   function mark(rects) {
     for (const m of marks.splice(0)) m.remove()
     for (const r of (rects || []).slice(0, 6)) {
@@ -190,23 +227,33 @@
   // ---- Hovering: start(ref under the pointer) / end(), shared by the three sources
   let active = null, timer = 0
   const hover = {
-    start(match, x, y, rects, key) {
-      if (active && active.key === key) { active.x = x; active.y = y; return }
+    start(match, x, y, rects, key, touch = null) {
+      if (active && active.key === key && !touch) { active.x = x; active.y = y; return }
       hover.end()
-      active = { key, match, x, y, rects }
+      active = { key, match, x, y, rects, touch }
       mark(rects)
       timer = setTimeout(() => {
         const mine = active
         if (!mine) return
         const label = mine.match.alias ? mine.match.text : mine.match.ref
-        const sides = {}, show = () => { if (active === mine) { render(mine.base, mine.more, label); place(mine.x, mine.y, sides) } }
+        const sides = {}
+        const put = () => mine.touch ? placeTouch(mine.touch.anchor, sides) : place(mine.x, mine.y, sides)
+        const show = () => { if (active === mine) { render(mine.base, mine.more, label, !!mine.touch); put() } }
         mine.base = null
-        render(null); card.hidden = false; place(mine.x, mine.y, sides)
+        card.classList.toggle('is-touch', !!mine.touch)
+        render(null, undefined, label, !!mine.touch); card.hidden = false; put()
         // The first answer shows at once; the second (more) is asked at the same time and added below when it comes.
         // An answer for a card that was closed or moved to another ref is dropped.
         load(mine.match.ref).then((d) => { mine.base = d || { error: 'unavailable' }; show() })
         load(mine.match.ref, true).then((d) => { mine.more = d && !d.error ? d : null; if (mine.base) show() })
-      }, 300)
+      }, touch ? 0 : 300)
+    },
+    // A short tap on a ref: the card at once (first tap), or open it (second tap on the same ref).
+    // anchor: the ref's box in this document; measure(): how far it has moved since (a real scroll closes the card)
+    tap(match, rects, key, anchor, measure) {
+      claimed = Date.now()
+      if (active?.touch && active.key === key) { openUrl(match.url); hover.end(); return }
+      hover.start(match, anchor.left, anchor.bottom, rects, key, { anchor, measure })
     },
     end() {
       clearTimeout(timer)
@@ -219,9 +266,50 @@
   }
   api.hover = hover
   addEventListener('keydown', (e) => { if (e.key === 'Escape') hover.end() }, true)
-  addEventListener('scroll', () => hover.end(), true)
+  // Phones scroll and resize a little when the card appears: a touch card closes only once its ref moved over 30 px.
+  const scrolled = () => {
+    const t = active?.touch
+    if (!t) return hover.end()
+    if (t.measure && Math.abs(t.measure()) > 30) hover.end()
+  }
+  addEventListener('scroll', scrolled, true)
   addEventListener('wheel', () => hover.end(), { capture: true, passive: true })
-  addEventListener('blur', () => hover.end())
+  addEventListener('blur', () => { if (!active?.touch) hover.end() })   // a tap into OpenCode's frame blurs this window
+
+  // Which pointer was last used: a finger's emulated mouse events (mousemove, then click after a tap) must not run
+  // the mouse hover. Real pointer events say what they are; the emulated mouse events don't make new ones.
+  let lastPointer = 'mouse', claimed = 0
+  const touchy = (e) => e.pointerType === 'touch' || e.pointerType === 'pen'
+  const fingers = () => lastPointer === 'touch' || lastPointer === 'pen'
+  // In a document (this one, or OpenCode's frame): remembers the pointer, finds short taps, closes the touch card on
+  // a tap elsewhere and swallows the click of a tap that previewed or opened a ref. onTap(e) returns true when the
+  // tap was on a ref (and handled it).
+  function touchTaps(doc, onTap) {
+    let down = null, swallow = null
+    doc.addEventListener('pointermove', (e) => { lastPointer = e.pointerType || 'mouse' }, { capture: true, passive: true })
+    doc.addEventListener('pointerdown', (e) => {
+      lastPointer = e.pointerType || 'mouse'
+      down = touchy(e) ? { x: e.clientX, y: e.clientY, t: Date.now() } : null
+    }, true)
+    doc.addEventListener('pointerup', (e) => {
+      if (!touchy(e) || !down) return
+      const tap = isTap(down, { x: e.clientX, y: e.clientY, t: Date.now() })
+      down = null
+      if (!tap || card.contains(e.target)) return
+      if (String(doc.getSelection?.() || '').length) return
+      if (onTap && onTap(e)) { swallow = { x: e.clientX, y: e.clientY, t: Date.now() }; return }
+      // A tap elsewhere closes the card; in the terminal wait for xterm, whose link may claim this tap (activate)
+      const was = Date.now()
+      if (e.target?.closest?.('.xterm')) setTimeout(() => { if (claimed < was) hover.end() }, 400)
+      else if (active?.touch) hover.end()
+    }, true)
+    doc.addEventListener('click', (e) => {
+      const s = swallow
+      if (!s || Date.now() - s.t > 800 || Math.hypot(e.clientX - s.x, e.clientY - s.y) > 30 || card.contains(e.target)) return
+      swallow = null
+      e.preventDefault(); e.stopImmediatePropagation()
+    }, true)
+  }
 
   const ids = new WeakMap()
   let nextId = 0
@@ -250,22 +338,37 @@
   }
   function attachDom(doc) {
     let last = null, frame = 0
-    const end = () => { if (hover.active?.key.startsWith('dom:')) hover.end() }   // a terminal link has its own leave
-    const probe = () => {
-      frame = 0
-      const e = last
-      if (!e || e.buttons) return end()
-      if (!e.target?.closest || e.target.closest(SKIP)) return end()
+    // a terminal link has its own leave; a finger's emulated mouse events never close its card
+    const end = () => { if (!fingers() && hover.active?.key.startsWith('dom:')) hover.end() }
+    // The ref under a point: {m, node, range, rects, key} or null
+    const hit = (e) => {
+      if (!e.target?.closest || e.target.closest(SKIP)) return null
       const pos = caretAt(doc, e.clientX, e.clientY)
       const node = pos?.node
-      if (!node || node.nodeType !== 3 || node.parentElement?.closest(SKIP)) return end()
+      if (!node || node.nodeType !== 3 || node.parentElement?.closest(SKIP)) return null
       const m = find(node.data).find((m) => pos.offset >= m.start && pos.offset <= m.end)
-      if (!m) return end()
+      if (!m) return null
       const range = doc.createRange()
       range.setStart(node, m.start); range.setEnd(node, m.end)
       const rects = [...range.getClientRects()]
-      if (!rects.some((r) => inside(r, e.clientX, e.clientY))) return end()
-      hover.start(m, e.clientX, e.clientY, rects, `dom:${idOf(node)}:${m.start}`)
+      return rects.some((r) => inside(r, e.clientX, e.clientY)) ? { m, node, range, rects, key: `dom:${idOf(node)}:${m.start}` } : null
+    }
+    touchTaps(doc, (e) => {
+      const h = hit(e)
+      if (!h) return false
+      const top = h.rects[0].top
+      hover.tap(h.m, h.rects, h.key, h.range.getBoundingClientRect(), () => h.node.isConnected ? h.range.getBoundingClientRect().top - top : 99)
+      return true
+    })
+    const probe = () => {
+      frame = 0
+      const e = last
+      if (fingers()) return
+      if (!e || e.buttons) return end()
+      const h = hit(e)
+      if (!h) return end()
+      const { m, node, rects } = h
+      hover.start(m, e.clientX, e.clientY, rects, h.key)
       // The browser's own tooltip of a tower element (a title) would sit on the card: it is lifted while the card is
       // up. Only on the tower page; OpenCode's tooltips are its own.
       const a = hover.active
@@ -303,9 +406,15 @@
           range: { start: { x: from[m.start] + 1, y }, end: { x: to[m.end - 1] + 1, y } },
           text: m.text,
           decorations: { pointerCursor: true, underline: true },
-          activate: () => openUrl(m.url),
-          hover: (e) => hover.start(m, e.clientX, e.clientY, null, `term:${y}:${m.start}:${m.text}`),
-          leave: () => hover.end(),
+          // A finger: the first tap previews, the second opens (xterm calls activate for the tap's emulated mouse)
+          activate: (e) => {
+            if (!fingers()) return openUrl(m.url)
+            const top = term?.buffer?.active?.viewportY ?? 0, x = e?.clientX ?? 0, y0 = e?.clientY ?? 0
+            hover.tap(m, null, `term:${y}:${m.start}:${m.text}`, { left: x - 10, right: x + 10, top: y0 - 12, bottom: y0 + 12 },
+              () => ((term?.buffer?.active?.viewportY ?? 0) - top) * 17)
+          },
+          hover: (e) => { if (!fingers()) hover.start(m, e.clientX, e.clientY, null, `term:${y}:${m.start}:${m.text}`) },
+          leave: () => { if (!active?.touch) hover.end() },
         })))
       },
     }
@@ -337,12 +446,11 @@
       scanned = Date.now()
     }
     const toOuter = ([x, y]) => { const f = frame.getBoundingClientRect(); return [f.left + x, f.top + y] }
-    function probe() {
-      raf = 0
-      const e = last
-      if (!doc || !e || e.buttons) return hover.end()
+    const outerRect = (r, f) => ({ left: r.left + f.left, right: r.right + f.left, top: r.top + f.top, bottom: r.bottom + f.top,
+      width: r.width, height: r.height })
+    // The ref of the text layer under a point of the frame: {s, range, outer rects, key} or null
+    function hit(x, y) {
       if (dirty && Date.now() - scanned > 300) scan()
-      const x = e.clientX, y = e.clientY
       for (const s of spots) {
         if (!s.node.isConnected) continue
         const range = doc.createRange()
@@ -350,12 +458,19 @@
         const rects = [...range.getClientRects()]
         if (!rects.some((r) => inside(r, x, y))) continue
         const f = frame.getBoundingClientRect()
-        const outer = rects.map((r) => ({ left: r.left + f.left, right: r.right + f.left, top: r.top + f.top, bottom: r.bottom + f.top,
-          width: r.width }))
-        hover.start(s.m, f.left + x, f.top + y, outer, `oc:${idOf(s.node)}:${s.m.start}`)
-        return
+        return { s, range, outer: rects.map((r) => outerRect(r, f)), key: `oc:${idOf(s.node)}:${s.m.start}` }
       }
-      hover.end()
+      return null
+    }
+    function probe() {
+      raf = 0
+      const e = last
+      if (fingers()) return
+      if (!doc || !e || e.buttons) return hover.end()
+      const h = hit(e.clientX, e.clientY)
+      if (!h) return hover.end()
+      const f = frame.getBoundingClientRect()
+      hover.start(h.s.m, f.left + e.clientX, f.top + e.clientY, h.outer, h.key)
     }
     function hook() {
       const d = frame.contentDocument
@@ -364,10 +479,18 @@
       dirty = true
       new MutationObserver(() => { dirty = true }).observe(d.body, { subtree: true, childList: true, characterData: true })
       d.addEventListener('mousemove', (e) => { last = e; if (!raf) raf = requestAnimationFrame(probe) }, { passive: true })
+      touchTaps(d, (e) => {
+        const h = hit(e.clientX, e.clientY)
+        if (!h) return false
+        const top = h.range.getBoundingClientRect().top
+        hover.tap(h.s.m, h.outer, h.key, outerRect(h.range.getBoundingClientRect(), frame.getBoundingClientRect()),
+          () => h.s.node.isConnected ? h.range.getBoundingClientRect().top - top : 99)
+        return true
+      })
       d.addEventListener('wheel', () => hover.end(), { capture: true, passive: true })
-      d.addEventListener('scroll', () => hover.end(), true)
+      d.addEventListener('scroll', scrolled, true)
       d.addEventListener('keydown', (e) => { if (e.key === 'Escape') hover.end() }, true)
-      d.documentElement.addEventListener('mouseleave', () => hover.end())
+      d.documentElement.addEventListener('mouseleave', () => { if (!fingers()) hover.end() })
       clickOpens(d, toOuter)
     }
     frame.addEventListener('load', hook)
@@ -393,5 +516,7 @@
       attachDom(document)
       attachTerminal()
     }
+    // The outer page of OpenCode 2 and the card itself: a tap here (not on a ref) closes the touch card
+    if (mode === 'opencode') touchTaps(document, null)
   })
 })()

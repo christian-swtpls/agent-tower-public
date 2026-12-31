@@ -3,12 +3,13 @@
      (first answer after 250 ms, the ?more=1 answer about 400 ms later) comes from the mocked fetch below, never GitHub. Add ?auto to show the first card at once (screenshots). -->
 <html lang="en">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hover refs demo</title>
 <link rel="stylesheet" href="../questions-panel.css">
 <link rel="stylesheet" href="../hover-refs.css">
 <style>
   body { margin: 0; min-height: 100vh; background: #0e1013; color: #eaedf2; font: 15px/1.45 system-ui, sans-serif; }
-  .questions-panel { position: static; width: 520px; margin: 40px; border: 1px solid #353a43; border-radius: 8px; }
+  .questions-panel { position: static; width: min(520px, calc(100vw - 32px)); margin: 40px 16px; border: 1px solid #353a43; border-radius: 8px; }
 </style>
 <body>
 <section class="questions-panel">
@@ -59,14 +60,18 @@
 </script>
 <script src="../hover-refs.js"></script>
 <script>
-  // ?auto: hover app#812 by itself (for a screenshot without a mouse); ?auto=pr: backend#3437
+  // ?auto: hover app#812 by itself (for a screenshot without a mouse); ?auto=pr: backend#3437; &touch: tap it instead
   if (location.search.includes('auto')) setTimeout(() => {
     const pr = location.search.includes('auto=pr'), word = pr ? 'backend#3437' : 'app#812'
     const host = document.querySelector(pr ? '.questions-why' : '.questions-item h3'), text = pr ? host.firstChild : host.lastChild
     const range = document.createRange(), at = text.data.indexOf(word)
     range.setStart(text, at + 2); range.setEnd(text, at + 3)
     const r = range.getBoundingClientRect()
-    host.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + 1, clientY: r.top + r.height / 2, bubbles: true }))
+    const at2 = { clientX: r.left + 1, clientY: r.top + r.height / 2, bubbles: true }
+    if (!location.search.includes('touch')) return host.dispatchEvent(new MouseEvent('mousemove', at2))
+    // ?touch: a finger's short tap (pointer events of type touch) previews the ref, as on a phone
+    host.dispatchEvent(new PointerEvent('pointerdown', { ...at2, pointerType: 'touch', isPrimary: true }))
+    host.dispatchEvent(new PointerEvent('pointerup', { ...at2, pointerType: 'touch', isPrimary: true }))
   }, 500)
 </script>
 </body>

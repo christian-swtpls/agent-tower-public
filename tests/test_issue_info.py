@@ -339,3 +339,35 @@ def test_the_js_second_card_lines():
     assert out["pr"] == [["info", "o/r#5 · PR"], ["pr", "review: required · checks: … · +120 −30 · develop ← feat/x"],
                          ["ref", "Issue r#7 · open · Bug"]]
     assert out["bare"] == [["info", "x/y#1 · issue"]]
+
+
+# ---------------------------------------------------------------- touch: tap detection and the card's place (node)
+
+TOUCH_JS = """
+const fs = require('fs')
+global.window = {}
+eval(fs.readFileSync(process.argv[1], 'utf8'))
+const H = window.HoverRefs, d = {x: 100, y: 100, t: 1000}
+const anchor = (left, top) => ({left, top, right: left + 60, bottom: top + 20})
+console.log(JSON.stringify({
+  taps: [H.isTap(d, {x: 106, y: 106, t: 1400}), H.isTap(d, {x: 112, y: 100, t: 1100}), H.isTap(d, {x: 100, y: 100, t: 1600}),
+         H.isTap(null, {x: 100, y: 100, t: 1100})],
+  below: H.placeNear(anchor(40, 100), 300, 200, 390, 844),          // room below
+  above: H.placeNear(anchor(40, 700), 300, 200, 390, 844),          // no room below: above
+  clamped: H.placeNear(anchor(350, 100), 374, 200, 390, 844),       // pushed left to stay 8 px inside
+  kept: H.placeNear(anchor(40, 500), 300, 400, 390, 844, true),     // grew: keeps below, slides up to fit
+  neither: H.placeNear(anchor(40, 300), 300, 800, 390, 844),        // too tall for both: below, clamped
+}))
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_touch_taps_and_the_card_under_the_ref():
+    r = subprocess.run([NODE, "-e", TOUCH_JS, str(ROOT / "browser/hover-refs.js")], capture_output=True, text=True, check=True)
+    out = json.loads(r.stdout)
+    assert out["taps"] == [True, False, False, False]
+    assert out["below"] == {"left": 40, "top": 128, "below": True}
+    assert out["above"] == {"left": 40, "top": 492, "below": False}
+    assert out["clamped"] == {"left": 8, "top": 128, "below": True}
+    assert out["kept"] == {"left": 40, "top": 436, "below": True}
+    assert out["neither"] == {"left": 40, "top": 36, "below": True}   # 844 - 800 - 8
