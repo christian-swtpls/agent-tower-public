@@ -310,7 +310,7 @@ MORE_JS = """
 const fs = require('fs')
 global.window = {}
 eval(fs.readFileSync(process.argv[1], 'utf8'))
-const H = window.HoverRefs, now = Date.parse('2026-12-31T10:00:00Z')
+const H = window.HoverRefs, now = Date.parse('2026-12-31T10:00:00Z'), names = H.namesOf({app: 'acme/acme-app', backend: 'acme/acme-api'})
 const issue = {kind: 'issue', repo: 'acme/acme-app', author: 'ana', created_at: '2026-12-28T10:00:00Z', updated_at: '2026-12-31T08:00:00Z',
   comments: 4, labels: ['bug', 'web'], assignees: ['bo'], excerpt: 'Steps…', last_comment: {author: 'bo', at: '2026-12-31T09:58:00Z', text: 'Fixed.'},
   linked_prs: [{number: 2833, repo: 'acme/acme-app', state: 'open', draft: true, title: 'Keep it'},
@@ -320,7 +320,7 @@ const pr = {kind: 'pr', repo: 'o/r', author: null, created_at: null, comments: 0
 console.log(JSON.stringify({
   ago: ['2026-12-31T09:59:30Z', '2026-12-31T09:15:00Z', '2026-12-31T07:00:00Z', '2026-12-28T10:00:00Z', '2026-12-10T00:00:00Z', '2025-11-01T00:00:00Z', 'nope']
     .map(t => H.ago(t, now)),
-  issue: H.moreLines(issue, 'app#812', now), pr: H.moreLines(pr, 'o/r#5', now), bare: H.moreLines({kind: 'issue'}, 'x/y#1', now)}))
+  issue: H.moreLines(issue, 'app#812', now, names), pr: H.moreLines(pr, 'o/r#5', now, names), bare: H.moreLines({kind: 'issue'}, 'x/y#1', now, names)}))
 """
 
 
@@ -334,8 +334,8 @@ def test_the_js_second_card_lines():
         ["chips", [["label", "bug"], ["label", "web"], ["assignee", "→ bo"]]],
         ["excerpt", "Steps…"],
         ["comment", "bo, 2 min ago: Fixed."],
-        ["ref", "PR #2833 · draft · Keep it"],
-        ["ref", "PR acme-api#3433 · merged · Rotate"]]
+        ["ref", "PR app#2833 · draft · Keep it"],
+        ["ref", "PR backend#3433 · merged · Rotate"]]
     assert out["pr"] == [["info", "o/r#5 · PR"], ["pr", "review: required · checks: … · +120 −30 · develop ← feat/x"],
-                         ["ref", "Issue #7 · open · Bug"]]
+                         ["ref", "Issue r#7 · open · Bug"]]
     assert out["bare"] == [["info", "x/y#1 · issue"]]

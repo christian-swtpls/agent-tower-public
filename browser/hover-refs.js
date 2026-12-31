@@ -56,7 +56,12 @@
   const REVIEW = { approved: 'approved', changes_requested: 'changes requested', review_required: 'required' }
   const CHECKS = { success: '✓', failure: '✗', error: '✗', pending: '…', expected: '…' }
   const refState = (r) => r.state === 'merged' ? 'merged' : r.draft && r.state === 'open' ? 'draft' : r.state || ''
-  function moreLines(d, label, now = Date.now()) {
+  // The ref as a person writes it: the shortest configured name for its repo (app#2833), else the repo's name.
+  function shortRef(repo, number, names = known) {
+    const keys = Object.keys(names).filter((k) => names[k] === repo).sort((a, b) => a.length - b.length)
+    return `${keys[0] || String(repo).split('/')[1] || repo}#${number}`
+  }
+  function moreLines(d, label, now = Date.now(), names = known) {
     const lines = [], join = (parts) => parts.filter(Boolean).join(' · ')
     const opened = d.created_at && ago(d.created_at, now), updated = d.updated_at && ago(d.updated_at, now)
     lines.push(['info', join([label, d.kind === 'pr' ? 'PR' : 'issue', d.author && `by ${d.author}`, opened && `opened ${opened}`,
@@ -67,7 +72,7 @@
     const c = d.last_comment
     if (c && c.text) lines.push(['comment', `${join([c.author, c.at && ago(c.at, now)]).replace(' · ', ', ')}: ${c.text}`])
     const row = (kind, r) => {
-      const name = r.repo && r.repo !== d.repo ? `${r.repo.split('/')[1]}#${r.number}` : `#${r.number}`
+      const name = shortRef(r.repo || d.repo, r.number, names)   // never a bare #N
       return ['ref', join([`${kind} ${name}`, refState(r), r.title])]
     }
     if (d.kind === 'pr') {
