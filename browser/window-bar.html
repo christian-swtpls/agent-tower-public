@@ -282,6 +282,7 @@
   loadLimits()
   window.setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
   let otherSessionsWaiting = 0
+  let viewMissing = 0   // refreshes in a row that found this page's terminal view gone (loadSessions)
 
   async function loadSessions() {
     try {
@@ -295,6 +296,10 @@
       const nextSession = view && (data.views ?? []).includes(view) ? view : baseSession
       if (nextSession !== session) tabTrace('session', `${session}->${nextSession}`, `views=${(data.views ?? []).length}`)
       session = nextSession
+      // The terminal's view is gone while its connection is (a slow or dropped link): say so on the bar, so a slow
+      // switch meanwhile is not taken for a broken one. Twice in a row: a page that just opened has none for a moment.
+      viewMissing = view && nextSession !== view ? viewMissing + 1 : 0
+      showConnection()
       const waiting = new Set(data.needs_input ?? [])
       const label = name => name !== baseSession && waiting.has(name) ? name + ' ●' : name
       const names = data.sessions.map(label).join('\n')
@@ -369,8 +374,10 @@
   // Clears only a notice of this kind, so finishing one job never wipes another's error.
   const clearStatusOf = kind => { if (statusRow.dataset.kind === kind) clearStatus() }
   function showConnection() {
-    statusRow.classList.toggle('is-reconnecting', missedRefreshes >= 2)
-    statusDot.title = missedRefreshes >= 2 ? `Reconnecting… (${missedRefreshes} refreshes missed)` : ''
+    const terminalAway = viewMissing >= 2
+    statusRow.classList.toggle('is-reconnecting', missedRefreshes >= 2 || terminalAway)
+    statusDot.title = missedRefreshes >= 2 ? `Reconnecting… (${missedRefreshes} refreshes missed)`
+      : terminalAway ? 'Reconnecting… (the terminal is reattaching)' : ''
   }
   statusClose.addEventListener('click', () => { clearStatus(); focusTerminal() })
   // For the other scripts (chrome-window.js, device-tabs.js): set(text, kind), flash(text, kind), clear().
@@ -1745,7 +1752,11 @@
   // A phone just back from sleep may have no connection yet: the switch then waits at most SELECT_WAIT_MS and is sent
   // once more (the tap still counts once the page is back); otherwise the bar would keep the tapped tab while the
   // terminal, reattached on its remembered tab, shows another, and ignore every refresh while the request hangs.
-  const SELECT_WAIT_MS = 6000
+  // A timeout does not mean the switch was lost: the server often got it and switched (or remembered it for a view
+  // that is reattaching), and only the answer was slow. Putting the old tab back then made the tabs flip by themselves
+  // once the terminal or the next refresh showed the new one. So after a timeout the bar keeps the tapped tab and asks
+  // the server which tab it shows; only a real refusal (a closed tab) puts the old one back at once.
+  const SELECT_WAIT_MS = 12000
   let selectSeq = 0
   let selectsInFlight = 0   // refreshes are ignored meanwhile: tmux may not have switched yet
   async function quickSelect(id) {
@@ -1787,12 +1798,18 @@
       if (seq === selectSeq) {
         revision += 1
         tabTrace('select failed', id, String(error?.message ?? error))
-        setStatus(error?.name === 'TimeoutError' ? 'No connection: the tab did not switch'
-          : error instanceof Error ? error.message : 'Could not switch tabs', 'error')
         failed = true
-        // Back to the tab tmux still shows at once: with no connection the refresh below can't say so
-        if (before && windows.some(window => window.id === before))
-          render(windows.map(window => ({ ...window, active: window.id === before })))
+        // Timed out: it may well have arrived. ("Failed to fetch", no connection at all, never left: that one goes back.)
+        const unanswered = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        if (unanswered) {
+          // Keep the tapped tab; the refresh below shows the tab the server really has
+          flashStatus('Slow connection: checking the tab…')
+        } else {
+          setStatus(error instanceof Error ? error.message : 'Could not switch tabs', 'error')
+          // Refused: back to the tab tmux still shows at once
+          if (before && windows.some(window => window.id === before))
+            render(windows.map(window => ({ ...window, active: window.id === before })))
+        }
       }
     } finally {
       selectsInFlight -= 1

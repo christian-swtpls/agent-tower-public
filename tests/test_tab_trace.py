@@ -74,3 +74,40 @@ def test_a_switch_while_the_view_is_missing_is_remembered_and_moves_nothing(tmp_
     assert [w["id"] for w in result if w["active"]] == ["@2"]
     assert not any(call[0] == "select-window" for call in calls)
     assert window_bar.select_for_missing_view("abc", "@9", TABS)[0] == 404
+
+
+def test_a_quick_switch_while_the_view_is_missing_needs_only_the_window_ids(tmp_path, monkeypatch):
+    """The quick path must not build the tab list (it runs `agent-tower status`, seconds on a busy box)."""
+    options = {}
+    fake_tmux(monkeypatch, tmp_path, ["main"], options)
+    status, result = window_bar.select_for_missing_view("abc", "@2", ["@1", "@2"])
+    assert (status, result, options) == (200, {"selected": "@2"}, {"@view_tab_abc": "@2"})
+    assert window_bar.select_for_missing_view("abc", "@9", ["@1", "@2"])[0] == 404
+
+
+def test_window_ids_reads_one_tmux_list(monkeypatch):
+    monkeypatch.setattr(window_bar, "run_tmux", lambda *args: "@1\n@22\n\n" if args[0] == "list-windows" else "")
+    assert window_bar.window_ids("main") == ["@1", "@22"]
+
+
+def test_tab_states_answer_from_the_old_status_while_a_new_one_is_asked_for(monkeypatch):
+    """Once there is an answer, a slow `agent-tower status` no longer holds up the tab list."""
+    import threading
+    release, asked = threading.Event(), []
+
+    def slow_refresh():
+        asked.append(1)
+        release.wait(5)
+        window_bar._tower_cache = (window_bar.time.monotonic(), ({"%1": 9}, {}))
+        return window_bar._tower_cache[1]
+    monkeypatch.setattr(window_bar, "_refresh_tower", slow_refresh)
+    monkeypatch.setattr(window_bar, "_tower_cache", (window_bar.time.monotonic() - 60, ({"%1": 1}, {})))
+    monkeypatch.setattr(window_bar, "_tower_refreshing", False)
+    assert window_bar.tower_panes() == ({"%1": 1}, {})   # at once, the old answer
+    assert window_bar.tower_panes() == ({"%1": 1}, {})   # still old; no second refresh started
+    release.set()
+    for _ in range(100):
+        if not window_bar._tower_refreshing:
+            break
+        window_bar.time.sleep(0.01)
+    assert asked == [1] and window_bar.tower_panes() == ({"%1": 9}, {})
