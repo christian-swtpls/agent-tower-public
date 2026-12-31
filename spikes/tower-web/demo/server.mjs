@@ -11,7 +11,7 @@ import { spawn } from "node:child_process"
 import { createServer, request } from "node:http"
 import { connect } from "node:net"
 import { createHash, randomBytes } from "node:crypto"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, watchFile, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -374,10 +374,26 @@ async function follow() {
   }
 }
 
+// Spoken replies (the speak tool, the tower's speech.py): each session's newest of the last 10 min, {id, at}, as the
+// tower's bar gives its tabs. The page reads it aloud (GET/POST /speech, the tower's claim: one device plays it).
+const SPEECH = join(homedir(), ".local/share/agent-tower/speech.json")
+let speech = {}
+function readSpeech() {
+  const out = {}, now = Date.now() / 1000
+  try {
+    for (const i of JSON.parse(readFileSync(SPEECH, "utf8"))) {
+      if (Number.isInteger(i?.id) && typeof i.key === "string" && now - (i.at ?? 0) < 600 && i.id > (out[i.key]?.id ?? 0)) out[i.key] = { id: i.id, at: i.at }
+    }
+  } catch { /* none yet */ }
+  speech = out
+}
+readSpeech()
+watchFile(SPEECH, { interval: 1000 }, () => { readSpeech(); changed() })
+
 // The shell's view: open tabs in order, then the rest (for "Open…").
 function view() {
   const all = [...sessions.values()].filter((s) => !s.archived)
-  const tab = (s) => ({ ...s, color: meta.colors[s.id] ?? "", chrome: chromeOf(s.id) })
+  const tab = (s) => ({ ...s, color: meta.colors[s.id] ?? "", chrome: chromeOf(s.id), speech: speech[s.id] ?? null })
   return {
     sys, now: Date.now(), page: page?.path,
     tabs: meta.open.map((id) => sessions.get(id)).filter(Boolean).map(tab),
@@ -509,7 +525,7 @@ const readBody = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) =
 
 // The tower's window bar (its unix socket) answers /cron, /tower, /desktop/*, ... Pages reused from the tower call
 // them at the site root; behind the tower's front door that is the window bar already, here they are passed on.
-const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices|boxes|icon\.svg|icon-192\.png|icon-badge\.png)$/
+const BAR_PATHS = /^\/(cron|tower|questions|drafts|limits|speech|system-load|issue|hover-refs\.(js|css)|desktop\/.*|push\/.*|sw\.js|devices|boxes|icon\.svg|icon-192\.png|icon-badge\.png)$/
 function toBar(req, res, path) {
   const up = request({ socketPath: WINDOW_BAR, method: req.method, path,
     headers: { "content-type": req.headers["content-type"] ?? "application/json", host: "localhost" } }, (answer) => {

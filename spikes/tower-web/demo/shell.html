@@ -69,6 +69,7 @@
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
   #sys { cursor:pointer }
+  .card .badge.speak { border:0; cursor:pointer; background:#2a3340 } .card .badge.speak.is-speaking { background:#3d5a2a } .card .badge.speak.is-blocked { background:#f5d547; color:#20291a }
   .pb-grid .pb-card-peek, .pb-grid .pb-needs pre { white-space:pre-wrap; overflow-wrap:anywhere }
   /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
   #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #353a43; color:#9aa3b0; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
@@ -193,6 +194,7 @@
 </dialog>
 
 <script>
+let speakState = { id: 0, mode: "idle" }   // read aloud (below): idle | speaking | blocked
 let patrolsTile = null   // tower-control.js makes it once; render() moves it into the list
 const $ = (s) => document.querySelector(s)
 const COLORS = { violet: "#a371f7", pink: "#f778ba", cyan: "#39c5cf", orange: "#f0883e", green: "#3fb950" }
@@ -230,7 +232,7 @@ function card(t, i) {
   el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
   const waiting = t.pending?.length || 0
   el.innerHTML = `<span class="stripe" style="background:${COLORS[t.color] || "transparent"}"></span>
-    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${waiting ? `<span class="badge wait">${waiting}</span>` : ""}</div>
+    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${waiting ? `<span class="badge wait">${waiting}</span>` : ""}${t.speech ? `<button type="button" class="badge speak${speakState.id === t.speech.id && speakState.mode !== "idle" ? ` is-${speakState.mode}` : ""}" data-speak="${t.speech.id}" title="${speakState.mode === "blocked" && speakState.id === t.speech.id ? "Tap to hear the spoken reply" : speakState.mode === "speaking" && speakState.id === t.speech.id ? "Speaking: tap to stop" : "Read aloud: tap to play its spoken reply"}">🔊</button>` : ""}</div>
     <div class="sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}</div>
     ${activity(t)}
     ${(t.pending || []).map((p) => p.kind === "permission"
@@ -240,6 +242,7 @@ function card(t, i) {
     ${t.status === "busy" ? '<span class="bar"></span>' : ""}`
   el.onclick = (e) => {
     const b = e.target.closest("button")
+    if (b?.dataset.speak) { e.stopPropagation(); return speakTap(Number(b.dataset.speak)) }
     if (b?.dataset.req) { e.stopPropagation(); return post("permission", { id: t.id, request: b.dataset.req, decision: b.dataset.d }) }
     show(t.id)
   }
@@ -298,6 +301,7 @@ function render() {
   const cur = state.tabs.find((t) => t.id === shown)
   drawPhoneBar(cur, needs, s)
   renderGrid()
+  considerSpeech()
   document.title = (needs ? `(${needs}) ` : "") + (cur ? cur.title : "Tower (web)")
 }
 
@@ -681,6 +685,83 @@ async function loadLimits() {
 }
 loadLimits()
 setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
+
+// ---- Read aloud (the tower's speech-panel.js, the speak tool): a spoken reply new to this browser and under 90 s old
+// plays once, on one device (POST /speech claims it; a page touched in the last 2 min claims at once, others after
+// 2 s). From a tab not on screen it starts with that tab's name. Browsers that refuse to speak without a tap (iPhone
+// Safari) turn the card's 🔊 yellow: a tap plays it. On-device voices first (Chrome's Google voices send the text out).
+const synth = window.speechSynthesis
+let speakRun = 0, touchedAt = 0
+for (const n of ["pointerdown", "keydown"]) addEventListener(n, () => { touchedAt = Date.now() }, { capture: true, passive: true })
+let speakDevice = localStorage.getItem("speech-device")
+if (!/^[a-z0-9]{10}$/.test(speakDevice || "")) { speakDevice = (Math.random().toString(36) + "0000000000").slice(2, 12); localStorage.setItem("speech-device", speakDevice) }
+const heardIds = () => { try { return JSON.parse(localStorage.getItem("speech-heard") || "[]") } catch { return [] } }
+const markHeardId = (id) => localStorage.setItem("speech-heard", JSON.stringify([...heardIds().filter((x) => x !== id), id].slice(-100)))
+const speechTexts = new Map(), claimingIds = new Set()
+function setSpeak(id, mode) { speakState = { id, mode }; render() }
+function pieces(words) {
+  const out = []
+  for (const line of words.split("\n")) {
+    let rest = line.trim()
+    while (rest.length > 220) {
+      const cut = Math.max(rest.lastIndexOf(". ", 220), rest.lastIndexOf("? ", 220), rest.lastIndexOf("! ", 220), rest.lastIndexOf(", ", 220), rest.lastIndexOf(" ", 220))
+      const at = cut > 40 ? cut + 1 : 220
+      out.push(rest.slice(0, at).trim()); rest = rest.slice(at).trim()
+    }
+    if (rest) out.push(rest)
+  }
+  return out
+}
+function speakVoice() {
+  const all = synth.getVoices(), en = all.filter((v) => /^en(-|_|$)/i.test(v.lang))
+  return en.find((v) => v.localService && v.default) ?? en.find((v) => v.localService && /en-US/i.test(v.lang)) ?? en.find((v) => v.localService) ?? all.find((v) => v.default) ?? null
+}
+async function speakPlay(id, from) {
+  if (!synth) return
+  let words = speechTexts.get(id)
+  if (!words) {
+    const r = await fetch(`/speech?id=${id}`, { cache: "no-store" }), d = await r.json()
+    if (!r.ok) return toast("That spoken reply is gone")
+    speechTexts.set(id, words = d.text)
+  }
+  synth.cancel()
+  const mine = ++speakRun, parts = pieces(from ? `From ${from}. ${words}` : words), chosen = speakVoice()
+  const rate = Number(localStorage.getItem("speech-rate")) || 1.2
+  let started = false
+  setSpeak(id, "speaking")
+  parts.forEach((part, i) => {
+    const u = new SpeechSynthesisUtterance(part)
+    u.lang = "en-US"; u.rate = rate
+    try { if (chosen) { u.voice = chosen; u.lang = chosen.lang } } catch {}
+    u.onstart = () => { started = true }
+    u.onend = () => { if (mine === speakRun && i === parts.length - 1) setSpeak(0, "idle") }
+    u.onerror = (e) => { if (mine !== speakRun) return; if (e.error === "not-allowed") setSpeak(id, "blocked"); else if (e.error !== "interrupted" && e.error !== "canceled") setSpeak(0, "idle") }
+    synth.speak(u)
+  })
+  setTimeout(() => { if (mine === speakRun && !started && !synth.speaking) { speakRun++; synth.cancel(); setSpeak(id, "blocked") } }, 2500)
+}
+function speakTap(id) {
+  if (speakState.mode === "speaking" && speakState.id === id) { speakRun++; synth.cancel(); return setSpeak(0, "idle") }
+  speakPlay(id)   // inside the tap: allowed now
+}
+function considerSpeech() {
+  if (!synth || document.hidden) return
+  const now = Date.now() / 1000, done = heardIds()
+  for (const t of state.tabs) {
+    if (!t.speech || done.includes(t.speech.id) || claimingIds.has(t.speech.id)) continue
+    const { id, at } = t.speech
+    markHeardId(id)
+    if (now - at > 90) continue
+    claimingIds.add(id)
+    setTimeout(async () => {
+      try {
+        const r = await fetch("/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, device: speakDevice }) })
+        const d = await r.json()
+        if (r.ok && d.won) speakPlay(id, t.id === shown ? null : t.title)
+      } catch {} finally { claimingIds.delete(id) }
+    }, Date.now() - touchedAt < 120000 ? 0 : 2000)
+  }
+}
 
 // ---- Notifications on this device (the tower's bell, window-bar.html): the tower's service worker (/sw.js, scope /) and
 // its /push/* routes. One subscription per browser serves the tower and this page alike; a tap on a push about a web
