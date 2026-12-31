@@ -13,18 +13,22 @@ Stop it with Ctrl+C (or kill the node process); it stops its OpenCode server wit
 
 | Piece | How |
 |---|---|
-| One OpenCode server | `opencode2 serve` on 127.0.0.1:47811, own config and DB in `~/.local/share/tower-web-demo/` (the tower's permissions and model, Chrome MCP; not its plugins). Claude Code's login is connected once. |
-| Live session state | `GET /api/event` (one stream for all sessions): busy, idle, waiting (permission or question), error. |
-| Tab bar | `shell.html`: status dot (green busy, amber waiting, blue finished while you looked elsewhere, red error), folder, colour, drag to reorder, double-click rename, right-click menu (colour, stop the turn, new tab in this folder, close), Alt+1..9, Alt+N. |
-| Needs-you strip | Every pending permission across all tabs, with Allow / Always / Deny right in the bar; questions open their tab. |
-| Frames | One OpenCode frame per open tab (made on first view, kept), OpenCode's own tab row cropped (44 px wide, 133 px on phones), dark theme and sounds off. |
-| New / Open | "+" starts a session in any `~/work` folder with an optional first prompt; "Open…" adds an existing session as a tab. Closing a tab keeps the session. |
-| Cards (as the tower's sidebar) | Name, Chrome-tab badge, model · context %, last action and how long ago (or working / waiting), green bar while busy, blue dot when it finished unseen, amber badge and Allow / Always / Deny on the card when it waits. CPU / RAM / disk on top. |
-| Tab menu (right-click, long-press) | Rename R, colour 0-5, new tab after N, stop S, ask for open questions Q, the session's own Chrome tabs (close one, Close all), close with learnings L (closes once that turn ends), close X. Esc or a click outside closes it. |
-| Chrome | The tile shows the shared Chrome live (the tower's `/desktop/frame` and `/desktop/input`, proxied from its window-bar socket); its arrow lists every Chrome tab with its owner, switch or close. A page that appears during a session's chrome-devtools call belongs to that session; its tabs close with it. |
-| Tab details | `~/.local/share/tower-web-demo/tabs.json` (open tabs in order, colours, Chrome pages per session). |
+| One OpenCode server | `opencode2 serve` on 127.0.0.1:47811, own DB and config in `~/.local/share/tower-web-demo/`. The config is the tower's `opencode.jsonc` (model, permissions, every MCP server, `commands/`), with the tower's plugin (`opencode2_plugin.js`, BIN = a wrapper on this worktree's `src`), the dock plugin (`opencode2_gui`) and the agent-tower MCP. Slack/Linear/Notion tokens are not copied: sign in once with `/mcps` in a tab. |
+| Web tabs in the tower | The demo writes `web-tabs.json` (server, open sessions, page, updated; stale after 120 s). `web_tabs.py` makes those sessions count as being in a tab (pane `web:<ses>`): messages, questions, drafts, `[stage draft]`, pushes and their Allow/Deny/`say:` buttons go through OpenCode's API. `agent-tower web-tabs sync` reopens sessions a server restart marked ended. |
+| Frames | One frame per open tab, each the tower's own session page proxy (`opencode2_page.js`): crop, photo and mic buttons, dark and quiet scripts, previews, hover refs. |
+| Side list (the tower's cards) | Name, Chrome badge, model · ctx, last action, busy bar, unseen dot, Allow / Always / Deny on a waiting card, 🔊 for a spoken reply. Then the Patrols tile (`tower-control.js`), Chrome, New tab; subscription limits and the bell at the bottom. Logo = Tower control. |
+| Tab menu, New tab, load sheet | The tower's dialogs and their styles (`window-bar.css` rules for `.phone-tab-menu` / `.phone-load`, extracted by `menu-css.mjs`). New tab: name or prompt (a prompt starts the agent and names the tab), Resume, the tower's model buttons (`/boxes`), after the open tab. Load: web tabs (the OpenCode server's process tree), the tower's terminal tabs, Chrome, disk by folder. |
+| Phone (≤ 599 px) | The tower's phone bar (logo · open tab · meter · count), the session grid (count, swipe down), swipe sideways between tabs, the tab menu as the tower's bottom sheet with the notifications switch. |
+| Notifications | The bell is this device's switch (the tower's `/push/*`); a push from a web session opens its tab (`#tab=`, `sw.js`). |
+| Read aloud | The speak tool's reply (`speech.json`) plays once on one device (`POST /speech` claim) with an on-device voice; the 🔊 badge replays or stops it. |
+| Chrome | The tile shows the shared Chrome live (the tower's `/desktop/*`); its arrow lists every Chrome tab with its owner. Pages a session opened belong to it and close with it. |
+| Tower routes | The tower's window-bar routes are proxied at the root (cron, questions, drafts, limits, speech, system-load, push, sw.js, boxes, …). |
+
+Tests: `PYTHONPATH=src uv run --with pytest python -m pytest -q tests` (without `PYTHONPATH=src` pytest imports the
+installed tower, not this worktree). `tests/test_web_tabs.py` covers web tabs.
 
 ## Not in the demo
 
-Push notifications, patrols, the tower's dock panels (drafts, questions, plan), Claude/Codex tabs, phone touch modes for Chrome,
-the tower plugin (hooks, reporting rules in the system prompt), login/sign-in.
+Claude/Codex tabs (terminal agents), tab groups, split panes, phone touch modes for Chrome, the score chart in the dock
+(it stays on "Loading"; the same dock code as the tower's OpenCode tabs). Speech can't be heard in the tower's own Chrome
+(it has no voices); it works in a browser that has them.

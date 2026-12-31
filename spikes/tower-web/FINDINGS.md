@@ -26,14 +26,21 @@ shell permission set to `ask`. Scripts: `spike.py` (two folders, permissions), `
 `/api/session/{id}/inbox`, `/api/experimental/persistent-pty` and `/api/pty` (terminal without tmux),
 `/api/session/{id}/interrupt`, `/api/worktree`.
 
-## Not tested yet
+## Parity checked in the demo (2026-12-31)
 
-- The Tower plugin (`opencode_plugin.js`) and Claude hooks in a shared server: events carry `sessionID`, but the plugin
-  assumes one pane per server. Needs a rework, not a blocker.
-- The agent-tower MCP in a shared server: it identifies the caller by the open tool call (`_opencode_caller`), which
-  should still work; check under concurrent calls.
-- Load: many active sessions at once on one server; restart of that server (all sessions drop) and reconnect.
-- Experimental endpoints may change between OpenCode versions; pin the version (as the image does).
+| Feature | Result |
+|---|---|
+| Tower plugin and agent-tower MCP on a shared server | Works: hooks and tools find the session by `OPENCODE_SESSION_ID` (hook.py `calling_session`); dock panels per session. |
+| Questions | Answered in the dock, delivered as `[answers #50] …` in 0.2 s. |
+| Drafts | Panel and Stage: the session got `[stage draft #75]` and answered with `draft_result` (failed only for want of a Slack sign-in). |
+| message_session | Between two web sessions both ways (#31, #32), delivered in under 0.5 s. |
+| Dagu, score | Dagu panel opens (`agent-tower dagu open`); the score panel shows a session's score (state file keyed by session id). |
+| Pushes | `tab_of` gives the web tab link; tap opens `#tab=`; Allow/Deny answer OpenCode's permission. |
+| New tab with a prompt | Opened after the current tab, on the picked model (Haiku), named by the AI, answered. |
+| Read aloud | Reply reaches the card and is claimed once; not audible in the tower's Chrome (no voices). |
+
+Still open: many active sessions at once on one server; experimental endpoints may change between OpenCode versions
+(pin the version, as the image does).
 
 ## Gotchas
 
@@ -41,3 +48,5 @@ shell permission set to `ask`. Scripts: `spike.py` (two folders, permissions), `
   two credentials.
 - Location as a query parameter is `location[directory]=...`, not `location=...` (400).
 - `pkill -f "<pattern>"` in a shell whose command line holds the same pattern kills that shell.
+- A server restart makes the tower plugin end every session ('unloaded'); `agent-tower web-tabs sync` reopens the shown ones.
+- Old localStorage entries for another OpenCode server make OpenCode's page ask "Enable plugin?" again.
