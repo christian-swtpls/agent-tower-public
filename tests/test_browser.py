@@ -822,6 +822,25 @@ def test_a_reported_blocker_needs_the_user_only_while_idle(monkeypatch):
     assert window_bar.tab_state("s", "@1")["line"] == "■ need the staging token"
 
 
+def test_a_failed_status_call_keeps_the_last_good_answer_for_a_while(monkeypatch):
+    """A timed-out `agent-tower status` (a busy box) must not blank every tab's lines and groups."""
+    good = json.dumps({"sessions": [{"key": "a", "nav_pane": "%1", "state": "working",
+                                     "notifications": {"open": []}}]})
+    monkeypatch.setattr(window_bar, "_tower_good", 0.0)
+    monkeypatch.setattr(window_bar, "_tower_cache", (0.0, ({}, {})))
+    monkeypatch.setattr(window_bar.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=good))
+    assert window_bar._refresh_tower() == ({}, {"a": "%1"})
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired(a, 3)
+    monkeypatch.setattr(window_bar.subprocess, "run", slow)
+    assert window_bar._refresh_tower() == ({}, {"a": "%1"})
+    assert window_bar.pane_info()["%1"]["key"] == "a"
+    monkeypatch.setattr(window_bar, "_tower_good", window_bar._tower_good - window_bar.TOWER_KEEP_S - 1)
+    assert window_bar._refresh_tower() == ({}, {})      # failing for longer: the tower is gone, show that
+    assert window_bar.pane_info() == {}
+
+
 def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body><script>ttyd()</script></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",

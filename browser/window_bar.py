@@ -239,7 +239,7 @@ def _refresh_tower_in_background():
 
 
 def _refresh_tower():
-    global _tower_cache, _pane_info
+    global _tower_cache, _pane_info, _tower_good
     waiting, live, info = {}, {}, {}
     try:
         status = json.loads(subprocess.run([TOWER, "status", "--json"], capture_output=True, text=True,
@@ -276,10 +276,20 @@ def _refresh_tower():
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        pass
+        # A failed or timed-out call (a busy box) keeps the last good answer for a while: blanking it took every
+        # tab's model, status and doing lines and its group away until the next call got through (2026-12-31).
+        if _tower_good and time.monotonic() - _tower_good < TOWER_KEEP_S:
+            _tower_cache = (time.monotonic(), _tower_cache[1])
+            return _tower_cache[1]
+    else:
+        _tower_good = time.monotonic()
     _tower_cache = (time.monotonic(), (waiting, live))
     _pane_info = info
     return waiting, live
+
+
+TOWER_KEEP_S = 60.0   # how long a failing `agent-tower status` shows the last good answer
+_tower_good = 0.0     # monotonic time of the last good answer
 
 
 _pane_info: dict[str, dict] = {}
