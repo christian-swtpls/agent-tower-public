@@ -235,3 +235,107 @@ def test_the_opencode_pages_load_it_from_the_window_bar():
     tools = (ROOT / "src/agent_tower/opencode2_tools.js").read_text()   # read per request: old pages get it too
     assert 's.src = "/hover-refs.js"; s.dataset.mode = "opencode"' in tools
     assert '<script src="/hover-refs.js" data-mode="dom" defer></script>' in (ROOT / "src/agent_tower/opencode_web.js").read_text()
+
+
+# ---------------------------------------------------------------- the second card (?more=1)
+
+ISSUE_MORE = {"__typename": "Issue", "title": "Fix login", "state": "OPEN", "url": "u",
+              "projectItems": {"nodes": [item("Acme board", "Building")]},
+              "author": {"login": "ana"}, "createdAt": "2026-12-28T10:00:00Z", "updatedAt": "2026-12-31T08:00:00Z",
+              "body": "## Steps\n\nSee [the log](https://x.example/log) and ![shot](https://x.example/a.png)\n\n```sh\nsecret --flag\n```\n"
+                      "- **Safari** only <!-- hidden --> <b>always</b> `code`",
+              "commentCount": {"totalCount": 4}, "labels": {"nodes": [{"name": f"l{i}"} for i in range(8)]},
+              "assignees": {"nodes": [{"login": "bo"}, {"login": "cy"}]},
+              "lastComment": {"nodes": [{"author": {"login": "bo"}, "createdAt": "2026-12-31T07:00:00Z", "body": "Fixed in *#3433*. " + "x " * 200}]},
+              "closedByPullRequestsReferences": {"nodes": [
+                  {"number": 3433, "title": "Rotate", "state": "MERGED", "isDraft": False, "repository": {"nameWithOwner": "acme/acme-api"}}]}}
+
+
+def test_more_for_an_issue_maps_every_field_and_strips_the_text(gh):
+    gh["replies"].append((gh_answer(ISSUE_MORE), "", 0))
+    got = issue_info.info("app#812", more=True)
+    assert (got["title"], got["column"], got["author"], got["comments"]) == ("Fix login", "Building", "ana", 4)
+    assert got["labels"] == [f"l{i}" for i in range(6)] and got["assignees"] == ["bo", "cy"]
+    assert got["excerpt"] == "Steps See the log and Safari only always code"
+    assert got["last_comment"]["author"] == "bo" and got["last_comment"]["text"].startswith("Fixed in #3433. x x")
+    assert got["last_comment"]["text"].endswith("…") and len(got["last_comment"]["text"]) <= issue_info.COMMENT_CHARS
+    assert got["linked_prs"] == [{"number": 3433, "repo": "acme/acme-api", "title": "Rotate", "state": "merged", "draft": False}]
+    assert "review" not in got
+    query = next(a for a in gh["calls"][0][0] if a.startswith("query="))
+    assert "closedByPullRequestsReferences" in query and "lastComment: comments(last: 1)" in query
+
+
+def test_more_for_a_pr_and_missing_fields_are_null(gh):
+    pr = {"__typename": "PullRequest", "title": "Ship", "state": "OPEN", "isDraft": False, "url": "u", "projectItems": None,
+          "author": None, "createdAt": "2026-12-30T00:00:00Z", "updatedAt": None, "body": "", "commentCount": None,
+          "labels": None, "assignees": {"nodes": []}, "lastComment": {"nodes": []}, "reviewDecision": "CHANGES_REQUESTED",
+          "additions": 120, "deletions": 30, "baseRefName": "develop", "headRefName": "feat/x",
+          "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+          "closingIssuesReferences": {"nodes": [{"number": 7, "title": "Bug", "state": "OPEN", "repository": {"nameWithOwner": "o/r"}}]}}
+    gh["replies"].append((gh_answer(pr, errors=[{"type": "INSUFFICIENT_SCOPES", "message": "read:project"}]), "", 1))
+    got = issue_info.info("o/r#5", more=True)
+    assert {k: got[k] for k in ("author", "updated_at", "comments", "labels", "assignees", "excerpt", "last_comment")} == \
+        {"author": None, "updated_at": None, "comments": None, "labels": None, "assignees": [], "excerpt": None, "last_comment": None}
+    assert (got["review"], got["checks"], got["additions"], got["deletions"], got["base"], got["head"]) == \
+        ("changes_requested", "failure", 120, 30, "develop", "feat/x")
+    assert got["closing_issues"] == [{"number": 7, "repo": "o/r", "title": "Bug", "state": "open"}] and "linked_prs" not in got
+    gh["replies"].append((gh_answer({**pr, "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
+                                     "reviewDecision": None, "closingIssuesReferences": None}), "", 0))
+    got = issue_info.info("o/r#6", more=True)
+    assert (got["checks"], got["review"], got["closing_issues"]) == (None, None, None)
+
+
+def test_more_has_its_own_cache_key_and_route(gh):
+    gh["replies"] += [(gh_answer({"__typename": "Issue", "title": "T", "state": "OPEN", "url": "u", "projectItems": None}), "", 0),
+                      (gh_answer(ISSUE_MORE), "", 0)]
+    status, fast, _ = get("/issue?ref=app%23812")
+    assert status == HTTPStatus.OK and "author" not in fast
+    status, more, _ = get("/issue?ref=app%23812&more=1")
+    assert status == HTTPStatus.OK and more["author"] == "ana" and more["title"] == "Fix login"
+    assert get("/issue?ref=app%23812&more=1")[1] is more and get("/issue?ref=app%23812")[1] is fast   # both cached
+    assert len(gh["calls"]) == 2 and not any(a.startswith("query=") and "lastComment" in a for a in gh["calls"][0][0])
+    assert get("/issue?ref=%23812&more=1")[:2] == (HTTPStatus.BAD_REQUEST, {"error": "bad ref"})
+
+
+def test_plain_text_of_markdown():
+    assert issue_info.plain(None, 50) is None and issue_info.plain("  \n ", 50) is None
+    assert issue_info.plain("a [b](http://c) <https://d.example> &amp; snake_case *em* __strong__ ~~gone~~", 200) == \
+        "a b https://d.example & snake_case em strong gone"
+    assert issue_info.plain("> quote\n1. one\n- [x] done\n---\n| a | b |", 200) == "quote one done a b"
+    cut = issue_info.plain("word " * 100, 40)
+    assert cut.endswith("…") and len(cut) <= 40 and "wor…" not in cut
+
+
+MORE_JS = """
+const fs = require('fs')
+global.window = {}
+eval(fs.readFileSync(process.argv[1], 'utf8'))
+const H = window.HoverRefs, now = Date.parse('2026-12-31T10:00:00Z')
+const issue = {kind: 'issue', repo: 'acme/acme-app', author: 'ana', created_at: '2026-12-28T10:00:00Z', updated_at: '2026-12-31T08:00:00Z',
+  comments: 4, labels: ['bug', 'web'], assignees: ['bo'], excerpt: 'Steps…', last_comment: {author: 'bo', at: '2026-12-31T09:58:00Z', text: 'Fixed.'},
+  linked_prs: [{number: 2833, repo: 'acme/acme-app', state: 'open', draft: true, title: 'Keep it'},
+               {number: 3433, repo: 'acme/acme-api', state: 'merged', draft: false, title: 'Rotate'}]}
+const pr = {kind: 'pr', repo: 'o/r', author: null, created_at: null, comments: 0, labels: null, review: 'review_required', checks: 'pending',
+  additions: 120, deletions: 30, base: 'develop', head: 'feat/x', closing_issues: [{number: 7, repo: 'o/r', state: 'open', title: 'Bug'}]}
+console.log(JSON.stringify({
+  ago: ['2026-12-31T09:59:30Z', '2026-12-31T09:15:00Z', '2026-12-31T07:00:00Z', '2026-12-28T10:00:00Z', '2026-12-10T00:00:00Z', '2025-11-01T00:00:00Z', 'nope']
+    .map(t => H.ago(t, now)),
+  issue: H.moreLines(issue, 'app#812', now), pr: H.moreLines(pr, 'o/r#5', now), bare: H.moreLines({kind: 'issue'}, 'x/y#1', now)}))
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_js_second_card_lines():
+    r = subprocess.run([NODE, "-e", MORE_JS, str(ROOT / "browser/hover-refs.js")], capture_output=True, text=True, check=True)
+    out = json.loads(r.stdout)
+    assert out["ago"] == ["just now", "45 min ago", "3 h ago", "3 d ago", "3 w ago", "1 y ago", None]
+    assert out["issue"] == [
+        ["info", "app#812 · issue · by ana · opened 3 d ago · updated 2 h ago · 💬 4"],
+        ["chips", [["label", "bug"], ["label", "web"], ["assignee", "→ bo"]]],
+        ["excerpt", "Steps…"],
+        ["comment", "bo, 2 min ago: Fixed."],
+        ["ref", "PR #2833 · draft · Keep it"],
+        ["ref", "PR acme-api#3433 · merged · Rotate"]]
+    assert out["pr"] == [["info", "o/r#5 · PR"], ["pr", "review: required · checks: … · +120 −30 · develop ← feat/x"],
+                         ["ref", "Issue #7 · open · Bug"]]
+    assert out["bare"] == [["info", "x/y#1 · issue"]]
