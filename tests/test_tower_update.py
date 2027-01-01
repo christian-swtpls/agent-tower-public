@@ -340,3 +340,15 @@ def test_a_changed_opencode_plugin_lists_the_servers_that_still_run_the_old_one(
         (proc / pid / "environ").write_bytes(env + b"\0")
     (proc / "self").mkdir()
     assert tu.opencode_servers(str(proc)) == [(12, "no pane"), (40, "%4")]
+
+
+def test_web_app_change_restarts_the_web_app(tu, monkeypatch):
+    monkeypatch.setattr(tu, "image_mismatches", lambda: [])
+    (tu.CODE / "src/agent_tower/web_app").mkdir()
+    (tu.CODE / "src/agent_tower/web_app/server.mjs").write_text("s1")
+    assert tu.main(["v0.5"]) == 0
+    assert tu.restarted == ["tower", "web-app"]   # the window bar starts it again while the start page is "web"
+    tu.restarted.clear()
+    (tu.CODE / "src/agent_tower/app.py").write_text("v2")
+    assert tu.main(["v0.6"]) == 0
+    assert tu.restarted == ["tower"]

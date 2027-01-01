@@ -1,27 +1,31 @@
-// tower-web demo: our own tab bar over ONE OpenCode 2 server, no tmux.
+// The web app (docs/web.md): the tower as one page, a sidebar of OpenCode tabs over ONE OpenCode 2 server, no tmux.
 //
-//   node server.mjs            -> http://127.0.0.1:47900/apps/47900/  (the tower's front door serves /apps/47900/)
+// `agent-tower web serve` starts it (the window bar keeps it running while the start page is "web"); it passes the
+// tower's OpenCode config and database, the tower's program and folders in the environment. Behind the tower's front
+// door it answers under /web/ (Caddyfile).
 //
 // One process does it all:
-//   - starts `opencode2 serve` (own config + DB under ~/.local/share/tower-web-demo, nothing shared with the tower)
+//   - starts `opencode serve` on the tower's config and database (the sessions of every OpenCode tab, in both views)
 //   - reads its event stream and keeps a live list of sessions: busy / idle / waits for a permission or a question
-//   - serves the shell page (shell.html): our tab bar, one OpenCode frame per open tab, Allow/Deny in the bar
-//   - proxies OpenCode's own app under /apps/47900/oc/ (adds the server password, dark theme, sounds off)
+//   - serves the page (shell.html): the sidebar, one OpenCode frame per open tab, the tower's dialogs
+//   - serves the session pages through the tower's own OpenCode page (opencode2_page.js)
 import { spawn } from "node:child_process"
 import { createServer, request } from "node:http"
 import { connect } from "node:net"
 import { createHash, randomBytes } from "node:crypto"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, watchFile, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watchFile, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-const PORT = Number(process.env.DEMO_PORT ?? 47900)
-const OC_PORT = Number(process.env.DEMO_OC_PORT ?? 47811)
-const PREFIX = `/apps/${PORT}`
-const HOME = join(homedir(), ".local/share/tower-web-demo")
-const WORK = join(homedir(), "work")
+const need = (name) => { const v = process.env[name]; if (!v) { console.error(`${name} is not set: start this with \`agent-tower web serve\``); process.exit(2) } return v }
+const PORT = Number(process.env.AGENT_TOWER_WEB_PORT ?? 47900)
+const OC_PORT = Number(process.env.AGENT_TOWER_WEB_OPENCODE_PORT ?? 47811)
+const PREFIX = process.env.AGENT_TOWER_WEB_PREFIX ?? "/web"
+const HOME = need("AGENT_TOWER_WEB_HOME")          // this app's own state: open tabs, colours, Chrome pages
+const WORK = process.env.AGENT_TOWER_WORK ?? join(homedir(), "work")
 const HERE = new URL(".", import.meta.url)
-const WINDOW_BAR = join(homedir(), ".local/share/browser-tmux/window-bar.sock")
+const STATE = process.env.TOWER_STATE ?? join(homedir(), ".local/share/browser-tmux")
+const WINDOW_BAR = join(STATE, "window-bar.sock")
 const PASSWORD = randomBytes(16).toString("hex")
 const AUTH = "Basic " + Buffer.from(`opencode:${PASSWORD}`).toString("base64")
 const OC = `http://127.0.0.1:${OC_PORT}`
@@ -29,54 +33,15 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
 
 // ------------------------------------------------------------------ OpenCode server ----
 
-// The tower's own pieces, loaded into this one server so its logic is reused, not rewritten:
-//   plugins/agent-tower.js  the tower's OpenCode plugin: hooks -> the tower's DB (status, questions, drafts, plan),
-//                           its reporting rules in each session's system prompt, Claude Code's hooks
-//   opencode2_gui           the tower's panels in OpenCode's own dock
-//   agent-tower MCP         ask_user, draft_message, notify_user, message_session, ... (caller found by its open tool call)
-// The tower's code comes from this checkout (TOWER_SRC, default: the repo this demo lives in), run through a wrapper
-// `agent-tower` with PYTHONPATH set, so the demo can use tower changes (web_tabs.py) before they are released.
-const TOWER_SRC = process.env.TOWER_SRC ?? new URL("../../../src", import.meta.url).pathname
-const TOWER_PY = process.env.TOWER_PYTHON ?? "/opt/agent-tower/venv/bin/python"
-const BIN = join(HOME, "bin")
-const WEB_TABS = join(HOME, "web-tabs.json")
-const TOWER = join(HOME, "tower")   // copies of the tower's OpenCode plugin files, with BIN filled in
-function installTower() {
-  mkdirSync(BIN, { recursive: true })
-  writeFileSync(join(BIN, "agent-tower"), `#!/bin/sh\nexport PYTHONPATH=${JSON.stringify(TOWER_SRC)}\nexport AGENT_TOWER_WEB_TABS=${JSON.stringify(WEB_TABS)}\n` +
-    `exec ${TOWER_PY} -c "import sys; from agent_tower.cli import main; sys.exit(main())" "$@"\n`, { mode: 0o755 })
-  const src = join(TOWER_SRC, "agent_tower")
-  mkdirSync(TOWER, { recursive: true })
-  for (const f of ["opencode2_plugin.js", "opencode_plugin.js"]) {
-    writeFileSync(join(TOWER, f), readFileSync(join(src, f), "utf8").replaceAll("__AGENT_TOWER_BIN__", join(BIN, "agent-tower")))
-  }
-  cpSync(join(src, "opencode2_gui"), join(TOWER, "opencode2_gui"), { recursive: true })
-}
-function writeConfig() {
-  installTower()
-  const dir = join(HOME, "config")
-  mkdirSync(join(dir, "plugins"), { recursive: true })
-  const file = join(dir, "opencode.jsonc")
-  writeFileSync(join(dir, "plugins", "agent-tower.js"), `export { default } from ${JSON.stringify(join(TOWER, "opencode2_plugin.js"))}\n`)
-  // The tower's OpenCode config as it is (model, permissions, every MCP server: linear, notion, slack, browse, ...) and
-  // its slash commands; only the agent-tower MCP runs from this checkout, and the plugins are ours. Sign-ins (Slack's
-  // OAuth) are not copied: two servers sharing one refresh token can log each other out. Sign in once with /mcps.
-  const TOWER_CONFIG = join(homedir(), ".local/share/agent-tower/opencode2/config")
-  let parsed = {}
-  try {
-    parsed = JSON.parse(readFileSync(join(TOWER_CONFIG, "opencode.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"))
-  } catch { /* defaults */ }
-  const servers = { ...(parsed.mcp?.servers ?? {}) }
-  servers["agent-tower"] = { ...(servers["agent-tower"] ?? { type: "local", codemode: false }), command: [join(BIN, "agent-tower"), "mcp"] }
-  servers["chrome-devtools"] ??= { type: "local", codemode: false, command: ["chrome-devtools-mcp", "--browserUrl=http://127.0.0.1:9222"] }
-  try { cpSync(join(TOWER_CONFIG, "commands"), join(dir, "commands"), { recursive: true }) } catch { /* none */ }
-  writeFileSync(file, JSON.stringify({
-    ...parsed, $schema: "https://opencode.ai/config.json", model: parsed.model ?? "claude-agent/sonnet",
-    plugins: existsSync(join(TOWER, "opencode2_gui")) ? [join(TOWER, "opencode2_gui")] : [],
-    mcp: { ...(parsed.mcp ?? {}), servers },
-  }, null, 2), { mode: 0o600 })
-  return dir
-}
+// The tower's OpenCode config (opencode2.prepare(): its plugin, its dock panels, its MCP servers, the user's model and
+// permissions) and database, so a session is the same in a terminal tab and here. The tower's program reports for it.
+const CONFIG_DIR = need("OPENCODE_CONFIG_DIR")
+const DB = need("OPENCODE_DB")
+const PROGRAM = need("AGENT_TOWER_OPENCODE_BIN")
+const BIN = need("AGENT_TOWER_BIN")
+const WEB_TABS = need("AGENT_TOWER_WEB_TABS")
+const TOWER_SRC = new URL("../..", import.meta.url).pathname   // src/, beside agent_tower/
+const BROWSER = process.env.AGENT_TOWER_BROWSER ?? new URL("../../../browser/", import.meta.url).pathname
 
 const api = async (path, body, method) => {
   const r = await fetch(OC + path, {
@@ -99,17 +64,14 @@ const until = async (fn, seconds, every = 500) => {
 }
 
 async function startOpenCode() {
-  const env = { ...process.env, OPENCODE_PASSWORD: PASSWORD, OPENCODE_CONFIG_DIR: writeConfig(),
-    OPENCODE_DB: join(HOME, "opencode.db"), OPENCODE_DISABLE_AUTOUPDATE: "1",
-    PATH: `${BIN}:${process.env.PATH}`, AGENT_TOWER_WEB_TABS: WEB_TABS }
+  const env = { ...process.env, OPENCODE_PASSWORD: PASSWORD, OPENCODE_CONFIG_DIR: CONFIG_DIR,
+    OPENCODE_DB: DB, OPENCODE_DISABLE_AUTOUPDATE: "1", AGENT_TOWER_WEB_TABS: WEB_TABS }
   delete env.OPENCODE_SERVER_PASSWORD
-  delete env.TMUX_PANE; delete env.TMUX   // not this tab's pane: the web tower's sessions have none
-  // Nor the session that started this demo (its tower markers, OpenCode's own ids).
+  delete env.TMUX_PANE; delete env.TMUX   // no pane: the web app's sessions have none (web_tabs.py gives them one)
+  // Nor a session that started this (its tower markers, OpenCode's own ids).
   for (const k of Object.keys(env)) if (/^(AGENT_TOWER_OPENCODE|OPENCODE_SESSION|OPENCODE_RUN|CLAUDECODE|CLAUDE_CODE_)/.test(k)) delete env[k]
-  // The real binary, not the `opencode2` link: the tower knows an OpenCode server by its process name `opencode`.
-  let program = "opencode2"
-  try { program = realpathSync("/usr/local/bin/opencode2") } catch { /* PATH's */ }
-  const child = spawn(program, ["serve", "--hostname", "127.0.0.1", "--port", String(OC_PORT)],
+  // The real binary (opencode2.binary()): the tower knows an OpenCode server by its process name `opencode`.
+  const child = spawn(PROGRAM, ["serve", "--hostname", "127.0.0.1", "--port", String(OC_PORT)],
     { cwd: WORK, env, stdio: ["ignore", "inherit", "inherit"] })
   ocPid = child.pid
   child.on("exit", (code) => { log("opencode exited", code); process.exit(1) })
@@ -138,7 +100,7 @@ const writeWebTabs = () => writeFileSync(WEB_TABS, JSON.stringify({ server: { ur
   sessions: meta.open, page: PREFIX + "/", updated: Date.now() / 1000 }), { mode: 0o600 })
 setInterval(writeWebTabs, 30000)
 // ... and the tower counts them live again after a restart of this server (`agent-tower web-tabs sync`).
-const syncTower = () => { try { spawn(join(BIN, "agent-tower"), ["web-tabs", "sync"], { stdio: "ignore" }).on("error", () => {}) } catch { /* no tower */ } }
+const syncTower = () => { try { spawn(BIN, ["web-tabs", "sync"], { stdio: "ignore" }).on("error", () => {}) } catch { /* no tower */ } }
 const saveMeta = () => { writeFileSync(metaFile, JSON.stringify(meta, null, 1)); writeWebTabs(); syncTower() }
 
 // ---- what a card shows besides the title: model, context use, the last thing the session did ----
@@ -506,7 +468,7 @@ function proxy(req, res, path) {
       answer.on("end", () => {
         delete out["content-length"]; delete out.etag; out["cache-control"] = "no-store"
         res.writeHead(answer.statusCode, out).end(Buffer.concat(chunks).toString()
-          .replace(/<meta charset="utf-8">/i, (m) => `${m}<script src="__demo/dark.js"></script>`))   // CSP: no inline scripts
+          .replace(/<meta charset="utf-8">/i, (m) => `${m}<script src="__web/dark.js"></script>`))   // CSP: no inline scripts
       })
       return
     }
@@ -535,7 +497,7 @@ function toBar(req, res, path) {
   up.on("error", () => { if (!res.headersSent) res.writeHead(502).end() })
   req.pipe(up)
 }
-const ASSETS = new URL("../../../browser/", import.meta.url)   // the tower's own page scripts and styles
+const ASSETS = new URL("file://" + BROWSER.replace(/\/?$/, "/"))   // the tower's own page scripts and styles
 const TYPES = { js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" }
 
 // The session pages: the tower's own OpenCode page (src/agent_tower/opencode2_page.js), one for the shared server, so
@@ -583,7 +545,7 @@ const server = createServer(async (req, res) => {
       return res.writeHead(200, { "content-type": TYPES[asset[2]], "cache-control": "no-store" }).end(readFileSync(new URL(asset[1], ASSETS)))
     } catch { return res.writeHead(404).end() }
   }
-  if (at === "/oc/__demo/dark.js") {
+  if (at === "/oc/__web/dark.js") {
     // Also trust the tower's dock plugin in this browser, as opencode2_page.js does: OpenCode keeps the "yes" per page
     // address and plugin files (rune.plugin_trust:srv:<origin><prefix>/<id> = sha256 over "path\0content\0").
     let trust = ""
@@ -643,4 +605,4 @@ await startTowerPage()
 await loadModels()
 await bootstrap()
 follow()
-server.listen(PORT, "127.0.0.1", () => log(`tower-web demo on http://127.0.0.1:${PORT}${PREFIX}/`))
+server.listen(PORT, "127.0.0.1", () => log(`web app on http://127.0.0.1:${PORT}${PREFIX}/`))

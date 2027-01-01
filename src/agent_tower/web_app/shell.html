@@ -53,7 +53,7 @@
   .tile.dashed { border-style:dashed; background:transparent }
   .tile svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
   #foot { border-top:1px solid #1b1b1b; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#bdbdbd }
-  #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  #foot a { color:inherit; display:grid } #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
   #main { position:absolute; left:var(--w); right:0; top:0; bottom:0; overflow:hidden }
   #main iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#080808; visibility:hidden }
   #main iframe.on { visibility:visible }
@@ -148,6 +148,7 @@
   <div id="foot">
     <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
     <button title="Notifications on this device" id="bell" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
+    <a title="Terminal tower (tmux tabs; Tower control → Start page picks what the address opens)" id="termlink" href="/?terminal"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 10l3 2-3 2M12 15h5"/></svg></a>
   </div>
 </nav>
 <main id="main"><div class="phone-terminal-toolbar" hidden></div><div id="empty">No tabs open. Use “New tab”.</div>

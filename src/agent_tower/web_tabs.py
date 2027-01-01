@@ -1,4 +1,4 @@
-"""Web tabs: OpenCode sessions shown in a web tower (one OpenCode server, no tmux; spikes/tower-web) instead of a tmux
+"""Web tabs: OpenCode sessions shown in the web app (web.py: one OpenCode server, no tmux) instead of a tmux
 pane. The web tower writes which sessions it shows, and how to reach their server, to web-tabs.json in the Tower's
 home; this module lets the rest of the Tower treat such a session like one in a tab:
 
@@ -7,7 +7,7 @@ home; this module lets the rest of the Tower treat such a session like one in a 
   send_when_idle()    the user's next message, sent through OpenCode's API once the session is idle (no typing)
 
 web-tabs.json: {"server": {"url": "http://127.0.0.1:47811", "password": "..."}, "sessions": ["ses_...", ...],
-"page": "/apps/47900/" (the web tower's address under the front door), "updated": <unix time>}. A file older than STALE_S counts as gone (the web tower rewrites it while it runs).
+"page": "/web/" (the web app's address under the front door), "updated": <unix time>}. A file older than STALE_S counts as gone (the web tower rewrites it while it runs).
 """
 from __future__ import annotations
 

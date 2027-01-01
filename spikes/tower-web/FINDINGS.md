@@ -1,5 +1,7 @@
 # Spike: a web-only tower on one OpenCode 2 server (2026-12-31)
 
+> The demo became the web app: `src/agent_tower/web_app/`, docs in [docs/web.md](../../docs/web.md). This file keeps the findings that led there.
+
 Question: can the Tower drop tmux for OpenCode and run every session on one OpenCode 2 server, with the sidecar
 reading state from the server instead of the plugin and the pane?
 
