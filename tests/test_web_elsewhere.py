@@ -63,3 +63,28 @@ def test_only_dagu_runs_that_still_work_count():
             {"session_key": OTHER, "dag": "roll-back", "state": None}]
     out = node(f"console.log(JSON.stringify(Object.fromEntries(m.daguRuns({json.dumps(rows)}))))")
     assert out == {TAB: [{"name": "gates", "state": "running"}, {"name": "deploy-extension", "state": "queued"}]}
+
+
+def test_a_subagents_dagu_run_counts_for_its_session():
+    rows = [{"session_key": f"{TAB}/{SUB}", "dag": "deploy-web", "state": "running"}]
+    out = node(f"console.log(JSON.stringify(Object.fromEntries(m.daguRuns({json.dumps(rows)}))))")
+    assert out == {TAB: [{"name": "deploy-web", "state": "running"}]}
+
+
+NOW = 1_798_829_000_000
+
+
+def test_a_turn_whose_history_ended_long_ago_does_not_pulse():
+    history = {
+        "ses_stuck": {"type": "idle", "time": {"created": NOW - 120_000}},    # ended 2 min ago: stuck in the list
+        "ses_fresh": {"type": "idle", "time": {"created": NOW - 10_000}},     # ended just now: its server drops it soon
+        "ses_runs": {"type": "user", "time": {"created": NOW - 600_000}},     # a prompt, long turn: runs
+        "ses_empty": None,                                                    # no history yet: runs
+    }
+    out = node(f"""
+const history = {json.dumps(history)}
+const get = async (id) => {{ if (id === "ses_fails") throw new Error("down"); return {{ data: history[id] ? [history[id]] : [] }} }}
+const keep = await m.live(new Set([...Object.keys(history), "ses_fails"]), get, {NOW})
+console.log(JSON.stringify([...keep].sort()))
+""")
+    assert out == sorted(["ses_fresh", "ses_runs", "ses_empty", "ses_fails"])

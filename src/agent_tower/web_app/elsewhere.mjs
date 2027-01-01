@@ -4,12 +4,14 @@
 // The web app then lists that tab (same database), but its turn and its subagents run in the other server: this
 // server's event stream and /api/session/active never mention them, and the card stayed still while the tab worked.
 // So every few seconds server.mjs asks each of those servers which sessions run, and reads the Dagu runs beside each
-// session (the tower's dagu.db, as the window bar does): either keeps the card's dot pulsing.
+// session (the tower's dagu.db, as the window bar does): either keeps the card's dot pulsing. A turn that ends there
+// leaves the unread dot, as one here does; a turn its server lists although its history ended does not pulse.
 //
 // The other servers are found in /proc: an `opencode serve --port N` of this user whose OPENCODE_DB is the web app's.
 // Their password is in their environment (opencode2.environment(): OPENCODE_PASSWORD), readable by the same user only.
 
 import { readFileSync, readdirSync } from "node:fs"
+import { QUIET_MS, newest } from "./stale-turns.mjs"
 
 /** The server a process runs, or null: `opencode serve … --port N` on `db`. argv: its cmdline, env: its environment. */
 export function serverOf(argv, env, db) {
@@ -46,6 +48,24 @@ export async function running(list, get) {
 }
 
 /**
+ * Drop the sessions whose turn ended although their server still lists them (stale-turns.mjs: the newest history
+ * entry is OpenCode's `idle` marker, over `quietMs` old): they would pulse for good. Nothing is interrupted, the
+ * other server is not the web app's. history(id) -> OpenCode's answer to /api/session/<id>/message?limit=1; a
+ * history that fails keeps the session (a failed call is no proof the turn ended).
+ */
+export async function live(active, history, now = Date.now(), quietMs = QUIET_MS) {
+  const keep = new Set()
+  await Promise.all([...active].map(async (id) => {
+    let last = null
+    try { last = newest(await history(id)) } catch { keep.add(id); return }
+    const ended = Number(last?.time?.created)
+    if (last?.type === "idle" && Number.isFinite(ended) && now - ended >= quietMs) return
+    keep.add(id)
+  }))
+  return keep
+}
+
+/**
  * Per tab, what runs elsewhere: {busy: its own turn runs, subagents: [its subagents that run]}. `tabs`: the web app's
  * sessions (Map id -> tab); tabOf(id) -> the tab a subagent belongs to, or null (not one of the tabs').
  */
@@ -63,13 +83,17 @@ export async function byTab(active, tabs, tabOf) {
 /** Dagu states in which a run still works (and will wake its session when it ends): dagu.py's "running" ones. */
 export const DAGU_WORKING = new Set(["queued", "running"])
 
-/** Session key -> its Dagu runs that still work, [{name, state}], from dagu.db's open panels. */
+/**
+ * Session -> its Dagu runs that still work, [{name, state}], from dagu.db's open panels. A subagent's run (its tower
+ * key is "<session>/<subagent>") counts for the session it belongs to.
+ */
 export function daguRuns(rows) {
   const out = new Map()
   for (const r of rows) {
     if (!r?.session_key || !DAGU_WORKING.has(r.state)) continue
-    if (!out.has(r.session_key)) out.set(r.session_key, [])
-    out.get(r.session_key).push({ name: r.dag, state: r.state })
+    const key = String(r.session_key).split("/")[0]
+    if (!out.has(key)) out.set(key, [])
+    out.get(key).push({ name: r.dag, state: r.state })
   }
   return out
 }

@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watchFile, 
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { clearStaleTurns } from "./stale-turns.mjs"
-import { byTab, daguRuns, running, servers } from "./elsewhere.mjs"
+import { byTab, daguRuns, live, running, servers } from "./elsewhere.mjs"
 
 const need = (name) => { const v = process.env[name]; if (!v) { console.error(`${name} is not set: start this with \`agent-tower web serve\``); process.exit(2) } return v }
 const PORT = Number(process.env.AGENT_TOWER_WEB_PORT ?? 47900)
@@ -393,12 +393,18 @@ setInterval(async () => {
   if (looking || !ocPid) return   // before its own server runs, it would count itself as one of the others
   looking = true
   try {
-    const found = await byTab(await running(servers({ db: DB, self: ocPid }), getElsewhere), sessions, tabOf)
+    const active = await live(await running(servers({ db: DB, self: ocPid }), getElsewhere),
+      (id) => api(`/api/session/${id}/message?limit=1`))   // the same database: this server reads their history too
+    const found = await byTab(active, sessions, tabOf)
     const dagu = readDagu()
     let moved = false
     for (const s of sessions.values()) {
       const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null }
       if (JSON.stringify(next.elsewhere) !== JSON.stringify(s.elsewhere ?? null) || JSON.stringify(next.dagu) !== JSON.stringify(s.dagu ?? null)) {
+        if (s.elsewhere?.busy && !next.elsewhere?.busy) {   // its turn ended there: unread, with what it last said
+          s.done = s.updated = Date.now(); s.last = null
+          lastFromHistory(s.id); usage(s.id)
+        }
         Object.assign(s, next)
         moved = true
       }
