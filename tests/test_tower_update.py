@@ -21,6 +21,7 @@ def tu(tmp_path, monkeypatch):
     for name, value in (("HOME", home), ("BASE", base), ("CODE", base / "code"), ("LIVE", base / "live"),
                         ("REF_FILE", base / "live-ref"), ("FOLLOW_FILE", home / ".config/agent-tower/tower-follow"),
                         ("AUTO_STAMP", base / "auto-checked"), ("PLAN_FILE", base / "update-plan.json"),
+                        ("HELD_SINCE", base / "auto-held-since"),
                         ("IMAGE", image), ("IMAGE_BROWSER", image_browser), ("STATE", tmp_path / "state")):
         monkeypatch.setattr(module, name, value)
     # Every path the module writes must point into tmp_path: a missed one (FOLLOW_FILE was) pins the real tower
@@ -174,6 +175,9 @@ def auto(tu, tmp_path, monkeypatch):
     tu.switched = []
     monkeypatch.setattr(tu, "switch", lambda ref: tu.switched.append(ref) or 0)
     monkeypatch.setattr(tu, "resolve", lambda ref: ("refs/tags/v0.5.0", "def456"))
+    monkeypatch.setattr(tu, "HELD_SINCE", tmp_path / "auto-held-since")
+    monkeypatch.setattr(tu, "web_work", lambda **k: [])
+    monkeypatch.setattr(tu, "changed_files", lambda *a: [])
     return tu
 
 
@@ -352,3 +356,39 @@ def test_web_app_change_restarts_the_web_app(tu, monkeypatch):
     (tu.CODE / "src/agent_tower/app.py").write_text("v2")
     assert tu.main(["v0.6"]) == 0
     assert tu.restarted == ["tower"]
+
+
+def test_auto_holds_while_a_web_tab_works_then_goes_ahead_after_a_day(auto, monkeypatch):
+    """A web-app restart ends its OpenCode server, with every shell and turn of the web tabs (a watcher died so)."""
+    monkeypatch.setattr(auto, "changed_files", lambda old, new, *paths: ["src/agent_tower/web_app/shell.html"])
+    monkeypatch.setattr(auto, "web_work", lambda **k: ["shell: bash /tmp/watch.sh"])
+    assert auto.auto(now=1000) == 0 and auto.switched == [] and auto.HELD_SINCE.exists()
+    auto.AUTO_STAMP.unlink()
+    auto.auto(now=1000 + 23 * 3600)
+    assert auto.switched == []
+    auto.AUTO_STAMP.unlink()
+    auto.auto(now=1000 + 25 * 3600)                  # a day on hold: update anyway
+    assert auto.switched == ["latest"] and not auto.HELD_SINCE.exists()
+
+
+def test_auto_does_not_hold_when_the_web_app_keeps_running(auto, monkeypatch):
+    monkeypatch.setattr(auto, "web_work", lambda **k: ["shell: bash /tmp/watch.sh"])   # changed_files: nothing web
+    auto.auto(now=1000)
+    assert auto.switched == ["latest"]
+
+
+def test_web_work_finds_shells_under_the_web_apps_opencode_only(tu, tmp_path):
+    def proc(pid, ppid, *argv):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "stat").write_text(f"{pid} (x y) S {ppid} 0 0")
+    proc(10, 1, "/usr/bin/node", "/live/src/agent_tower/web_app/server.mjs")
+    proc(11, 10, "/x/bin/opencode", "serve", "--port", "47811")
+    proc(12, 11, "/cache/opencode-pty", "daemon")
+    proc(13, 12, "bash", "/tmp/watch.sh")
+    proc(14, 12, "/bin/bash")                                     # an interactive terminal: always there
+    proc(20, 1, "/x/bin/opencode", "serve", "--port", "40000")   # a terminal tab's own server: not restarted
+    proc(21, 20, "/cache/opencode-pty", "daemon")
+    proc(22, 21, "bash", "-c", "sleep 99")
+    assert tu.web_work(str(tmp_path), db=tmp_path / "none.db") == ["shell: bash /tmp/watch.sh"]
