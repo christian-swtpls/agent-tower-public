@@ -110,6 +110,47 @@ def child_shells(pid: int | None) -> int | None:
     return n
 
 
+def pty_commands() -> list[list[str]] | None:
+    """argv of every live process directly under an opencode-pty daemon (OpenCode's shells); None without /proc."""
+    out = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    for p in pids:
+        try:
+            with open(f"/proc/{p}/comm") as f:
+                if f.read().strip() != "opencode-pty":
+                    continue
+            for tid in os.listdir(f"/proc/{p}/task"):
+                with open(f"/proc/{p}/task/{tid}/children") as f:
+                    for c in f.read().split():
+                        try:
+                            with open(f"/proc/{c}/cmdline", "rb") as g:
+                                argv = [a.decode(errors="replace") for a in g.read().split(b"\0") if a]
+                        except OSError:
+                            continue
+                        if argv:
+                            out.append(argv)
+        except OSError:
+            continue
+    return out
+
+
+def _shell_alive(task: dict, running: list[list[str]]) -> bool:
+    """A shell OpenCode listed still runs: its command is in a pty process's command line (`bash -c <command>`), or
+    that process is the command itself after an exec (`/tmp/x.sh` runs as `bash /tmp/x.sh`)."""
+    command = (task.get("command") or "").strip()
+    if not command:
+        return True   # nothing to match on: trust OpenCode's list, as for subagents
+    head = command.splitlines()[0].strip()
+    for argv in running:
+        line = " ".join(argv)
+        if head in line or any(len(a) > 3 and not a.startswith("-") and a in command for a in argv[1:]):
+            return True
+    return False
+
+
 # How a background subagent is listed in background_tasks: Claude Code says "subagent"; "agent" is kept as well.
 AGENT_TASK_TYPES = ("agent", "subagent")
 
@@ -125,6 +166,11 @@ def verified_background(r: dict) -> list[dict]:
         return []
     procs = [t for t in tasks if t.get("type") not in AGENT_TASK_TYPES]
     agents = [t for t in tasks if t.get("type") in AGENT_TASK_TYPES]
+    if str(r.get("session_id") or "").startswith("ses_"):
+        # OpenCode: its shells run under an opencode-pty daemon, not under the session's process, so counting that
+        # process's children found none and a running watcher showed as finished. Match each shell's command instead.
+        running = pty_commands()
+        return [t for t in procs if running is None or _shell_alive(t, running)] + agents
     live = child_shells(r.get("pid"))
     if live is not None:
         procs = procs[:live]
