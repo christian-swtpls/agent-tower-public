@@ -236,3 +236,20 @@ def test_opencode2_replies_count_unless_claude_code_wrote_them_down_itself(conn,
     tokens.scan(conn, tmp_path)
     rows = conn.execute("SELECT agent_id, model, output FROM token_usage ORDER BY agent_id").fetchall()
     assert [tuple(r) for r in rows] == [("", "gpt-x", 7), ("ses_child", "m", 25)]
+
+
+def test_open_tab_asks_tmux_once_for_all_panes(conn, monkeypatch):
+    from agent_tower import push
+    calls = []
+
+    def tmux(*args):
+        calls.append(args[0])
+        return "%1\n%2" if args[0] == "list-panes" else "main\t@3\tmy tab"
+    monkeypatch.setattr(push, "_tmux", tmux)
+    monkeypatch.setattr(home, "_PANES", (0.0, None))
+    for key, pane in (("live", "%1"), ("gone1", "%7"), ("gone2", "%8")):
+        conn.execute("INSERT INTO agents(key, session_id, started_at, last_activity_at, tmux_pane) VALUES (?,?,1,1,?)",
+                     (key, key, pane))
+    assert [home.open_tab(conn, k) and home.open_tab(conn, k)["window"] for k in ("live", "gone1", "gone2")] == \
+        ["@3", None, None]
+    assert calls.count("list-panes") == 1 and calls.count("display-message") == 2   # only the live one, twice

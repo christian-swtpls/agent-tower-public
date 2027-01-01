@@ -82,6 +82,20 @@ def header(p: sysinfo.Paths, now: float, network: bool) -> list[str]:
     return [line, f"{BOLD}SIGN-INS{RESET}   {signs or DIM + 'not checked yet' + RESET}"]
 
 
+_PANES: tuple[float, frozenset | None] = (0.0, None)
+
+
+def live_panes() -> frozenset | None:
+    """Every tmux pane that exists, from one `tmux list-panes -a` (kept for a second), or None without tmux. Tower
+    control asks about ~100 sessions at once, and one tmux call per session took a third of a second."""
+    global _PANES
+    if time.monotonic() - _PANES[0] > 1:
+        from . import push
+        out = push._tmux("list-panes", "-a", "-F", "#{pane_id}")
+        _PANES = (time.monotonic(), frozenset(out.split()) if out else None)
+    return _PANES[1]
+
+
 def open_tab(conn, key: str) -> dict | None:
     """The session's tab while it is open: the session has not ended, its pane still exists, and no later session
     took that pane over (tmux reuses pane ids). None for a closed tab."""
@@ -89,6 +103,9 @@ def open_tab(conn, key: str) -> dict | None:
     row = conn.execute("SELECT tmux_pane, started_at, ended_at FROM agents WHERE key=?", (key,)).fetchone()
     if not row or not row["tmux_pane"] or row["ended_at"]:
         return None
+    panes = live_panes()
+    if panes is not None and row["tmux_pane"] not in panes:
+        return None   # its pane is gone: no need to ask tmux about it
     newer = conn.execute("SELECT 1 FROM agents WHERE tmux_pane=? AND key<>? AND started_at>? LIMIT 1",
                          (row["tmux_pane"], key, row["started_at"] or 0)).fetchone()
     if newer:
