@@ -671,3 +671,13 @@ def test_the_plan_panel_says_what_the_session_needs_even_with_planning_off(conn,
     js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
     assert "needsdone" not in json.loads(r.stdout)["panels"]["plan"]["body"]
+
+
+def test_done_on_a_status_only_block_leaves_the_tab_unblocked(conn, monkeypatch):
+    from agent_tower import messages
+    monkeypatch.setattr(messages, "_spawn", lambda key: None)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    store.status_update(conn, "s1", status="blocked", waiting_for="your go", ts=2)
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "your go"})["ok"]
+    row = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key='s1'").fetchone()
+    assert row["waiting_for"] is None and row["reported_status"] == "working"

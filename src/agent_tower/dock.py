@@ -611,19 +611,24 @@ NEEDS_DONE = ("The user marked this as done in the Plan panel: \"{need}\". It no
               "Carry on, or ask them if something is still missing.")
 
 
-def done_need(conn: sqlite3.Connection, key: str, need: str) -> None:
-    """Clear exactly what the card showed: the newest open blocker with that text, else waiting_for if it says that.
-    Other open blockers stay (resume cleared them all, unseen)."""
+def done_need(conn: sqlite3.Connection, key: str, need: str) -> bool:
+    """Clear exactly what the card showed: the newest open blocker with that text, and waiting_for only if it still
+    says that (resume cleared every blocker, unseen). False if it changed meanwhile. A tab left with no open blocker
+    is no longer 'blocked', also when the agent only reported the status."""
     now = time.time()
-    b = conn.execute("SELECT id FROM blockers WHERE agent_key=? AND resolved_at IS NULL AND description=? "
-                     "ORDER BY id DESC LIMIT 1", (key, need)).fetchone()
-    if b:
-        conn.execute("UPDATE blockers SET resolved_at=?, resolution=? WHERE id=?",
-                     (now, "the user marked it done in the Plan panel", b["id"]))
+    with store.tx(conn):
+        if _agent_needs(conn, key) != need:
+            return False
+        b = conn.execute("SELECT id FROM blockers WHERE agent_key=? AND resolved_at IS NULL AND description=? "
+                         "ORDER BY id DESC LIMIT 1", (key, need)).fetchone()
+        if b:
+            conn.execute("UPDATE blockers SET resolved_at=?, resolution=? WHERE id=?",
+                         (now, "the user marked it done in the Plan panel", b["id"]))
+        conn.execute("UPDATE agents SET waiting_for=NULL WHERE key=? AND waiting_for=?", (key, need))
         if not conn.execute("SELECT 1 FROM blockers WHERE agent_key=? AND resolved_at IS NULL", (key,)).fetchone():
             conn.execute("UPDATE agents SET reported_status='working' WHERE key=? AND reported_status='blocked'", (key,))
-    if conn.execute("SELECT 1 FROM agents WHERE key=? AND waiting_for=?", (key, need)).fetchone() or not b:
-        conn.execute("UPDATE agents SET waiting_for=NULL WHERE key=?", (key,))
+        store._mcp_event(conn, key, "agent_resume", "the user marked it done in the Plan panel", {"need": need}, now)
+    return True
 
 
 PLANNING_ON = ("The user turned planning on for this session in its Plan panel: send your whole step list now with "
@@ -644,7 +649,8 @@ def plan_act(conn: sqlite3.Connection, key: str, what, shown=None) -> dict:
             return {"ok": False, "gone": True, "text": "Nothing waits on you from the agent (a pane of this tab may still ask)."}
         if shown is not None and shown != need:   # the agent changed it after the card was drawn: not what they saw
             return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
-        done_need(conn, key, need)
+        if not done_need(conn, key, need):
+            return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
         messages._add(conn, None, "Plan panel", None, key, key, NEEDS_DONE.format(need=need[:300]), time.time())
         messages._spawn(key)
         return {"ok": True, "text": "Done: the agent hears it once it is idle."}
