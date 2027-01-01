@@ -2,7 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<title>Tower (web)</title>
+<title>web · Agent Tower</title>
+<!-- As the tower's page (window_bar.py): its logo as the favicon and home-screen icon, its theme colour. -->
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#14161c">
+<link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="tower-assets/icons.css">
 <link rel="stylesheet" href="tower-assets/tower-control.css">
 <link rel="stylesheet" href="tower-assets/phone-bar.css">
@@ -302,7 +305,11 @@ function render() {
   drawPhoneBar(cur, needs, s)
   renderGrid()
   considerSpeech()
-  document.title = (needs ? `(${needs}) ` : "") + (cur ? cur.title : "Tower (web)")
+  // The tower's title (window-bar.html baseTitle): the tab you are on, the workspace ("web" here, the tmux session
+  // there), Agent Tower; "(n)" first while tabs wait for you.
+  const place = chromeOn ? "Chrome" : document.body.classList.contains("control-mode") ? "" : cur?.title || ""
+  const title = (needs ? `(${needs}) ` : "") + [place, "web", "Agent Tower"].filter(Boolean).join(" · ")
+  if (document.title !== title) document.title = title
 }
 
 
