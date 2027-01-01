@@ -278,11 +278,48 @@ function dropPending(s, id) {
   if (s.status === "waiting" && !s.pending.length) s.status = "busy"
 }
 
+// Shells still running after a turn (a watcher, a dev server) keep the tab busy: ◐ instead of ✓. OpenCode says when
+// one starts and ends; a subagent's shell counts for its tab. shells: [{id, command}] of the tab.
+const parentOf = new Map()   // subagent session -> its parent
+const rootOf = (id) => { for (let i = 0; i < 20 && parentOf.has(id); i++) id = parentOf.get(id); return id }
+function onShell(ev, d) {
+  const s = sessions.get(rootOf(d.sessionID)), sh = d.shell ?? {}
+  if (!s || !sh.id) return
+  s.shells = (s.shells ?? []).filter((x) => x.id !== sh.id)
+  if (ev.type === "session.shell.started" && sh.status !== "exited") {
+    s.shells.push({ id: sh.id, command: String(sh.command ?? "").replace(/\s+/g, " ").slice(0, 120), folder: s.folder })
+  }
+  changed()
+}
+// A missed "ended" (a killed server, a dropped event stream) must not leave a tab busy for good: every 30 s, keep only
+// the shells OpenCode still lists as running (GET /api/shell lists running ones per folder).
+setInterval(async () => {
+  const folders = new Set([...sessions.values()].flatMap((s) => (s.shells ?? []).map((x) => x.folder ?? s.folder)))
+  if (!folders.size) return
+  const running = new Set()
+  for (const folder of folders) {
+    try {
+      const list = await api(`/api/shell?location=${encodeURIComponent(folder ?? "")}`)
+      for (const x of list.data ?? list ?? []) if (x?.id) running.add(x.id)
+    } catch { return }   // OpenCode not answering: keep what we have
+  }
+  let dropped = false
+  for (const s of sessions.values()) {
+    const keep = (s.shells ?? []).filter((x) => running.has(x.id))
+    if (keep.length !== (s.shells ?? []).length) { s.shells = keep; dropped = true }
+  }
+  if (dropped) changed()
+}, 30000)
+
 function onEvent(ev) {
   const d = ev.data ?? {}
   const id = d.sessionID
-  if (ev.type === "session.created") { upsert({ id, title: d.title, location: d.location, parentID: d.parentID }); return changed() }
+  if (ev.type === "session.created") {
+    if (d.parentID) parentOf.set(id, d.parentID)
+    upsert({ id, title: d.title, location: d.location, parentID: d.parentID }); return changed()
+  }
   if (!id) return
+  if (ev.type === "session.shell.started" || ev.type === "session.shell.ended") return onShell(ev, d)
   const s = sessions.get(id)
   if (!s) { if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id); return }
   switch (ev.type) {
