@@ -110,3 +110,9 @@ def test_web_app_files_restart_the_app_on_update():
     spec.loader.exec_module(module)
     assert "src/agent_tower/web_app" in module.WEB_APP_FILES
     assert "src/agent_tower/opencode2_page.js" in module.WEB_APP_FILES
+
+
+def test_terminal_address_is_kept_without_a_value():
+    from urllib.parse import parse_qs
+    assert "terminal" in parse_qs("terminal", keep_blank_values=True)   # /?terminal (the sidebar's link)
+    assert "terminal" not in parse_qs("terminal")                       # why keep_blank_values is needed

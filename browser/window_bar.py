@@ -2706,7 +2706,7 @@ def handler(default_session, origin):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            if url.path == "/" and web_start() and "terminal" not in query:
+            if url.path == "/" and web_start() and "terminal" not in parse_qs(url.query, keep_blank_values=True):
                 # The start page is the web app; the terminal tower stays at /?terminal (its sidebar links there).
                 self.send_response(HTTPStatus.FOUND)
                 self.send_header("Location", WEB_APP_PATH)   # a #tab= stays on: browsers keep it across a redirect
