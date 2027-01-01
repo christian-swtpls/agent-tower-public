@@ -210,3 +210,32 @@ def test_background_subagents_count_as_subagents_not_shells(conn, cfg, monkeypat
     [v] = view.load(conn, cfg, now=1001)
     assert v.status == "background" and len(v.background) == 2
     assert cli.running(conn, v) == {"tools": 0, "subagents": 2}
+
+
+def test_an_opencode_shell_matches_whole_commands_only():
+    alive = lambda command, *running: view._shell_alive({"command": command}, list(running))
+    assert alive("ls", ["/usr/bin/bash", "-c", "ls"])
+    assert not alive("ls", ["/usr/bin/bash", "-c", "/bin/false"])            # a substring matched before
+    assert not alive("make", ["cmake", ".."])
+    assert not alive("bash x.sh", ["/bin/bash"])                              # an interactive shell is not it
+    assert not alive("curl localhost:8000/x", ["python3", "-m", "http.server", "8000"])   # shared words
+    assert alive("cd /repo && python3 -m foo", ["/usr/bin/python3", "-m", "foo"])  # exec'd last command
+    assert alive("/tmp/watch.sh", ["bash", "/tmp/watch.sh"])                  # a script with a shebang
+    assert alive("FOO=1 exec uv run x", ["uv", "run", "x"])
+    assert not alive("cd /repo && python3 -m foo", ["python3", "-m", "bar"])
+    assert alive("", ["anything"])                                            # no command: trust the list
+
+
+def test_pty_commands_reads_only_children_of_opencode_pty(tmp_path):
+    def proc(pid, comm, argv=(), children=()):
+        d = tmp_path / str(pid)
+        (d / "task" / str(pid)).mkdir(parents=True)
+        (d / "comm").write_text(comm + "\n")
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
+    proc(10, "opencode-pty", children=[11])
+    proc(11, "bash", ["bash", "/tmp/watch.sh"])
+    proc(20, "claude", children=[21])
+    proc(21, "bash", ["bash", "-c", "sleep 9"])
+    assert view.pty_commands(str(tmp_path)) == [["bash", "/tmp/watch.sh"]]
+    assert view.pty_commands(str(tmp_path / "none")) is None
