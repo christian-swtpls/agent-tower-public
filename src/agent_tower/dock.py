@@ -539,7 +539,7 @@ def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
            "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking),
-           "needs_pane": any(asking.values()), "signins": signins,
+           "needs_pane": any(asking.values()), "agent_needs": _agent_needs(conn, key), "signins": signins,
            "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors,
            "browse": _browse(home)}
     # The page redraws only when this changes.
@@ -556,7 +556,7 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: P
     if panel == "dagu":
         return dagu_act(conn, home, key, action) if home else {"ok": False, "text": "Unknown action."}
     if panel == "plan":
-        return plan_act(conn, key, what)
+        return plan_act(conn, key, what, action.get("need"))
     if panel == "browse":
         return browse_act(home, action)
     if type(item) is not int or item < 1:
@@ -607,15 +607,35 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     return {"ok": True, "text": "Code sent, checking…"}
 
 
-NEEDS_DONE = ("The user marked what you waited for as done in the Plan panel (\"{need}\"): your blocker is resolved and "
-              "waiting_for cleared. Carry on, or ask them if something is still missing.")
+NEEDS_DONE = ("The user marked this as done in the Plan panel: \"{need}\". It no longer shows as waiting on them. "
+              "Carry on, or ask them if something is still missing.")
+
+
+def done_need(conn: sqlite3.Connection, key: str, need: str) -> bool:
+    """Clear exactly what the card showed: the newest open blocker with that text, and waiting_for only if it still
+    says that (resume cleared every blocker, unseen). False if it changed meanwhile. A tab left with no open blocker
+    is no longer 'blocked', also when the agent only reported the status."""
+    now = time.time()
+    with store.tx(conn):
+        if _agent_needs(conn, key) != need:
+            return False
+        b = conn.execute("SELECT id FROM blockers WHERE agent_key=? AND resolved_at IS NULL AND description=? "
+                         "ORDER BY id DESC LIMIT 1", (key, need)).fetchone()
+        if b:
+            conn.execute("UPDATE blockers SET resolved_at=?, resolution=? WHERE id=?",
+                         (now, "the user marked it done in the Plan panel", b["id"]))
+        conn.execute("UPDATE agents SET waiting_for=NULL WHERE key=? AND waiting_for=?", (key, need))
+        if not conn.execute("SELECT 1 FROM blockers WHERE agent_key=? AND resolved_at IS NULL", (key,)).fetchone():
+            conn.execute("UPDATE agents SET reported_status='working' WHERE key=? AND reported_status='blocked'", (key,))
+        store._mcp_event(conn, key, "agent_resume", "the user marked it done in the Plan panel", {"need": need}, now)
+    return True
 
 
 PLANNING_ON = ("The user turned planning on for this session in its Plan panel: send your whole step list now with "
                "agent_status_update(plan=[...]) and keep it current while you work.")
 
 
-def plan_act(conn: sqlite3.Connection, key: str, what) -> dict:
+def plan_act(conn: sqlite3.Connection, key: str, what, shown=None) -> dict:
     """The Plan panel's Start planning / Stop planning. Starting tells the agent (a Tower message, delivered once it is
     idle) to send its steps; stopping drops the list it had, and the agent learns at its next plan that it was not kept."""
     from . import messages
@@ -627,7 +647,10 @@ def plan_act(conn: sqlite3.Connection, key: str, what) -> dict:
         need = _agent_needs(conn, key)
         if not need:
             return {"ok": False, "gone": True, "text": "Nothing waits on you from the agent (a pane of this tab may still ask)."}
-        store.resume(conn, key, "the user marked it done in the Plan panel")
+        if shown is not None and shown != need:   # the agent changed it after the card was drawn: not what they saw
+            return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
+        if not done_need(conn, key, need):
+            return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
         messages._add(conn, None, "Plan panel", None, key, key, NEEDS_DONE.format(need=need[:300]), time.time())
         messages._spawn(key)
         return {"ok": True, "text": "Done: the agent hears it once it is idle."}

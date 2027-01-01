@@ -276,10 +276,10 @@ module.exports = plugin.defineWindow((ctx) => {
     pNote = answer.text || ""
     changed.Fire()
   }
-  let nNote = ""
-  async function planAct(sid, what) {
-    const answer = await act(sid, { panel: "plan", action: what })
-    nNote = answer.ok ? "" : answer.text || ""
+  const nNote = new Map()   // session -> why Done didn't take
+  async function needDone(sid, need) {
+    const answer = await act(sid, { panel: "plan", action: "done", need })
+    if (answer.ok) nNote.delete(sid); else nNote.set(sid, answer.text || "")
     changed.Fire()
   }
   function planView(sid, e) {
@@ -292,17 +292,20 @@ module.exports = plugin.defineWindow((ctx) => {
         onPress: () => planning(sid, !on) }),
     ])
     const note = pNote ? ui.text(pNote, WEAK) : null
-    // The "Needs you" pill opens this panel: say here what the session waits for, planning on or off. Done resolves
-    // the agent's blocker / waiting_for and tells it; a pane of the tab that asks is answered in that pane.
-    const need = e?.data?.needs
-    const needs = need ? ui.col(CARD, { key: "needs" }, [
+    // The "Needs you" pill opens this panel: say here what the session waits for, planning on or off. A pane of the tab
+    // that asks is answered in that pane; what the agent itself waits for has Done (clears that and tells the agent),
+    // shown as well while a pane asks. Done sends the text it showed: if the agent changed it meanwhile, nothing clears.
+    const d = e?.data ?? {}
+    const mine = d.agent_needs, pane = d.needs_pane ? d.needs : null
+    const needs = d.needs ? ui.col(CARD, { key: "needs" }, [
       ui.text("Needs you", { size: 12, weight: "semibold", color: "status-warning" }),
-      ui.text(need, BODY),
-      e.data.needs_pane ? ui.text("A pane of this tab asks: answer it there.", WEAK)
-        : ui.row(ROW, { wrap: true }, [ui.button({ key: "needsdone", text: "Done", size: "small", variant: "primary",
-            help: "What the session waits for is done: clears it and tells the agent",
-            onPress: () => planAct(sid, "done") })]),
-      nNote ? ui.text(nNote, WEAK) : null,
+      pane ? ui.text(pane, BODY) : null,
+      pane ? ui.text("A pane of this tab asks: answer it there.", WEAK) : null,
+      mine && mine !== pane ? ui.text(mine, BODY) : null,
+      mine && mine !== pane ? ui.row(ROW, { wrap: true }, [ui.button({ key: "needsdone", text: "Done", size: "small",
+        variant: "primary", help: "What the session waits for is done: clears it and tells the agent",
+        onPress: () => needDone(sid, mine) })]) : null,
+      nNote.get(sid) ? ui.text(nNote.get(sid), WEAK) : null,
     ].filter(Boolean)) : null
     if (!on) return ui.col(COL, [needs, ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
     if (!p) return ui.col(COL, [needs, ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))

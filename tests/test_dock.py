@@ -634,10 +634,17 @@ def test_done_in_the_plan_panel_clears_what_the_agent_waits_for_and_tells_it(con
     store.add_blocker(conn, "s1", "Alessio to grant the secrets", ts=2)
     s = dock.state(conn, "s1")
     assert s["needs"] == "Alessio to grant the secrets" and s["needs_pane"] is False
-    assert dock.act(conn, "s1", {"panel": "plan", "action": "done"})["ok"]
-    assert dock.state(conn, "s1")["needs"] is None and delivered == ["s1"]
+    # The agent changed it after the card was drawn: nothing clears.
+    stale = dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "an older need"})
+    assert stale["gone"] and dock.state(conn, "s1")["needs"] == "Alessio to grant the secrets" and delivered == []
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "Alessio to grant the secrets"})["ok"]
+    assert delivered == ["s1"]
     text = conn.execute("SELECT text FROM session_messages WHERE to_key='s1'").fetchone()["text"]
     assert "Alessio to grant the secrets" in text and "marked" in text
+    # Only what the card showed: the agent's waiting_for is next, and Done on it clears it.
+    assert dock.state(conn, "s1")["needs"] == "your go"
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "your go"})["ok"]
+    assert dock.state(conn, "s1")["needs"] is None
 
 
 @needs_node
@@ -654,3 +661,23 @@ def test_the_plan_panel_says_what_the_session_needs_even_with_planning_off(conn,
     body = out["panels"]["plan"]["body"]
     assert out["pills"]["needs"]["icon"] == "bell"
     assert "Alessio (Owner) to grant the two secrets" in body and "needsdone" in body and "Planning is off" in body
+    # A pane asks as well: both show, Done only for the agent's own need.
+    state.update(needs="paste the code", needs_pane=True)
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    body = json.loads(r.stdout)["panels"]["plan"]["body"]
+    assert "paste the code" in body and "answer it there" in body and "Alessio (Owner)" in body and "needsdone" in body
+    state.update(agent_needs=None)   # only the pane: no Done
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert "needsdone" not in json.loads(r.stdout)["panels"]["plan"]["body"]
+
+
+def test_done_on_a_status_only_block_leaves_the_tab_unblocked(conn, monkeypatch):
+    from agent_tower import messages
+    monkeypatch.setattr(messages, "_spawn", lambda key: None)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    store.status_update(conn, "s1", status="blocked", waiting_for="your go", ts=2)
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "your go"})["ok"]
+    row = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key='s1'").fetchone()
+    assert row["waiting_for"] is None and row["reported_status"] == "working"
