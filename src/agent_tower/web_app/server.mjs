@@ -371,11 +371,12 @@ setInterval(async () => {
 // A turn OpenCode still lists as running after its history says it ended holds the tab's messages on "Waiting to
 // send..." for good (stale-turns.mjs): every 30 s, interrupt such a turn. A turn that really runs is left alone.
 let clearing = false
+const staleTried = new Map()
 setInterval(async () => {
   if (clearing) return
   clearing = true
   try {
-    for (const { id, cleared } of await clearStaleTurns({ api, tabs: sessions, log })) {
+    for (const { id, cleared } of await clearStaleTurns({ api, tabs: sessions, tried: staleTried, log })) {
       const s = sessions.get(id)
       if (s && cleared && s.status !== "idle") { s.status = "idle"; s.pending = []; changed() }
     }

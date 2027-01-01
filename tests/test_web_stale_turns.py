@@ -31,9 +31,13 @@ const api = async (path, body) => {
   if (m) { if (!state.sticky) state.active = state.active.filter((x) => x !== m[1]); return null }
   throw new Error("unexpected " + path)
 }
-const logs = []
-const found = await clearStaleTurns({ api, tabs: new Map(Object.entries(state.tabs ?? {})), now: %(now)d, log: (l) => logs.push(l) })
-console.log(JSON.stringify({ found, calls, logs }))
+const logs = [], tried = new Map(), tabs = new Map(Object.entries(state.tabs ?? {})), rounds = []
+for (let i = 0; i < (state.rounds ?? 1); i++) {   // one call per 30 s check, sharing `tried` like server.mjs
+  const n = calls.length
+  rounds.push(await clearStaleTurns({ api, tabs, tried, now: %(now)d + i * 30000, log: (l) => logs.push(l) }))
+  if (state.next) { state.active = state.next.active; state.history = state.next.history }   // what the next check sees
+}
+console.log(JSON.stringify({ found: rounds[0], rounds, calls, logs }))
 """
 
 
@@ -46,6 +50,9 @@ def run(state):
 
 def idle(ago):
     return {"id": "msg_1", "type": "idle", "outcome": "succeeded", "time": {"created": NOW - ago}}
+
+
+TAB = {SES: {"status": "idle", "pending": []}}
 
 
 def interrupts(result):
@@ -65,13 +72,13 @@ def test_a_running_turn_is_left_alone():
     assistant = {"id": "msg_2", "type": "assistant", "time": {"created": NOW - 10 * MIN}}
     user = {"id": "msg_3", "type": "user", "time": {"created": NOW - 10 * MIN}}
     for newest in (assistant, user):   # a turn in progress, or a prompt that starts the next one
-        r = run({"active": [SES], "history": {SES: newest}})
+        r = run({"active": [SES], "history": {SES: newest}, "tabs": TAB})
         assert r["found"] == [] and interrupts(r) == []
 
 
 @needs_node
 def test_a_turn_that_just_ended_is_given_time():
-    r = run({"active": [SES], "history": {SES: idle(20_000)}})
+    r = run({"active": [SES], "history": {SES: idle(20_000)}, "tabs": TAB})
     assert r["found"] == [] and interrupts(r) == []
 
 
@@ -84,6 +91,14 @@ def test_a_turn_that_just_ended_is_given_time():
 def test_a_session_that_still_moves_or_waits_is_left_alone(tab):
     r = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "tabs": {SES: tab}})
     assert r["found"] == [] and interrupts(r) == []
+    assert r["calls"] == ["/api/session/active"]   # no history call for a tab that visibly runs or waits
+
+
+@needs_node
+def test_a_session_that_is_not_a_tab_is_left_alone():
+    # a subagent or untracked session: no record of its events, so its history alone never gets it interrupted
+    r = run({"active": [SES], "history": {SES: idle(5 * MIN)}})
+    assert r["found"] == [] and r["calls"] == ["/api/session/active"]
 
 
 @needs_node
@@ -94,19 +109,32 @@ def test_idle_sessions_cost_one_call():
 
 @needs_node
 def test_an_interrupt_that_does_not_clear_it_is_reported():
-    r = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "sticky": True})
+    r = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "tabs": TAB, "sticky": True, "rounds": 3})
     assert r["found"] == [{"id": SES, "ended": NOW - 5 * MIN, "cleared": False}]
-    assert any("still listed as running" in line for line in r["logs"])
+    assert r["rounds"][1:] == [[], []]               # tried once: not again every 30 s
+    assert len(interrupts(r)) == 1
+    assert sum("still listed as running" in line for line in r["logs"]) == 1
+
+
+@needs_node
+def test_a_later_stale_turn_of_the_same_session_is_tried_again():
+    # still listed on the same `idle` marker: not again; a newer turn that also ended stale: tried again
+    same = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "tabs": TAB, "rounds": 2,
+                "next": {"active": [SES], "history": {SES: idle(5 * MIN)}}})
+    assert [len(x) for x in same["rounds"]] == [1, 0]
+    newer = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "tabs": TAB, "rounds": 2,
+                 "next": {"active": [SES], "history": {SES: idle(2 * MIN)}}})
+    assert [len(x) for x in newer["rounds"]] == [1, 1]
 
 
 @needs_node
 def test_an_unreachable_server_changes_nothing():
-    r = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "fail": "/api/session/active"})
+    r = run({"active": [SES], "history": {SES: idle(5 * MIN)}, "tabs": TAB, "fail": "/api/session/active"})
     assert r["found"] == [] and interrupts(r) == []
 
 
 def test_the_web_app_runs_the_check():
     server = (ROOT / "src" / "agent_tower" / "web_app" / "server.mjs").read_text()
     assert 'from "./stale-turns.mjs"' in server
-    assert "clearStaleTurns({ api, tabs: sessions, log })" in server
+    assert "clearStaleTurns({ api, tabs: sessions, tried: staleTried, log })" in server
     assert "s.lastEvent = Date.now()" in server
