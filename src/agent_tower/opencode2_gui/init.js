@@ -276,6 +276,12 @@ module.exports = plugin.defineWindow((ctx) => {
     pNote = answer.text || ""
     changed.Fire()
   }
+  let nNote = ""
+  async function planAct(sid, what) {
+    const answer = await act(sid, { panel: "plan", action: what })
+    nNote = answer.ok ? "" : answer.text || ""
+    changed.Fire()
+  }
   function planView(sid, e) {
     const p = e?.data?.plan
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
@@ -286,9 +292,22 @@ module.exports = plugin.defineWindow((ctx) => {
         onPress: () => planning(sid, !on) }),
     ])
     const note = pNote ? ui.text(pNote, WEAK) : null
-    if (!on) return ui.col(COL, [ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
-    if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))
+    // The "Needs you" pill opens this panel: say here what the session waits for, planning on or off. Done resolves
+    // the agent's blocker / waiting_for and tells it; a pane of the tab that asks is answered in that pane.
+    const need = e?.data?.needs
+    const needs = need ? ui.col(CARD, { key: "needs" }, [
+      ui.text("Needs you", { size: 12, weight: "semibold", color: "status-warning" }),
+      ui.text(need, BODY),
+      e.data.needs_pane ? ui.text("A pane of this tab asks: answer it there.", WEAK)
+        : ui.row(ROW, { wrap: true }, [ui.button({ key: "needsdone", text: "Done", size: "small", variant: "primary",
+            help: "What the session waits for is done: clears it and tells the agent",
+            onPress: () => planAct(sid, "done") })]),
+      nNote ? ui.text(nNote, WEAK) : null,
+    ].filter(Boolean)) : null
+    if (!on) return ui.col(COL, [needs, ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
+    if (!p) return ui.col(COL, [needs, ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))
     return ui.col(COL, [
+      needs,
       p.objective ? ui.text(p.objective, H) : null,
       // "agent_status_update · 07:24" is how the plan was sent: a tool name means nothing to a reader.
       ui.text(`${p.done} of ${p.total} done · ${String(p.source || "").replace(/^[a-z]+(_[a-z]+)+ · /, "updated ")}`, WEAK),
