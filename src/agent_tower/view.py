@@ -150,34 +150,56 @@ _PTY_CACHE: list = [float("-inf"), None]
 SHELLS = ("bash", "sh", "zsh")
 
 
+SEPARATORS = {"&&", "||", ";", "&", "|", ";;", "(", ")"}
+WRAPPERS = {"exec", "nohup", "command", "builtin", "env", "nice", "setsid", "stdbuf", "ionice"}
+
+
 def _words(command: str) -> list[str]:
-    """The words of the command's last simple command: what runs after bash execs it (`cd x && make` runs `make`)."""
-    last = re.split(r"&&|\|\||;|\n|\|", command)[-1].strip()
+    """The words of what runs after bash execs the command's last simple command (`cd x && nohup make` runs `make`),
+    or [] when bash does not exec it: the last command is a pipeline stage, has a redirection, or runs with `&`.
+    Those stay `bash -c <command>`, which _shell_alive matches exactly."""
+    lex = shlex.shlex(command.replace("\n", " ;\n"), posix=True, punctuation_chars=";&|<>()")
+    lex.whitespace_split, lex.commenters = True, "#"
     try:
-        words = shlex.split(last)
+        tokens = list(lex)
     except ValueError:
         return []
-    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):   # FOO=1 cmd
-        words = words[1:]
-    if words[:1] == ["exec"]:
-        words = words[1:]
-    return words
+    while tokens and tokens[-1] == ";":
+        tokens.pop()
+    last, before = [], None
+    for t in tokens:
+        if t in SEPARATORS:
+            last, before = [], t
+        else:
+            last.append(t)
+    if not last or before == "|" or any(set(t) <= set("<>&") and ("<" in t or ">" in t) for t in last):
+        return []
+    while last and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", last[0]) or last[0] in WRAPPERS):
+        word = last.pop(0)
+        if word == "nice" and last[:1] == ["-n"]:
+            last = last[2:]
+        while word in ("env", "nice", "stdbuf", "ionice", "setsid") and last and last[0].startswith("-"):
+            last.pop(0)
+    return last
 
 
 def _shell_alive(task: dict, running: list[list[str]]) -> bool:
     """A shell OpenCode listed still runs: a pty process is `bash -c <the command>`, or is the command itself after
-    bash exec'd it (`python3 -m foo`, or `bash /tmp/x.sh` for `/tmp/x.sh` with a shebang). Whole commands and whole
-    words only: a substring match made `ls` match `/bin/false` and `make` match `cmake`."""
+    bash exec'd it (`python3 -m foo`; a script run by its shebang's interpreter; npm, which renames itself to one
+    string). Whole commands and whole words only: a substring match made `ls` match `/bin/false`."""
     command = (task.get("command") or "").strip()
     if not command:
         return True   # nothing to match on: trust OpenCode's list, as for subagents
     base = lambda a: [os.path.basename(a[0]), *a[1:]] if a else []
-    words = base(_words(command))
+    words = _words(command)
     for argv in running:
         if len(argv) >= 3 and os.path.basename(argv[0]) in SHELLS and argv[1] == "-c" and argv[2].strip() == command:
             return True
-        if words and (base(argv) == words
-                      or (os.path.basename(argv[0]) in SHELLS and len(argv) > 1 and base(argv[1:]) == words)):
+        if not words:
+            continue
+        if base(argv) == base(words) or " ".join(argv) == " ".join(words):
+            return True
+        if "/" in words[0] and len(argv) > 1 and argv[1:] == words:   # ./x.py or /tmp/x.sh through its shebang
             return True
     return False
 

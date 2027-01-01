@@ -224,6 +224,18 @@ def test_an_opencode_shell_matches_whole_commands_only():
     assert alive("FOO=1 exec uv run x", ["uv", "run", "x"])
     assert not alive("cd /repo && python3 -m foo", ["python3", "-m", "bar"])
     assert alive("", ["anything"])                                            # no command: trust the list
+    # What bash leaves running (checked with bash 5.2), from the review.
+    assert alive("cd x && nohup sleep 5", ["sleep", "5"])
+    assert alive("env FOO=1 nice -n 5 python3 x.py", ["python3", "x.py"])
+    assert alive("sleep 1 && sleep 5 # wait", ["sleep", "5"])
+    assert alive("sleep 1 && python3 -c 'a;b'", ["python3", "-c", "a;b"])
+    assert alive("cd x && FOO='a && b' sleep 5", ["sleep", "5"])
+    assert alive("cd /repo && npm run dev", ["npm run dev"])                  # npm renames itself
+    assert alive("cd /r && ./serve.py", ["/usr/bin/python3", "./serve.py"])   # a script through its shebang
+    assert not alive("git log | less", ["less"])                              # a pipeline stage is not exec'd
+    assert alive("git log | less", ["/usr/bin/bash", "-c", "git log | less"])
+    assert not alive("x > out.log 2>&1", ["x"])                               # a redirection: bash stays
+    assert alive("uv run x.py > out.log 2>&1", ["bash", "-c", "uv run x.py > out.log 2>&1"])
 
 
 def test_pty_commands_reads_only_children_of_opencode_pty(tmp_path):
