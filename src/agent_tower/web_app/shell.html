@@ -250,7 +250,7 @@ function card(t, i) {
       ? `<div class="need"><code>${esc(p.text)}</code><div class="btns"><button class="yes" data-req="${p.id}" data-d="once">Allow</button><button data-req="${p.id}" data-d="always">Always</button><button class="no" data-req="${p.id}" data-d="reject">Deny</button></div></div>`
       : `<div class="need">Question: ${esc(p.text)}<div class="btns"><button data-open>Answer</button></div></div>`).join("")}
     <span class="grip" title="Drag to move">⋮⋮</span>
-    ${t.status === "busy" ? '<span class="bar"></span>' : t.shells?.length ? '<span class="bar bg"></span>' : ""}`
+    ${t.status === "busy" ? '<span class="bar"></span>' : t.status === "idle" && t.shells?.length ? '<span class="bar bg"></span>' : ""}`
   el.onclick = (e) => {
     const b = e.target.closest("button")
     if (b?.dataset.speak) { e.stopPropagation(); return speakTap(Number(b.dataset.speak)) }
@@ -910,8 +910,9 @@ $("#pbar").addEventListener("click", (e) => { if (swiped) { e.stopPropagation();
 const grid = document.createElement("dialog")
 grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
-const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" || t.shells?.length ? "working" : t.status === "error" ? "long-wait"
-  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : "idle"
+// One order everywhere: needs you, working, failed, unread, a shell running on, idle.
+const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
+  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : t.shells?.length ? "working" : "idle"
 const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`

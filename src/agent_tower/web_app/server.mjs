@@ -279,33 +279,48 @@ function dropPending(s, id) {
 }
 
 // Shells still running after a turn (a watcher, a dev server) keep the tab busy: ◐ instead of ✓. OpenCode says when
-// one starts and ends; a subagent's shell counts for its tab. shells: [{id, command}] of the tab.
+// one starts and ends (every shell call, foreground too: during a turn the tab is busy anyway); a subagent's shell
+// counts for its tab. shells: [{id, command, folder}] of the tab. Shells already running when this server starts are
+// not known: OpenCode's shell list has no session to put them on.
 const parentOf = new Map()   // subagent session -> its parent
 const rootOf = (id) => { for (let i = 0; i < 20 && parentOf.has(id); i++) id = parentOf.get(id); return id }
-function onShell(ev, d) {
-  const s = sessions.get(rootOf(d.sessionID)), sh = d.shell ?? {}
-  if (!s || !sh.id) return
+async function onShell(ev, d, tries = 0) {
+  const sh = d.shell ?? {}
+  if (!sh.id) return
+  const s = sessions.get(rootOf(d.sessionID))
+  if (!s) {
+    // A subagent created before this server started: ask for its parent once (and its parent's, for a nested one).
+    if (tries > 3) return
+    try {
+      const info = (await api(`/api/session/${rootOf(d.sessionID)}`)).data
+      if (!info?.parentID) return
+      parentOf.set(info.id, info.parentID)
+    } catch { return }
+    return onShell(ev, d, tries + 1)
+  }
   s.shells = (s.shells ?? []).filter((x) => x.id !== sh.id)
   if (ev.type === "session.shell.started" && sh.status !== "exited") {
     s.shells.push({ id: sh.id, command: String(sh.command ?? "").replace(/\s+/g, " ").slice(0, 120), folder: s.folder })
   }
   changed()
 }
-// A missed "ended" (a killed server, a dropped event stream) must not leave a tab busy for good: every 30 s, keep only
-// the shells OpenCode still lists as running (GET /api/shell lists running ones per folder).
+// A missed "ended" (a dropped event stream) must not leave a tab busy for good: every 30 s, drop the shells OpenCode
+// no longer lists as running (GET /api/shell lists the running ones of a folder). Only shells known before the check
+// started: one whose "started" arrives meanwhile is not in the list yet. A folder that fails keeps its shells.
 setInterval(async () => {
-  const folders = new Set([...sessions.values()].flatMap((s) => (s.shells ?? []).map((x) => x.folder ?? s.folder)))
+  const known = new Set(), folders = new Set()
+  for (const s of sessions.values()) for (const x of s.shells ?? []) { known.add(x.id); folders.add(x.folder ?? s.folder) }
   if (!folders.size) return
-  const running = new Set()
+  const running = new Set(), failed = new Set()
   for (const folder of folders) {
     try {
-      const list = await api(`/api/shell?location=${encodeURIComponent(folder ?? "")}`)
-      for (const x of list.data ?? list ?? []) if (x?.id) running.add(x.id)
-    } catch { return }   // OpenCode not answering: keep what we have
+      const list = await api(`/api/shell?location%5Bdirectory%5D=${encodeURIComponent(folder ?? WORK)}`)
+      for (const x of list?.data ?? list ?? []) if (x?.id) running.add(x.id)
+    } catch { failed.add(folder) }
   }
   let dropped = false
   for (const s of sessions.values()) {
-    const keep = (s.shells ?? []).filter((x) => running.has(x.id))
+    const keep = (s.shells ?? []).filter((x) => !known.has(x.id) || running.has(x.id) || failed.has(x.folder ?? s.folder))
     if (keep.length !== (s.shells ?? []).length) { s.shells = keep; dropped = true }
   }
   if (dropped) changed()
@@ -319,7 +334,8 @@ function onEvent(ev) {
     upsert({ id, title: d.title, location: d.location, parentID: d.parentID }); return changed()
   }
   if (!id) return
-  if (ev.type === "session.shell.started" || ev.type === "session.shell.ended") return onShell(ev, d)
+  if (ev.type === "session.shell.started" || ev.type === "session.shell.ended") { onShell(ev, d); return }
+  if (ev.type === "session.deleted") parentOf.delete(id)
   const s = sessions.get(id)
   if (!s) { if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id); return }
   switch (ev.type) {
@@ -346,7 +362,7 @@ function onEvent(ev) {
     case "form.created": addPending(s, { kind: "question", id: d.id ?? d.formID, text: formText(d) }); break
     case "form.replied": case "form.cancelled": dropPending(s, d.id ?? d.formID); break
     case "session.renamed": case "session.metadata.updated": refresh(id); return
-    case "session.archived": case "session.deleted": s.archived = true; break
+    case "session.archived": case "session.deleted": s.archived = true; s.shells = []; break
     default: return
   }
   s.updated = Date.now()
