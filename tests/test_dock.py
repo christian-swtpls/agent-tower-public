@@ -621,3 +621,36 @@ def test_score_line_per_range():
     assert one["to"] - one["from"] == 3600 and one["values"][0] == 20 and one["values"][-1] == 30
     assert six["values"][0] == 5 and six["values"][-1] == 30
     assert week["values"][0] == 5 and week["to"] % 1800 == 0
+
+
+def test_done_in_the_plan_panel_clears_what_the_agent_waits_for_and_tells_it(conn, monkeypatch):
+    """The "Needs you" pill opens the Plan panel; its Done resolves the blocker, clears waiting_for, tells the agent."""
+    from agent_tower import messages
+    delivered = []
+    monkeypatch.setattr(messages, "_spawn", delivered.append)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done"})["gone"]   # nothing waits
+    conn.execute("UPDATE agents SET waiting_for='your go' WHERE key='s1'")
+    store.add_blocker(conn, "s1", "Alessio to grant the secrets", ts=2)
+    s = dock.state(conn, "s1")
+    assert s["needs"] == "Alessio to grant the secrets" and s["needs_pane"] is False
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done"})["ok"]
+    assert dock.state(conn, "s1")["needs"] is None and delivered == ["s1"]
+    text = conn.execute("SELECT text FROM session_messages WHERE to_key='s1'").fetchone()["text"]
+    assert "Alessio to grant the secrets" in text and "marked" in text
+
+
+@needs_node
+def test_the_plan_panel_says_what_the_session_needs_even_with_planning_off(conn, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_PLANNING", "0")
+    store.ingest_hook(conn, hook("SessionStart", "ses_abc"), ts=1)
+    conn.execute("UPDATE agents SET waiting_for='Alessio (Owner) to grant the two secrets' WHERE key='ses_abc'")
+    state = dock.state(conn, "ses_abc")
+    assert state["planning"] is False
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    body = out["panels"]["plan"]["body"]
+    assert out["pills"]["needs"]["icon"] == "bell"
+    assert "Alessio (Owner) to grant the two secrets" in body and "needsdone" in body and "Planning is off" in body

@@ -32,7 +32,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import drafts, plan, questions, tabs
+from . import drafts, plan, questions, store, tabs
 
 SEEN_S = 15                   # a page that asked this recently shows the panels itself (window_bar.dock_shown)
 PANE = re.compile(r"%[0-9]{1,6}")
@@ -99,16 +99,21 @@ def _pane(conn: sqlite3.Connection, key: str) -> str | None:
     return a["tmux_pane"] if a and not a["ended_at"] and a["tmux_pane"] and PANE.fullmatch(a["tmux_pane"]) else None
 
 
+def _agent_needs(conn: sqlite3.Connection, key: str) -> str | None:
+    """What the agent itself said it waits for: its open blocker, else its waiting_for."""
+    a = conn.execute("SELECT waiting_for FROM agents WHERE key=?", (key,)).fetchone()
+    b = conn.execute("SELECT description FROM blockers WHERE agent_key=? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1",
+                     (key,)).fetchone()
+    return (b["description"] if b else None) or (a["waiting_for"] if a else None) or None
+
+
 def _needs(conn: sqlite3.Connection, key: str, asking: dict) -> str | None:
     """What the session waits for from the user: a pane of its tab that asks (@needs_you: a staged command, a sign-in),
     else its blocker, else what it said it waits for."""
     for text in asking.values():
         if text:
             return text
-    a = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key=?", (key,)).fetchone()
-    b = conn.execute("SELECT description FROM blockers WHERE agent_key=? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1",
-                     (key,)).fetchone()
-    return (b["description"] if b else None) or (a["waiting_for"] if a else None) or None
+    return _agent_needs(conn, key)
 
 
 def _signin(pane: str, raw: str) -> dict | None:
@@ -533,7 +538,8 @@ def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     asking, signins, mirrors = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
-           "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
+           "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking),
+           "needs_pane": any(asking.values()), "signins": signins,
            "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors,
            "browse": _browse(home)}
     # The page redraws only when this changes.
@@ -601,6 +607,10 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     return {"ok": True, "text": "Code sent, checking…"}
 
 
+NEEDS_DONE = ("The user marked what you waited for as done in the Plan panel (\"{need}\"): your blocker is resolved and "
+              "waiting_for cleared. Carry on, or ask them if something is still missing.")
+
+
 PLANNING_ON = ("The user turned planning on for this session in its Plan panel: send your whole step list now with "
                "agent_status_update(plan=[...]) and keep it current while you work.")
 
@@ -609,10 +619,18 @@ def plan_act(conn: sqlite3.Connection, key: str, what) -> dict:
     """The Plan panel's Start planning / Stop planning. Starting tells the agent (a Tower message, delivered once it is
     idle) to send its steps; stopping drops the list it had, and the agent learns at its next plan that it was not kept."""
     from . import messages
-    if what not in ("start", "stop"):
+    if what not in ("start", "stop", "done"):
         return {"ok": False, "text": "Unknown action."}
     if not conn.execute("SELECT 1 FROM agents WHERE key=?", (key,)).fetchone():
         return {"ok": False, "text": "Unknown session."}
+    if what == "done":   # the "Needs you" card: what the agent waited for is done; the agent hears it
+        need = _agent_needs(conn, key)
+        if not need:
+            return {"ok": False, "gone": True, "text": "Nothing waits on you from the agent (a pane of this tab may still ask)."}
+        store.resume(conn, key, "the user marked it done in the Plan panel")
+        messages._add(conn, None, "Plan panel", None, key, key, NEEDS_DONE.format(need=need[:300]), time.time())
+        messages._spawn(key)
+        return {"ok": True, "text": "Done: the agent hears it once it is idle."}
     on = what == "start"
     plan.set_planning(conn, key, on)
     if not on:
