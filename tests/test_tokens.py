@@ -118,6 +118,7 @@ def test_the_database_is_not_locked_while_a_transcript_is_parsed(conn, cfg, tmp_
 def test_recent_sessions(conn, tmp_path, monkeypatch):
     with opencode(tmp_path) as db:
         db.execute("INSERT INTO session VALUES ('ses_old', NULL, '/work', 'Archived', 9000, 9000)")
+        db.execute("INSERT INTO session VALUES ('ses_patrol', NULL, '/work', '◷ slack-actions', 9500000, NULL)")
     path = transcript(tmp_path)
     path.write_text(reply("a", 5))
     tokens.scan(conn, tmp_path)

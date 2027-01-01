@@ -150,7 +150,9 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
     for s in opencode:
         if s["archived"] and not (found.get(s["id"]) or {}).get("tab"):
             found.pop(s["id"], None)            # archived: the Resume list has it no more
-    for s in [s for s in opencode if not s["parent_id"] and not s["archived"]][:limit]:
+    # patrol runs have no tmux tab in the web app, so they only show up here: their title starts with the clock too
+    for s in [s for s in opencode if not s["parent_id"] and not s["archived"]
+              and not str(s["title"] or "").startswith(CLOCKS)][:limit]:
         if s["id"] not in found:
             found[s["id"]] = {"id": s["id"], "tool": "opencode", "at": s["updated"], "tab": None, "window": None,
                               "name": s["title"], "body": ""}
