@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watchFile, 
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { clearStaleTurns } from "./stale-turns.mjs"
+import { byTab, daguRuns, live, running, servers } from "./elsewhere.mjs"
 
 const need = (name) => { const v = process.env[name]; if (!v) { console.error(`${name} is not set: start this with \`agent-tower web serve\``); process.exit(2) } return v }
 const PORT = Number(process.env.AGENT_TOWER_WEB_PORT ?? 47900)
@@ -368,6 +369,49 @@ setInterval(async () => {
   }
   if (dropped) changed()
 }, 30000)
+// Work this server does not see (elsewhere.mjs): the turns and subagents of tabs that run on their own terminal
+// tab's OpenCode server, and the Dagu runs beside each session. Every 5 s: s.elsewhere = {busy, subagents}, s.dagu.
+const DAGU_DB = process.env.AGENT_TOWER_DAGU_DB
+  ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "agent-tower/dagu.db")
+const sqlite = await import("node:sqlite").catch(() => null)   // node 22.5+; without it no Dagu on the cards
+const getElsewhere = async (server, path) => {
+  const r = await fetch(server.url + path, { headers: { authorization: "Basic " + Buffer.from(`opencode:${server.password}`).toString("base64") },
+    signal: AbortSignal.timeout(3000) })
+  if (!r.ok) throw new Error(`${path}: ${r.status}`)
+  return r.json()
+}
+function readDagu() {
+  if (!sqlite || !existsSync(DAGU_DB)) return new Map()
+  let db
+  try {
+    db = new sqlite.DatabaseSync(DAGU_DB, { readOnly: true })
+    return daguRuns(db.prepare("SELECT session_key, dag, state FROM dagu_panels WHERE closed_at IS NULL").all())
+  } catch { return new Map() } finally { try { db?.close() } catch { /* not opened */ } }
+}
+let looking = false
+setInterval(async () => {
+  if (looking || !ocPid) return   // before its own server runs, it would count itself as one of the others
+  looking = true
+  try {
+    const active = await live(await running(servers({ db: DB, self: ocPid }), getElsewhere),
+      (id) => api(`/api/session/${id}/message?limit=1`))   // the same database: this server reads their history too
+    const found = await byTab(active, sessions, tabOf)
+    const dagu = readDagu()
+    let moved = false
+    for (const s of sessions.values()) {
+      const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null }
+      if (JSON.stringify(next.elsewhere) !== JSON.stringify(s.elsewhere ?? null) || JSON.stringify(next.dagu) !== JSON.stringify(s.dagu ?? null)) {
+        if (s.elsewhere?.busy && !next.elsewhere?.busy) {   // its turn ended there: unread, with what it last said
+          s.done = s.updated = Date.now(); s.last = null
+          lastFromHistory(s.id); usage(s.id)
+        }
+        Object.assign(s, next)
+        moved = true
+      }
+    }
+    if (moved) changed()
+  } catch (e) { log("work elsewhere:", e.message) } finally { looking = false }
+}, 5000)
 // A turn OpenCode still lists as running after its history says it ended holds the tab's messages on "Waiting to
 // send..." for good (stale-turns.mjs): every 30 s, interrupt such a turn. A turn that really runs is left alone.
 let clearing = false

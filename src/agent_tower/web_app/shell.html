@@ -231,26 +231,31 @@ const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></s
 //   working   pulses: a turn runs
 //   long-wait still: the turn failed
 //   unread    still: it finished a turn you haven't looked at
-//   working   pulses: the turn is over, a shell or subagent it started runs on and will wake it
+//   working   pulses: the turn is over, a shell, subagent or Dagu run it started runs on and will wake it
+//             (also a turn or subagent running in its terminal tab's own OpenCode server: elsewhere.mjs)
 //   idle      still: nothing new; it waits for your next prompt
 // A failure or an unread answer wins over a shell running on: a dev server or `tail -f` never ends, and would hide
 // them for good. Once read, the tab pulses again.
 const onScreen = (id) => id === shown && !chromeOn && !document.body.classList.contains("control-mode")
 function tabState(t) {
   if (t.pending?.length) return "needs"
-  if (t.status === "busy") return "working"
+  if (t.status === "busy" || t.elsewhere?.busy) return "working"
   if (t.status === "error") return "long-wait"
   if (t.done && !onScreen(t.id) && t.done > (seen[t.id] || 0)) return "unread"
-  return t.shells?.length || t.subagents?.length ? "working" : "idle"
+  return t.shells?.length || t.subagents?.length || t.elsewhere?.subagents?.length || t.dagu?.length ? "working" : "idle"
 }
 function activity(t) {
   const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
   if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
-  const n = t.shells?.length || 0, m = t.subagents?.length || 0   // the turn ended, work it started runs on
+  // Its turn runs in its terminal tab's own server: this server gets none of its events, so `last` would be old news.
+  if (t.elsewhere?.busy) return `<div class="act busy">● working in its terminal tab</div>`
+  // The turn ended, work it started runs on: shells, subagents (here or in its terminal tab's server), Dagu runs.
+  const n = t.shells?.length || 0, m = (t.subagents?.length || 0) + (t.elsewhere?.subagents?.length || 0), d = t.dagu?.length || 0
   if (n) return `<div class="act busy">◐ ${n === 1 ? "1 shell" : `${n} shells`} running · ${esc(t.shells[0].command)}</div>`
   if (m) return `<div class="act busy">◐ ${m === 1 ? "a subagent" : `${m} subagents`} running</div>`
+  if (d) return `<div class="act busy">◐ Dagu: ${esc(t.dagu.map((r) => r.name).join(", "))} ${t.dagu.some((r) => r.state === "running") ? "running" : "queued"}</div>`
   return last ? `<div class="act">✓ ${ago(t.last?.at || t.updated)} · ${esc(last)}</div>` : `<div class="act">${esc(short(t.folder))}</div>`
 }
 
