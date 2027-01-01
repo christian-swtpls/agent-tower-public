@@ -302,6 +302,8 @@ def switch(ref: str) -> int:
     staging.rename(LIVE)
     shutil.rmtree(BASE / "image-view", ignore_errors=True)
     REF_FILE.write_text(f"{ref}\n")
+    if "web-app" in services and (work := web_work()):
+        log(f"restarting the web app ends: {'; '.join(work)}")
     for service in services:
         restart(service)
     shown = git("describe", "--tags", "--exact-match", check=False) if ref == "latest" else ""
@@ -376,6 +378,88 @@ def running_commit() -> str:
     return image_id().rsplit("-", 1)[-1]   # the image's id ends in the commit it was built from
 
 
+HELD_SINCE = BASE / "auto-held-since"
+HOLD_MAX_S = 24 * 3600
+SHELLS = ("bash", "sh", "zsh", "fish")
+
+
+def _argv(proc: Path, pid: str) -> list[str]:
+    try:
+        return [a.decode(errors="replace") for a in (proc / pid / "cmdline").read_bytes().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def _ppid(proc: Path, pid: str) -> str:
+    try:
+        text = (proc / pid / "stat").read_text()
+        return text[text.rindex(")") + 2:].split()[1]
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def web_work(proc: str = "/proc", db: Path | None = None, now: float | None = None) -> list[str]:
+    """What a restart of the web app would kill: its OpenCode server is its child and goes with it, and so do the
+    shells under that server's opencode-pty (a watcher, a dev server) and any turn running in a web tab. Interactive
+    terminals (a shell with no command) don't count: they are always there."""
+    root, out = Path(proc), []
+    try:
+        pids = [p.name for p in root.iterdir() if p.name.isdigit()]
+    except OSError:
+        return []
+    argv = {p: _argv(root, p) for p in pids}
+    parent = {p: _ppid(root, p) for p in pids}
+    web = {p for p, a in argv.items() if any(x.endswith("web_app/server.mjs") for x in a)}
+    servers = {p for p, a in argv.items() if parent[p] in web and a and Path(a[0]).name.startswith("opencode")}
+    ptys = {p for p, a in argv.items() if parent[p] in servers and a and Path(a[0]).name == "opencode-pty"}
+    def interactive(a: list[str]) -> bool:   # `bash`, `-bash`, `bash -l -i`: a terminal, not a command
+        return Path(a[0]).name.lstrip("-") in SHELLS and all(x.startswith("-") and x != "-c" for x in a[1:])
+    for p, a in argv.items():
+        if parent[p] in ptys and a and not interactive(a):
+            out.append("shell: " + " ".join(a)[:80])
+    db = BASE / "tower.db" if db is None else db
+    if servers and db.exists():
+        import sqlite3
+        now = time.time() if now is None else now
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            # Web tabs only: OpenCode tabs in a tmux pane have their own server, which the restart leaves alone.
+            # A subagent counts with its parent's tab. 'waiting' (a permission prompt, a question) dies as well.
+            rows = conn.execute(
+                "SELECT a.title FROM agents a LEFT JOIN agents p ON p.key = a.parent_key "
+                "WHERE a.session_id LIKE 'ses_%' AND a.ended_at IS NULL AND a.status IN ('working', 'waiting') "
+                "AND a.last_activity_at > ? AND a.tmux_pane IS NULL AND (a.parent_key IS NULL OR p.tmux_pane IS NULL)",
+                (now - 1800,)).fetchall()
+            conn.close()
+        except Exception:
+            rows = []
+        out += [f"turn: {r[0] or 'an OpenCode tab'}" for r in rows]
+    return out
+
+
+def held(commit: str, now: float) -> bool:
+    """--auto waits while the web app's restart would kill running work; after HOLD_MAX_S it goes ahead anyway.
+    Only --auto following a ref holds: a manual switch, and the entrypoint's TOWER_REF loop, go ahead."""
+    if not changed_files(running_commit(), commit, *WEB_APP_FILES):
+        HELD_SINCE.unlink(missing_ok=True)
+        return False
+    work = web_work(now=now)
+    if not work:
+        HELD_SINCE.unlink(missing_ok=True)
+        return False
+    since = HELD_SINCE.stat().st_mtime if HELD_SINCE.exists() else now
+    if now - since >= HOLD_MAX_S:
+        log(f"held for {round((now - since) / 3600)} h; updating anyway, this ends: {'; '.join(work)}")
+        HELD_SINCE.unlink(missing_ok=True)
+        return False
+    if not HELD_SINCE.exists():
+        HELD_SINCE.parent.mkdir(parents=True, exist_ok=True)
+        HELD_SINCE.touch()
+        os.utime(HELD_SINCE, (now, now))
+    log(f"update held: it restarts the web app, which would end {'; '.join(work)}. Tries again within the hour.")
+    return True
+
+
 def auto(now: float | None = None) -> int:
     """Switch to the followed ref when it points somewhere new; checks at most every AUTO_EVERY_S."""
     ref = followed()
@@ -390,6 +474,9 @@ def auto(now: float | None = None) -> int:
         log(str(error))
         return 1
     if commit == running_commit():
+        HELD_SINCE.unlink(missing_ok=True)
+        return 0
+    if held(commit, now):
         return 0
     return switch(ref)
 
