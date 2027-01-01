@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -110,23 +112,28 @@ def child_shells(pid: int | None) -> int | None:
     return n
 
 
-def pty_commands() -> list[list[str]] | None:
-    """argv of every live process directly under an opencode-pty daemon (OpenCode's shells); None without /proc."""
-    out = []
+def pty_commands(proc: str = "/proc") -> list[list[str]] | None:
+    """argv of every live process directly under an opencode-pty daemon (OpenCode's shells); None without /proc.
+    Read at most once a second: a refresh asks for every idle OpenCode session."""
+    now = time.monotonic()
+    if proc == "/proc" and _PTY_CACHE[0] > now - 1:
+        return _PTY_CACHE[1]
+    out: list[list[str]] | None = []
     try:
-        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
-        return None
+        out = None
+        pids = []
     for p in pids:
         try:
-            with open(f"/proc/{p}/comm") as f:
+            with open(f"{proc}/{p}/comm") as f:
                 if f.read().strip() != "opencode-pty":
                     continue
-            for tid in os.listdir(f"/proc/{p}/task"):
-                with open(f"/proc/{p}/task/{tid}/children") as f:
+            for tid in os.listdir(f"{proc}/{p}/task"):
+                with open(f"{proc}/{p}/task/{tid}/children") as f:
                     for c in f.read().split():
                         try:
-                            with open(f"/proc/{c}/cmdline", "rb") as g:
+                            with open(f"{proc}/{c}/cmdline", "rb") as g:
                                 argv = [a.decode(errors="replace") for a in g.read().split(b"\0") if a]
                         except OSError:
                             continue
@@ -134,19 +141,65 @@ def pty_commands() -> list[list[str]] | None:
                             out.append(argv)
         except OSError:
             continue
+    if proc == "/proc":
+        _PTY_CACHE[:] = [now, out]
     return out
 
 
+_PTY_CACHE: list = [float("-inf"), None]
+SHELLS = ("bash", "sh", "zsh")
+
+
+SEPARATORS = {"&&", "||", ";", "&", "|", ";;", "(", ")"}
+WRAPPERS = {"exec", "nohup", "command", "builtin", "env", "nice", "setsid", "stdbuf", "ionice"}
+
+
+def _words(command: str) -> list[str]:
+    """The words of what runs after bash execs the command's last simple command (`cd x && nohup make` runs `make`),
+    or [] when bash does not exec it: the last command is a pipeline stage, has a redirection, or runs with `&`.
+    Those stay `bash -c <command>`, which _shell_alive matches exactly."""
+    lex = shlex.shlex(command.replace("\n", " ;\n"), posix=True, punctuation_chars=";&|<>()")
+    lex.whitespace_split, lex.commenters = True, "#"
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return []
+    while tokens and tokens[-1] == ";":
+        tokens.pop()
+    last, before = [], None
+    for t in tokens:
+        if t in SEPARATORS:
+            last, before = [], t
+        else:
+            last.append(t)
+    if not last or before == "|" or any(set(t) <= set("<>&") and ("<" in t or ">" in t) for t in last):
+        return []
+    while last and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", last[0]) or last[0] in WRAPPERS):
+        word = last.pop(0)
+        if word == "nice" and last[:1] == ["-n"]:
+            last = last[2:]
+        while word in ("env", "nice", "stdbuf", "ionice", "setsid") and last and last[0].startswith("-"):
+            last.pop(0)
+    return last
+
+
 def _shell_alive(task: dict, running: list[list[str]]) -> bool:
-    """A shell OpenCode listed still runs: its command is in a pty process's command line (`bash -c <command>`), or
-    that process is the command itself after an exec (`/tmp/x.sh` runs as `bash /tmp/x.sh`)."""
+    """A shell OpenCode listed still runs: a pty process is `bash -c <the command>`, or is the command itself after
+    bash exec'd it (`python3 -m foo`; a script run by its shebang's interpreter; npm, which renames itself to one
+    string). Whole commands and whole words only: a substring match made `ls` match `/bin/false`."""
     command = (task.get("command") or "").strip()
     if not command:
         return True   # nothing to match on: trust OpenCode's list, as for subagents
-    head = command.splitlines()[0].strip()
+    base = lambda a: [os.path.basename(a[0]), *a[1:]] if a else []
+    words = _words(command)
     for argv in running:
-        line = " ".join(argv)
-        if head in line or any(len(a) > 3 and not a.startswith("-") and a in command for a in argv[1:]):
+        if len(argv) >= 3 and os.path.basename(argv[0]) in SHELLS and argv[1] == "-c" and argv[2].strip() == command:
+            return True
+        if not words:
+            continue
+        if base(argv) == base(words) or " ".join(argv) == " ".join(words):
+            return True
+        if "/" in words[0] and len(argv) > 1 and argv[1:] == words:   # ./x.py or /tmp/x.sh through its shebang
             return True
     return False
 
