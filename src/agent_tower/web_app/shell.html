@@ -41,6 +41,7 @@
   .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
   .card .bar { position:absolute; left:10px; right:10px; bottom:2px; height:3px; border-radius:2px; background:var(--busy); animation:work 1.6s ease-in-out infinite }
   .card.done-dot::after { content:""; position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%; background:var(--done) }
+  .card .bar.bg { background:#5cc46a66; animation-duration:2.8s }   /* only a shell runs on: slower and dimmer than a turn */
   @keyframes work { 0% { opacity:.35 } 50% { opacity:1 } 100% { opacity:.35 } }
   .need { margin-top:7px; padding:7px; border-radius:8px; background:#3d3420; color:#f6e7bf; font-size:12.5px; white-space:normal }
   .card.on .need { background:#f7e7b5; color:#4a3500 }
@@ -229,6 +230,8 @@ function activity(t) {
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
   if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
+  const n = t.shells?.length || 0   // the turn ended, a shell it started runs on
+  if (n) return `<div class="act busy">◐ ${n === 1 ? "1 shell" : `${n} shells`} running · ${esc(t.shells[0].command)}</div>`
   return last ? `<div class="act">✓ ${ago(t.last?.at || t.updated)} · ${esc(last)}</div>` : `<div class="act">${esc(short(t.folder))}</div>`
 }
 
@@ -247,7 +250,7 @@ function card(t, i) {
       ? `<div class="need"><code>${esc(p.text)}</code><div class="btns"><button class="yes" data-req="${p.id}" data-d="once">Allow</button><button data-req="${p.id}" data-d="always">Always</button><button class="no" data-req="${p.id}" data-d="reject">Deny</button></div></div>`
       : `<div class="need">Question: ${esc(p.text)}<div class="btns"><button data-open>Answer</button></div></div>`).join("")}
     <span class="grip" title="Drag to move">⋮⋮</span>
-    ${t.status === "busy" ? '<span class="bar"></span>' : ""}`
+    ${t.status === "busy" ? '<span class="bar"></span>' : t.status === "idle" && t.shells?.length ? '<span class="bar bg"></span>' : ""}`
   el.onclick = (e) => {
     const b = e.target.closest("button")
     if (b?.dataset.speak) { e.stopPropagation(); return speakTap(Number(b.dataset.speak)) }
@@ -347,7 +350,7 @@ function drawPhoneBar(cur, needs, s) {
     const last = cur.last ? (cur.last.kind === "tool" ? `>_ ${cur.last.tool}: ${cur.last.text}` : cur.last.text) : ""
     doing.textContent = cur.status === "busy" ? (last || "Working") : (last || "Idle")
     const unseen = cur.done && cur.done > (seen[cur.id] || 0) && cur.status === "idle"
-    dot.dataset.state = unseen ? "unread" : DOT[cur.status] || "idle"
+    dot.dataset.state = unseen ? "unread" : cur.status === "idle" && cur.shells?.length ? "working" : DOT[cur.status] || "idle"
   } else { name.textContent = "Tower control"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
   const level = (v) => v >= 90 ? "high" : v >= 75 ? "raised" : ""
   for (const bar of document.querySelectorAll("#pb-meter .pb-meter-bar")) {
@@ -922,8 +925,9 @@ $("#pbar").addEventListener("click", (e) => { if (swiped) { e.stopPropagation();
 const grid = document.createElement("dialog")
 grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
+// One order everywhere: needs you, working, failed, unread, a shell running on, idle.
 const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
-  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : "idle"
+  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : t.status === "idle" && t.shells?.length ? "working" : "idle"
 const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
