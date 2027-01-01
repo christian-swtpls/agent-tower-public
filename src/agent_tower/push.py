@@ -402,6 +402,8 @@ def notify(conn, home: Path, body: str, *, title: str | None = None, session_key
         _record(conn, session_key, kind, body, now, f"skipped: {reason}")
         return {"ok": False, "sent": 0, "reason": f"skipped: {reason}"}
     page, url = url, "/"
+    if not page and where.get("page"):   # a session in a web tower's tab (web_tabs.py): its tab there
+        page = where["page"] + (f"&panel={urllib.parse.quote(panel)}" if panel else "")
     if where.get("session"):
         url = "/?arg=" + urllib.parse.quote(where["session"])
     if where.get("window"):
@@ -465,6 +467,11 @@ def tab_of(conn, session_key: str) -> dict:
         parts = line.split("\t")
         if len(parts) == 3:
             out = {"session": parts[0].split("__", 1)[0], "window": parts[1], "name": parts[2]}
+    else:
+        from . import web_tabs
+        page = web_tabs.page_for(session_key)
+        if page:
+            out["page"] = page
     if not out.get("name"):
         out["name"] = row["title"] or (Path(row["project_path"]).name if row["project_path"] else None) \
             or (row["current"] or "")[:60] or session_key[:8]
@@ -643,7 +650,8 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
                      " ON CONFLICT(session_key) DO UPDATE SET until=excluded.until", (key, now + MUTE_S))
         return {"ok": True, "text": f"No notifications from {row['title']} for {MUTE_S / 3600:.0f} h."}
     a = conn.execute("SELECT * FROM agents WHERE key=?", (key,)).fetchone()
-    pane = a["tmux_pane"] if a is not None else None
+    from . import web_tabs
+    pane = (a["tmux_pane"] or web_tabs.pane_for(a["session_id"])) if a is not None else None
     if a is None or a["ended_at"] or not pane:
         return {"ok": False, "text": f"{row['title']}: the session is gone."}
     if action.startswith("say:"):
@@ -658,6 +666,12 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
     if now - row["ts"] > BUTTON_FRESH_S or a["status"] != "waiting" or _moved_on(conn, key, row["ts"]) \
             or asked is None:
         return {"ok": False, "text": f"{row['title']}: that prompt is no longer open. Nothing was answered."}
+    if web_tabs.is_web(pane):   # no screen to read: OpenCode's API says what is open and takes the answer
+        if not _use(conn, push_id, row["buttons"], offered):
+            return {"ok": False, "text": "That button was already used."}
+        if web_tabs.answer_permission(a["session_id"], action == "allow") is None:
+            return {"ok": False, "text": f"{row['title']}: that prompt is no longer open. Nothing was answered."}
+        return {"ok": True, "text": f"{row['title']}: {'allowed' if action == 'allow' else 'denied'}."}
     if _tmux("display", "-p", "-t", pane, "#{pane_current_command}") in OPENCODE_COMMANDS:
         return _press_opencode(conn, push_id, row, offered, pane, action, asked)
     screen = _tmux("capture-pane", "-p", "-t", pane)

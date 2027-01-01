@@ -134,7 +134,16 @@ def calling_session(conn) -> str | None:
     from .store import find_session_by_pid
 
     pid = claude_pid()
-    return find_session_by_pid(conn, pid) if pid else os.environ.get("CODEX_THREAD_ID")
+    if pid:
+        return find_session_by_pid(conn, pid)
+    # OpenCode's shell tool says whose command it is: a web tab has no pane to find it by (web_tabs.py).
+    opencode = os.environ.get("OPENCODE_SESSION_ID") or ""
+    if opencode.startswith("ses_"):
+        row = conn.execute("SELECT key FROM agents WHERE session_id=? AND ended_at IS NULL ORDER BY last_hook_at DESC"
+                           " LIMIT 1", (opencode,)).fetchone()
+        if row:
+            return row["key"]
+    return os.environ.get("CODEX_THREAD_ID")
 
 
 def git_branch(cwd: str | None) -> str | None:

@@ -151,6 +151,12 @@ drafts, open a tab, notify you. Tower control → **MCP** has the token, a confi
 switches, and the recent calls: [docs/remote-mcp.md](docs/remote-mcp.md). From claude.ai and the Claude phone app:
 `./tower-install public work on` ([docs/install.md](docs/install.md#public-mcp-for-claude)).
 
+## The web app
+
+The tower as one page of OpenCode tabs, no tmux: a card sidebar, the shared Chrome, Patrols, Tower control, the tab
+menu and New tab, pushes, and the phone layout. Tower control → Start page: **Web app** (or `agent-tower web on`) makes
+the address open it at `/web/`; the terminal tower stays at `/?terminal`: [docs/web.md](docs/web.md).
+
 ## Dagu workflows
 
 With a workflow file for [Dagu](https://github.com/dagucloud/dagu) (in the image, idle until there is one), an agent starts a prepared workflow and the user

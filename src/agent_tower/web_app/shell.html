@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>web · Agent Tower</title>
+<!-- As the tower's page (window_bar.py): its logo as the favicon and home-screen icon, its theme colour. -->
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#080808">
+<link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="tower-assets/icons.css">
+<link rel="stylesheet" href="tower-assets/tower-control.css">
+<link rel="stylesheet" href="tower-assets/phone-bar.css">
+<link rel="stylesheet" href="tower-assets/menu.css">
+<style>
+  :root { --side:#080808; --card:#161616; --card-line:#242424; --fg:#e8e8e8; --dim:#8f8f8f; --on:#d8f0a2; --on-fg:#1d2410;
+          --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#2c2c2c; --radius:12px; --w:256px }
+  * { box-sizing:border-box }
+  html,body { margin:0; height:100%; background:#080808; color:var(--fg); font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden }
+  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0 }
+  #side { position:absolute; left:0; top:0; bottom:0; width:var(--w); background:var(--side); display:flex; flex-direction:column;
+          z-index:5; transition:transform .18s }
+  #head { display:flex; align-items:center; gap:10px; padding:8px 8px 6px }
+  #logo { position:relative; width:46px; height:38px; border-radius:var(--radius); background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
+  #sys { flex:1; display:flex; justify-content:space-around; font:600 11px/1.15 ui-monospace,monospace; color:#bdbdbd; text-align:center }
+  #sys b { display:block; font-weight:600 }
+  #list { flex:1; overflow-y:auto; padding:2px 8px 8px; display:flex; flex-direction:column; gap:7px; scrollbar-width:thin }
+  .card { position:relative; display:block; width:100%; text-align:left; background:var(--card); border:1px solid var(--card-line);
+          border-radius:var(--radius); padding:8px 26px 9px 11px; overflow:hidden }
+  .card:hover { border-color:#3a3a3a }
+  .card.on { background:var(--on); color:var(--on-fg); border-color:var(--on) }
+  .card.on .sub, .card.on .act { color:#3c4a22 }
+  .card .stripe { position:absolute; left:0; top:0; bottom:0; width:4px }
+  .card .t { display:flex; align-items:center; gap:6px; font-weight:700; font-size:15.5px }
+  .card .t .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 }
+  .card .n { color:inherit; opacity:.9 }
+  .badge { flex-shrink:0; font-size:11.5px; font-weight:700; padding:1px 7px; border-radius:9px; background:var(--badge); color:#dfe6f5 }
+  .badge.wait { background:var(--wait); color:#2b1d00 }
+  .card .sub { color:var(--dim); font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .card .act { color:var(--dim); font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .card .act.busy { color:#9fdca7 } .card.on .act.busy { color:#2d6a1f }
+  .card .act.err { color:var(--err) }
+  .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
+  .card .bar { position:absolute; left:10px; right:10px; bottom:2px; height:3px; border-radius:2px; background:var(--busy); animation:work 1.6s ease-in-out infinite }
+  .card.done-dot::after { content:""; position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%; background:var(--done) }
+  @keyframes work { 0% { opacity:.35 } 50% { opacity:1 } 100% { opacity:.35 } }
+  .need { margin-top:7px; padding:7px; border-radius:8px; background:#3d3420; color:#f6e7bf; font-size:12.5px; white-space:normal }
+  .card.on .need { background:#f7e7b5; color:#4a3500 }
+  .need code { font:12px ui-monospace,monospace; word-break:break-all }
+  .need .btns { display:flex; gap:5px; margin-top:6px }
+  .need .btns button { flex:1; padding:4px 0; border-radius:6px; background:#ffffff1c; font-size:12.5px; font-weight:600 }
+  .need .btns .yes { background:#2f8a3e; color:#fff } .need .btns .no { background:#8a3434; color:#fff }
+  .tile { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; border-radius:var(--radius); background:var(--card);
+          border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0 }
+  .tile.dashed { border-style:dashed; background:transparent }
+  .tile svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+  #foot { border-top:1px solid #1b1b1b; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#bdbdbd }
+  #foot a { color:inherit; display:grid } #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  #main { position:absolute; left:var(--w); right:0; top:0; bottom:0; overflow:hidden }
+  #main iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#080808; visibility:hidden }
+  #main iframe.on { visibility:visible }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim) }
+  #empty[hidden] { display:none }
+  /* the tower's own pieces (tower-control.js): its Patrols tile in the sidebar, its page over the main area */
+  #list > .phone-cron-tab { display:flex; align-items:center; gap:6px; padding:11px 12px; white-space:nowrap; overflow:hidden; flex:none; border-radius:var(--radius); background:var(--card);
+      border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0; text-align:left; position:relative }
+  #list > .phone-cron-tab.tower-control-active { border-color:var(--on); color:var(--on) }
+  #list > .phone-cron-tab.phone-tab-needs-input { background:#4a3d1c; border-color:var(--wait) }
+  #list > .phone-cron-tab .phone-cron-short, #list > .phone-cron-tab .phone-tab-dot { display:none }
+  #list > .phone-cron-tab .phone-cron-badge { margin-left:auto; font-size:12px; padding:1px 7px; border-radius:9px; background:var(--wait); color:#2b1d00 }
+  #logo.tower-control-active { border-color:var(--on) }
+  #logo.tower-control-alert[data-alert=fail]::after { content:""; position:absolute; margin:-22px 0 0 30px; width:9px; height:9px; border-radius:50%; background:var(--err) }
+  #main > .tower-control { position:absolute; inset:0; z-index:3 }
+  .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
+  #menu-btn { display:none }
+  #sys { cursor:pointer }
+  #sys b.raised { color:#f5d547 } #sys b.high { color:#ff6b6b }
+  .card .badge.speak { border:0; cursor:pointer; background:#2a3340 } .card .badge.speak.is-speaking { background:#3d5a2a } .card .badge.speak.is-blocked { background:#f5d547; color:#20291a }
+  .pb-grid .pb-card-peek, .pb-grid .pb-needs pre { white-space:pre-wrap; overflow-wrap:anywhere }
+  /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
+  #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #1b1b1b; color:#9a9a9a; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
+  #limits > span { display:flex; gap:8px; white-space:nowrap }
+  #limits b { min-width:6ch; color:#c7cdd6; font-weight:700 }
+  #limits .raised { color:#f5d547 }
+  #limits .high { color:#ff6b6b }
+  #new-folder-row:not([hidden]) { display:grid; gap:6px }
+  #new-where a { color:inherit }
+  #bell.on svg { stroke:var(--on) } #bell.on { position:relative } #bell.on::after { content:""; position:absolute; right:7px; top:7px; width:7px; height:7px; border-radius:50%; background:var(--on) }
+  #toast { position:fixed; left:12px; bottom:56px; max-width:min(360px, calc(100vw - 24px)); z-index:9; padding:9px 12px; border-radius:10px;
+    background:#1f1f1f; border:1px solid #2e2e2e; color:#eaeaea; font-size:13px; box-shadow:0 4px 14px #0008 }
+  @media (max-width:767px) {
+    #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
+    body.drawer #side { transform:none }
+    #main { left:0; top:calc(62px + env(safe-area-inset-top)); border-radius:0 }
+    #pbar { display:flex; position:absolute; left:0; right:0; top:0; z-index:4; min-width:0; align-items:center; gap:6px; min-height:62px;
+      box-sizing:border-box; padding:max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+      background:#161616; border-bottom:1px solid #242424; user-select:none }
+    body.drawer #side { top:0; z-index:6 }
+    body.drawer::after { content:""; position:fixed; inset:0; background:#0008; z-index:5 }
+  }
+  dialog { background:var(--side); color:var(--fg); border:1px solid var(--card-line); border-radius:12px; padding:16px; width:min(560px,94vw) }
+  dialog::backdrop { background:#000a }
+  dialog h2 { margin:0 0 12px; font-size:16px }
+  dialog label { display:block; color:var(--dim); margin:10px 0 4px; font-size:13px }
+  dialog input, dialog textarea { width:100%; background:#101010; color:var(--fg); border:1px solid var(--card-line); border-radius:8px; padding:8px; font:inherit; font-size:14px }
+  dialog textarea { min-height:90px; resize:vertical }
+  dialog .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px }
+  dialog .row button { padding:7px 14px; border-radius:8px; background:var(--card) }
+  dialog .row button.primary { background:#2f8a3e }
+  #olist { max-height:60vh; overflow:auto; display:flex; flex-direction:column; gap:3px }
+  #olist button { display:flex; gap:8px; align-items:center; text-align:left; padding:8px; border-radius:8px; font-size:14px }
+  #olist button:hover { background:var(--card) }
+  #olist .f { color:var(--dim); font-size:12px; margin-left:auto }
+  /* the tab menu (as the tower's) */
+  /* Chrome tile, its page list, the live view */
+  .chrome-tile { position:relative; justify-content:flex-start }
+  .chrome-tile.on { border-color:var(--on); color:var(--on) }
+  .chrome-tile .drop { margin-left:8px; width:34px; height:26px; border-radius:6px; background:#ffffff12; display:grid; place-items:center }
+  .chrome-tile .drop svg { width:16px; height:16px }
+  #pagelist { position:fixed; z-index:9; width:min(380px,92vw); max-height:70vh; overflow:auto; background:var(--side); border:1px solid var(--card-line);
+              border-radius:10px; padding:6px; box-shadow:0 8px 24px #0009; font-size:14px }
+  #pagelist[hidden] { display:none }
+  #pagelist .page { display:flex; align-items:center; gap:8px; padding:7px 8px; border-radius:6px; cursor:pointer }
+  #pagelist .page:hover { background:var(--card) }
+  #pagelist .page .tt { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #pagelist .page .ow { color:var(--dim); font-size:12px; white-space:nowrap }
+  #pagelist .page button { color:var(--dim); font-size:17px }
+  #chromeview { position:absolute; inset:0; background:#0b0c0e; display:none }
+  #chromeview.on { display:block }
+  #chromeview img { width:100%; height:100%; object-fit:contain; object-position:top center; display:block; user-select:none; -webkit-user-drag:none }
+  #chromeview .msg { position:absolute; top:12px; left:0; right:0; text-align:center; color:var(--dim) }
+  #keys { position:absolute; opacity:0; width:1px; height:1px; left:-10px }
+</style>
+
+<!-- Phones: the tower's compact bar (browser/phone-bar.css): logo, the open tab, the machine meter, the tab count. -->
+<div class="pb-bar" id="pbar">
+  <button type="button" class="pb-home" id="pb-home" aria-label="Tower control"><img src="tower-assets/icon.svg" alt=""><span class="pb-count-badge pb-home-badge" hidden></span></button>
+  <button type="button" class="pb-current" id="pb-current"><span class="pb-current-top"><span class="pb-current-name"></span><span class="pb-dot" aria-hidden="true"></span></span><span class="pb-current-sub"></span><span class="pb-current-sub pb-current-doing"></span></button>
+  <button type="button" class="pb-meter" id="pb-meter" aria-label="Machine load"><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="cpu"></span></span><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="ram"></span></span><span class="pb-meter-slot"><span class="pb-meter-bar" data-k="disk"></span></span></button>
+  <button type="button" class="pb-count" id="pb-count"><span class="pb-count-box"></span><span class="pb-count-badge" hidden></span></button>
+</div>
+<nav id="side" class="phone-tabs">
+  <div id="head">
+    <button id="logo" class="phone-tab-home" title="Tower control"><img src="tower-assets/icon.svg" alt="" style="width:26px;height:26px"></button>
+    <div id="sys"><span>CPU<b id="cpu">–</b></span><span>RAM<b id="ram">–</b></span><span>Disk<b id="disk">–</b></span></div>
+  </div>
+  <span class="phone-tabs-end" hidden></span>
+  <div id="list"></div>
+  <div class="phone-terminal-limits" id="limits"></div>
+  <div id="foot">
+    <button title="Open an existing session" id="openbtn"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+    <button title="Notifications on this device" id="bell" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button>
+    <a title="Terminal tower (tmux tabs; Tower control → Start page picks what the address opens)" id="termlink" href="/?terminal"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 10l3 2-3 2M12 15h5"/></svg></a>
+  </div>
+</nav>
+<main id="main"><div class="phone-terminal-toolbar" hidden></div><div id="empty">No tabs open. Use “New tab”.</div>
+  <section id="chromeview"><img id="screen" alt="Shared Chrome" draggable="false"><p class="msg" id="cmsg"></p><input id="keys" autocomplete="off" autocapitalize="off"></section>
+</main>
+<div id="pagelist" hidden></div>
+<dialog id="tabmenu" class="phone-tab-menu" aria-labelledby="tm-title"></dialog>
+
+<!-- New tab: the tower's own form (window-bar.html .phone-tab-new, styles from its window-bar.css). Only OpenCode starts
+     here (no terminal agents); Resume lists this server's other sessions. -->
+<!-- The meter by what uses it: the tower's sheet (window-bar.html .phone-load). -->
+<dialog class="phone-tab-menu phone-load" id="loaddlg" aria-labelledby="phone-load-title">
+  <h2 id="phone-load-title">What uses this machine</h2>
+  <div class="phone-load-views" role="group" aria-label="Show">
+    <button type="button" data-view="cpu">CPU</button>
+    <button type="button" data-view="mem">RAM</button>
+    <button type="button" data-view="disk">Disk</button>
+  </div>
+  <p class="phone-load-total"></p>
+  <ul class="phone-load-rows"></ul>
+  <p class="phone-load-note" role="status"></p>
+  <button class="phone-tab-cancel" type="button"><span>Close</span><kbd>Esc</kbd></button>
+</dialog>
+<dialog id="newdlg" class="phone-tab-menu" aria-labelledby="new-title">
+  <h2 id="new-title">New tab</h2>
+  <p class="phone-tab-model" id="new-where"></p>
+  <form class="phone-tab-new" id="newform">
+    <label for="newname" class="phone-tab-new-label">Name or prompt</label>
+    <div class="phone-tab-voice-field">
+      <textarea id="newname" rows="1" maxlength="8000" autocomplete="off" placeholder="Optional: a name, or what the agent should do"></textarea>
+    </div>
+    <p class="phone-tab-new-hint" id="new-hint" aria-live="polite" hidden></p>
+    <div class="phone-tab-new-folder" id="new-folder-row" hidden>
+      <label for="newfolder" class="phone-tab-new-label">Folder</label>
+      <input id="newfolder" list="folders" autocomplete="off"><datalist id="folders"></datalist>
+    </div>
+    <div class="phone-tab-agents" role="group" aria-label="Start in the new tab">
+      <button type="button" data-agent="opencode" data-key="o" aria-keyshortcuts="Control+Alt+O" aria-pressed="true"><span>OpenCode</span><kbd>O</kbd></button>
+      <button type="button" data-agent="resume" data-key="r" aria-keyshortcuts="Control+Alt+R" aria-pressed="false"><span>Resume</span><kbd>R</kbd></button>
+    </div>
+    <p class="phone-tab-agent-keys">Pick with Control + Option (Ctrl + Alt) + key</p>
+    <ul class="phone-tab-resume" id="resume-list" role="listbox" aria-label="Past sessions" hidden></ul>
+    <div class="phone-tab-models" id="new-models" role="group" aria-label="Model" hidden></div>
+    <button type="submit">Open tab</button>
+  </form>
+  <button class="phone-tab-cancel" type="button" data-close><span>Cancel</span><kbd>Esc</kbd></button>
+  <p class="phone-tab-esc">Esc or a click outside closes this</p>
+</dialog>
+
+<script>
+let speakState = { id: 0, mode: "idle" }   // read aloud (below): idle | speaking | blocked
+let patrolsTile = null   // tower-control.js makes it once; render() moves it into the list
+const $ = (s) => document.querySelector(s)
+const COLORS = { violet: "#a371f7", pink: "#f778ba", cyan: "#39c5cf", orange: "#f0883e", green: "#3fb950" }
+const frames = new Map()
+let state = { tabs: [], others: [], sys: {}, now: Date.now() }
+let shown = localStorage.getItem("tw.shown")
+const seen = JSON.parse(localStorage.getItem("tw.seen") || "{}")
+// A short message at the bottom of the sidebar, as the tower's status line.
+function toast(text) {
+  let el = document.getElementById("toast")
+  if (!el) { el = document.createElement("div"); el.id = "toast"; document.body.append(el) }
+  el.textContent = text; el.hidden = false
+  clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true }, 4000)
+}
+const post = (action, body) => fetch(`api/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  .then((r) => r.json()).then((j) => { if (j.error) toast(j.error); return j })
+const short = (folder) => (folder || "").split("/").filter(Boolean).pop() || "/"
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+const ago = (t) => { if (!t) return ""; const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d` }
+const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>'
+
+function activity(t) {
+  const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
+  if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
+  if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
+  if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
+  return last ? `<div class="act">✓ ${ago(t.last?.at || t.updated)} · ${esc(last)}</div>` : `<div class="act">${esc(short(t.folder))}</div>`
+}
+
+function card(t, i) {
+  const el = document.createElement("div")
+  const unseen = t.done && t.id !== shown && t.done > (seen[t.id] || 0) && t.status === "idle"
+  el.className = "card" + (t.id === shown && !chromeOn && !document.body.classList.contains("control-mode") ? " on" : "") + (unseen ? " done-dot" : "")
+  el.draggable = true
+  el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
+  const waiting = t.pending?.length || 0
+  el.innerHTML = `<span class="stripe" style="background:${COLORS[t.color] || "transparent"}"></span>
+    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${waiting ? `<span class="badge wait">${waiting}</span>` : ""}${t.speech ? `<button type="button" class="badge speak${speakState.id === t.speech.id && speakState.mode !== "idle" ? ` is-${speakState.mode}` : ""}" data-speak="${t.speech.id}" title="${speakState.mode === "blocked" && speakState.id === t.speech.id ? "Tap to hear the spoken reply" : speakState.mode === "speaking" && speakState.id === t.speech.id ? "Speaking: tap to stop" : "Read aloud: tap to play its spoken reply"}">🔊</button>` : ""}</div>
+    <div class="sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}</div>
+    ${activity(t)}
+    ${(t.pending || []).map((p) => p.kind === "permission"
+      ? `<div class="need"><code>${esc(p.text)}</code><div class="btns"><button class="yes" data-req="${p.id}" data-d="once">Allow</button><button data-req="${p.id}" data-d="always">Always</button><button class="no" data-req="${p.id}" data-d="reject">Deny</button></div></div>`
+      : `<div class="need">Question: ${esc(p.text)}<div class="btns"><button data-open>Answer</button></div></div>`).join("")}
+    <span class="grip" title="Drag to move">⋮⋮</span>
+    ${t.status === "busy" ? '<span class="bar"></span>' : ""}`
+  el.onclick = (e) => {
+    const b = e.target.closest("button")
+    if (b?.dataset.speak) { e.stopPropagation(); return speakTap(Number(b.dataset.speak)) }
+    if (b?.dataset.req) { e.stopPropagation(); return post("permission", { id: t.id, request: b.dataset.req, decision: b.dataset.d }) }
+    show(t.id)
+  }
+  el.oncontextmenu = (e) => { e.preventDefault(); menu(t) }
+  let press   // long-press on a phone opens the menu too
+  el.ontouchstart = () => { press = setTimeout(() => menu(t), 550) }
+  el.ontouchend = el.ontouchmove = () => clearTimeout(press)
+  el.onauxclick = (e) => { if (e.button === 1) post("close", { id: t.id }) }
+  el.ondblclick = () => rename(t)
+  el.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id)
+  el.ondragover = (e) => e.preventDefault()
+  el.ondrop = (e) => { e.preventDefault(); post("move", { id: e.dataTransfer.getData("text/plain"), to: i }) }
+  return el
+}
+
+function render() {
+  const s = state.sys || {}
+  // As the tower's meter (window-bar.html loadSystem): yellow from 75 %, red from 90 %.
+  for (const k of ["cpu", "ram", "disk"]) {
+    const el = $(`#${k}`), v = s[k]
+    el.textContent = v != null ? v + "%" : "–"
+    el.className = v >= 90 ? "high" : v >= 75 ? "raised" : ""
+  }
+  const list = $("#list")
+  list.innerHTML = ""
+  state.tabs.forEach((t, i) => list.append(card(t, i)))
+  patrolsTile ??= document.querySelector(".phone-cron-tab")   // tower-control.js's Patrols tile, after the tabs as in the tower
+  if (patrolsTile) list.append(patrolsTile)
+  const chromeTile = document.createElement("div")
+  chromeTile.className = "tile dashed chrome-tile" + (chromeOn ? " on" : "")
+  chromeTile.role = "button"
+  chromeTile.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Chrome' +
+    '<span class="drop" title="Chrome tabs"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span>'
+  chromeTile.onclick = (e) => { if (e.target.closest(".drop")) { e.stopPropagation(); togglePages(chromeTile) } else showChrome() }
+  list.append(chromeTile)
+  const newTile = document.createElement("button")
+  newTile.className = "tile"
+  newTile.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New tab'
+  newTile.onclick = () => openNew()
+  list.append(newTile)
+
+  for (const [id, f] of frames) if (!state.tabs.some((t) => t.id === id)) { f.remove(); frames.delete(id) }
+  if (shown && !state.tabs.some((t) => t.id === shown)) shown = state.tabs[0]?.id ?? null
+  if (!shown && state.tabs.length) shown = state.tabs[0].id
+  if (shown && !frames.has(shown)) {
+    const f = document.createElement("iframe")
+    f.title = "OpenCode"
+    f.allow = "clipboard-read; clipboard-write; microphone"
+    // The tower's session page (opencode2_page.js): it crops OpenCode's bars itself and adds the photo and mic buttons.
+    f.src = state.page ? `${state.page}&session=${encodeURIComponent(shown)}` : `oc/?session=${encodeURIComponent(shown)}`
+    $("#main").append(f)
+    frames.set(shown, f)
+  }
+  for (const [id, f] of frames) f.classList.toggle("on", id === shown && !chromeOn)
+  $("#chromeview").classList.toggle("on", chromeOn)
+  $("#empty").hidden = state.tabs.length > 0 || chromeOn
+  if ($("#tabmenu").open) drawMenu()
+  const needs = state.tabs.reduce((n, t) => n + (t.pending?.length || 0), 0)
+  const cur = state.tabs.find((t) => t.id === shown)
+  drawPhoneBar(cur, needs, s)
+  renderGrid()
+  considerSpeech()
+  // The tower's title (window-bar.html baseTitle): the tab you are on, the workspace ("web" here, the tmux session
+  // there), Agent Tower; "(n)" first while tabs wait for you.
+  const place = chromeOn ? "Chrome" : document.body.classList.contains("control-mode") ? "" : cur?.title || ""
+  const title = (needs ? `(${needs}) ` : "") + [place, "web", "Agent Tower"].filter(Boolean).join(" · ")
+  if (document.title !== title) document.title = title
+}
+
+
+// The phone bar, as the tower's phone-bar.js draws it: name and state dot, then what it wants (else the model), then
+// what runs now; the meter's bars are CPU, RAM and disk; the count box has a yellow badge for tabs that need you.
+const DOT = { busy: "working", waiting: "needs", error: "long-wait", idle: "idle" }
+function drawPhoneBar(cur, needs, s) {
+  const control = document.body.classList.contains("control-mode")
+  const [name, sub, doing] = ["name", "sub:not(.pb-current-doing)", "doing"].map((k) => $(`#pb-current .pb-current-${k}`))
+  const dot = $("#pb-current .pb-dot")
+  if (chromeOn) { name.textContent = "🌐 Chrome"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
+  else if (cur && !control) {
+    const i = state.tabs.indexOf(cur)
+    name.textContent = `${i + 1} ${cur.title}`
+    sub.textContent = (cur.pending?.[0]?.text) || `${(cur.model || "OpenCode").replace(/^Claude /, "")}${cur.ctx != null ? ` · ctx ${cur.ctx}%` : ""}`
+    const last = cur.last ? (cur.last.kind === "tool" ? `>_ ${cur.last.tool}: ${cur.last.text}` : cur.last.text) : ""
+    doing.textContent = cur.status === "busy" ? (last || "Working") : (last || "Idle")
+    const unseen = cur.done && cur.done > (seen[cur.id] || 0) && cur.status === "idle"
+    dot.dataset.state = unseen ? "unread" : DOT[cur.status] || "idle"
+  } else { name.textContent = "Tower control"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
+  const level = (v) => v >= 90 ? "high" : v >= 75 ? "raised" : ""
+  for (const bar of document.querySelectorAll("#pb-meter .pb-meter-bar")) {
+    const v = s?.[bar.dataset.k]
+    bar.style.height = `${Math.max(8, v ?? 0)}%`
+    bar.dataset.level = level(v ?? 0)
+  }
+  $("#pb-meter").title = s ? `CPU ${s.cpu}% · RAM ${s.ram}% · Disk ${s.disk}%` : ""
+  $("#pb-count .pb-count-box").textContent = String(state.tabs.length)
+  const waiting = state.tabs.filter((t) => t.pending?.length && t.id !== shown).length
+  const badge = $("#pb-count .pb-count-badge")
+  badge.hidden = !waiting
+  badge.textContent = String(waiting)
+}
+document.addEventListener("tower-control:waiting", (e) => {
+  const b = $("#pb-home .pb-count-badge"), n = e.detail || 0
+  b.hidden = !n; b.textContent = n > 9 ? "9+" : String(n || "")
+})
+
+const leaveControl = () => document.dispatchEvent(new Event("phone-tabs:terminal"))   // tower-control.js steps aside
+function show(id) {
+  leaveControl()
+  if (chromeOn) stopChrome()
+  shown = id
+  seen[id] = Date.now()
+  localStorage.setItem("tw.shown", id)
+  localStorage.setItem("tw.seen", JSON.stringify(seen))
+  document.body.classList.remove("drawer")
+  render()
+}
+function rename(t) { menu(t, "rename") }   // the tab menu's own form (no browser prompt)
+
+// ---- Chrome: the shared Chrome's live picture (the tower's /desktop/frame), mouse and keys back (/desktop/input) ----
+let chromeOn = false, frameLoop = 0, frameUrl = null
+const screenImg = $("#screen")
+async function pullFrames(loop) {
+  let seq = 0
+  while (chromeOn && loop === frameLoop && !document.hidden) {
+    try {
+      const r = await fetch("desktop/frame?after=" + seq, { cache: "no-store" })
+      if (!r.ok) throw new Error()
+      seq = Number(r.headers.get("X-Frame")) || 0
+      const url = URL.createObjectURL(await r.blob())
+      if (loop !== frameLoop) { URL.revokeObjectURL(url); return }
+      screenImg.src = url
+      await screenImg.decode().catch(() => {})
+      if (frameUrl) URL.revokeObjectURL(frameUrl)
+      frameUrl = url
+      $("#cmsg").textContent = ""
+    } catch {
+      $("#cmsg").textContent = "Chrome picture unavailable, retrying…"
+      await new Promise((r) => setTimeout(r, 2000))
+    }
+  }
+}
+async function showChrome(page) {
+  leaveControl()
+  if (page) await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activate", ids: [page] }) }).catch(() => {})
+  chromeOn = true
+  document.body.classList.remove("drawer")
+  frameLoop++; pullFrames(frameLoop)
+  render()
+  $("#keys").focus({ preventScroll: true })
+}
+function stopChrome() { chromeOn = false; frameLoop++ }
+document.addEventListener("visibilitychange", () => { if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) } })
+
+let inputQueue = Promise.resolve()
+const send = (ev) => (inputQueue = inputQueue.then(() => fetch("desktop/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ev) }).catch(() => {})))
+function point(e) {
+  const r = screenImg.getBoundingClientRect(), w = screenImg.naturalWidth || r.width, h = screenImg.naturalHeight || r.height
+  const scale = Math.min(r.width / w, r.height / h), left = r.left + (r.width - w * scale) / 2
+  return { x: Math.round((e.clientX - left) / scale), y: Math.round((e.clientY - r.top) / scale) }
+}
+const BTN = { 0: 1, 1: 2, 2: 3 }
+let moveTimer = null, lastMove = null
+screenImg.addEventListener("pointerdown", (e) => { e.preventDefault(); screenImg.setPointerCapture(e.pointerId); send({ type: "down", button: BTN[e.button] ?? 1, ...point(e) }); $("#keys").focus({ preventScroll: true }) })
+screenImg.addEventListener("pointerup", (e) => { e.preventDefault(); send({ type: "up", button: BTN[e.button] ?? 1, ...point(e) }) })
+screenImg.addEventListener("pointermove", (e) => { lastMove = point(e); if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; send({ type: "move", ...lastMove }) }, 30) })
+screenImg.addEventListener("contextmenu", (e) => e.preventDefault())
+screenImg.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "wheel", steps: Math.max(-30, Math.min(30, Math.round(e.deltaY / 40) || Math.sign(e.deltaY))), ...point(e) }) }, { passive: false })
+const KEYSYM = { Enter: "Return", Backspace: "BackSpace", Tab: "Tab", Escape: "Escape", Delete: "Delete", ArrowLeft: "Left", ArrowRight: "Right",
+  ArrowUp: "Up", ArrowDown: "Down", Home: "Home", End: "End", PageUp: "Prior", PageDown: "Next", " ": "space" }
+const mods = (e) => [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean)
+$("#keys").addEventListener("keydown", (e) => {
+  const shortcut = e.ctrlKey || e.metaKey || e.altKey
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[vc]$/i.test(e.key)) return
+  const name = KEYSYM[e.key] ?? (shortcut && e.key.length === 1 ? e.key.toLowerCase() : null)
+  if (!name || (!shortcut && !KEYSYM[e.key])) return   // plain characters come through beforeinput
+  e.preventDefault()
+  send({ type: "key", key: name, modifiers: mods(e) })
+})
+$("#keys").addEventListener("beforeinput", (e) => { e.preventDefault(); if (e.data) send({ type: "text", text: e.data }) })
+$("#keys").addEventListener("paste", (e) => { e.preventDefault(); const t = e.clipboardData?.getData("text/plain"); if (t) send({ type: "text", text: t }) })
+
+// The dropdown: every page of the shared Chrome, who opened it, switch to it or close it.
+async function togglePages(anchor) {
+  const box = $("#pagelist")
+  if (!box.hidden) { box.hidden = true; return }
+  const data = await fetch("desktop/tabs", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ tabs: [] }))
+  const ownerOf = (id) => state.tabs.find((t) => (t.chrome || []).some((p) => p.id === id))?.title
+  box.innerHTML = (data.tabs || []).map((p) => `<div class="page" data-id="${p.id}"><span class="tt" title="${esc(p.url)}">${esc(p.title || p.url)}</span>
+    <span class="ow">${esc(ownerOf(p.id) || (p.owner?.kind === "agent" ? p.owner.name : p.owner?.kind === "you" ? "you" : ""))}</span><button data-close="${p.id}" title="Close">×</button></div>`).join("")
+    || "<div class='page'><span class='tt' style='color:var(--dim)'>No Chrome tabs</span></div>"
+  const r = anchor.getBoundingClientRect()
+  box.style.left = Math.min(r.left, innerWidth - 390) + "px"
+  box.style.top = Math.min(r.bottom + 4, innerHeight - 300) + "px"
+  box.hidden = false
+}
+$("#pagelist").addEventListener("click", async (e) => {
+  const close = e.target.closest("[data-close]")
+  if (close) {
+    await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "close", ids: [close.dataset.close] }) })
+    close.closest(".page").remove(); return
+  }
+  const row = e.target.closest(".page[data-id]")
+  if (row) { $("#pagelist").hidden = true; showChrome(row.dataset.id) }
+})
+addEventListener("click", (e) => { if (!e.target.closest("#pagelist,.drop")) $("#pagelist").hidden = true })
+addEventListener("keydown", (e) => { if (e.key === "Escape") $("#pagelist").hidden = true })
+
+// ---- the tab menu: right-click or long-press a card (as the tower's) ----
+let menuFor = null
+// The menu's modes, as the tower's setMenuMode: options, rename (its form), close (its question, no browser dialog).
+let menuMode = "options"
+function menu(t, mode = "options") {
+  menuFor = t.id
+  menuMode = "options"
+  drawMenu()
+  $("#tabmenu").showModal()
+  if (mode !== "options") setMenuMode(mode)
+}
+function setMenuMode(mode) {
+  const m = $("#tabmenu")
+  menuMode = mode
+  m.dataset.mode = mode
+  m.querySelector(".phone-tab-options").hidden = mode !== "options"
+  m.querySelector(".phone-tab-rename").hidden = mode !== "rename"
+  m.querySelector(".phone-tab-confirm").hidden = mode !== "close"
+  m.dataset.ask = mode === "close" ? "close" : ""
+  if (mode === "rename") { const i = m.querySelector("#tm-name"); i.focus(); i.select() }
+  if (mode === "close") m.querySelector('[data-action="confirm"]').focus()
+}
+function drawMenu() {
+  const t = state.tabs.find((x) => x.id === menuFor)
+  const m = $("#tabmenu")
+  if (!t) { if (m.open) m.close(); return }
+  if (m.open && menuMode !== "options") return   // a redraw would wipe the name being typed, or the question
+  const busy = t.status === "busy" || t.status === "waiting"
+  const pages = t.chrome || []
+  // The tower's tab menu (window-bar.html .phone-tab-menu, its styles): what a web tab can do of it.
+  const colorIndex = Object.keys(COLORS).indexOf(t.color)
+  // On a phone (body.phone-compact) phone-bar.css makes it the tower's bottom sheet: the head (grab bar, colour dot, name
+  // and model, pencil, ✕), icons on the rows, pills for what is open, the notifications switch.
+  const ico = (name) => window.TowerIcons?.icon(name)?.outerHTML.replace("<svg", '<svg class="ti pb-menu-only"') ?? ""
+  const pill = t.pending?.length ? `<button type="button" class="pb-menu-pill pb-menu-pill-questions" data-action="open-tab">${t.pending.length} waiting</button>` : ""
+  m.dataset.mode = "options"
+  m.innerHTML = `<div class="pb-menu-head"><span class="pb-menu-only pb-menu-grab" aria-hidden="true"></span>
+      <span class="pb-menu-only pb-menu-dot${colorIndex >= 0 ? ` pb-color pb-color-${colorIndex}` : ""}" aria-hidden="true"></span>
+      <div class="pb-menu-words"><h2 id="tm-title" data-action="rename">${esc(t.title)}</h2>
+        <p class="phone-tab-model">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""} · ${esc(short(t.folder))}</p></div>
+      <button type="button" class="pb-menu-only pb-menu-pencil" data-action="rename" aria-label="Rename this tab">${window.TowerIcons?.icon("pencil")?.outerHTML ?? "✎"}</button>
+      <button type="button" class="pb-menu-only pb-menu-x" data-cancel aria-label="Close menu">${window.TowerIcons?.icon("x")?.outerHTML ?? "✕"}</button></div>
+    <div class="phone-tab-options">
+      <div class="pb-menu-only pb-menu-pills" role="group" aria-label="Open in this tab"${pill ? "" : " hidden"}>${pill}</div>
+      <button type="button" data-action="rename"><span>Rename</span><kbd>R</kbd></button>
+      <div class="phone-tab-colors" role="group" aria-label="Tab colour"><span>Tab colour</span>
+        <button type="button" data-c="" aria-label="No colour" title="No colour (0)" aria-pressed="${colorIndex < 0}"></button>${
+        Object.keys(COLORS).map((k, i) => `<button type="button" class="phone-tab-group-${i}" data-c="${k}" aria-label="${k}" title="${k[0].toUpperCase() + k.slice(1)} (${i + 1})" aria-pressed="${colorIndex === i}"></button>`).join("")}
+      </div>
+      <div class="pb-menu-only pb-menu-line pb-menu-line-top"></div>
+      <button type="button" data-action="new-form">${ico("plus")}<span>New tab after this…</span><kbd>N</kbd></button>
+      ${busy ? `<button type="button" data-action="stop">${ico("x")}<span>Stop the turn</span><kbd>S</kbd></button>` : ""}
+      <button type="button" data-action="questions" class="pb-ask">${ico("question")}<span>Ask for open questions</span><kbd>Q</kbd></button>
+      ${pages.length ? `<div class="phone-tab-chrome"><div class="phone-tab-chrome-head"><span>Chrome tabs · ${pages.length}</span><button type="button" class="phone-tab-chrome-all" data-action="chrome-all" title="Close the ${pages.length} Chrome tab(s) this tab's agents opened">Close all</button></div>${
+        pages.map((p) => `<div class="phone-tab-chrome-row"><button type="button" class="phone-tab-chrome-page" data-show="${p.id}" title="${esc(p.url)}\nShow this tab">${esc(p.title || p.url)}</button><button type="button" class="phone-tab-chrome-close" data-page="${p.id}" title="Close this Chrome tab">✕</button></div>`).join("")}</div>` : ""}
+      <div class="pb-menu-only pb-menu-line pb-menu-line-phone"></div>
+      <button type="button" class="pb-menu-only pb-menu-bell" role="switch" aria-checked="${pushOn}" data-action="bell">${window.TowerIcons?.icon("bell")?.outerHTML ?? ""}<span>Notifications on this phone<small>${pushSupported ? "" : esc($("#bell").title)}</small></span><span class="pb-menu-switch" aria-hidden="true"></span></button>
+      <div class="phone-tab-closing">
+        <button type="button" class="phone-tab-danger" data-action="learnings"><span>Close with learnings…</span><kbd>L</kbd></button>
+        <button type="button" class="phone-tab-danger" data-action="close"><span>Close tab…</span><kbd>X</kbd></button>
+      </div>
+    </div>
+    <form class="phone-tab-rename" hidden>
+      <label for="tm-name">Tab name</label>
+      <input id="tm-name" type="text" maxlength="80" required autocomplete="off" value="${esc(t.title)}">
+      <button type="submit">Save name</button>
+    </form>
+    <div class="phone-tab-confirm" hidden>
+      <p>Closing this tab keeps its session (Open… brings it back) and closes the Chrome tabs its agents opened${pages.length ? ` (${pages.length} now)` : ""}.</p>
+      <button type="button" class="phone-tab-danger" data-action="confirm">Close now</button>
+    </div>
+    <button class="phone-tab-cancel" type="button" data-cancel><span>Cancel</span><kbd>Esc</kbd></button>
+    <p class="phone-tab-esc">Esc or a click outside closes this</p>`
+  m.querySelector(".phone-tab-rename").onsubmit = (e) => {
+    e.preventDefault()
+    const title = m.querySelector("#tm-name").value.trim()
+    m.close()
+    if (title && title !== t.title) post("rename", { id: t.id, title })
+  }
+}
+async function menuAction(a, t) {
+  const m = $("#tabmenu")
+  if (a === "rename") { if (m.open && menuFor === t.id) setMenuMode("rename"); else menu(t, "rename") }
+  else if (a === "new") { m.close(); openNew(undefined, t.id) }
+  else if (a === "stop") { m.close(); post("interrupt", { id: t.id }) }
+  else if (a === "questions") { m.close(); await post("ask", { id: t.id, kind: "questions" }); show(t.id) }
+  else if (a === "learnings") { m.close(); await post("ask", { id: t.id, kind: "learnings" }); show(t.id) }
+  else if (a === "chrome-all") post("chromeClose", { id: t.id })
+  else if (a === "close") { if (m.open && menuFor === t.id) setMenuMode("close"); else menu(t, "close") }
+  else if (a === "confirm") { m.close(); post("close", { id: t.id }) }
+}
+$("#tabmenu").addEventListener("click", (e) => {
+  const m = $("#tabmenu")
+  if (e.target === m || e.target.closest("[data-cancel]")) return m.close()   // the backdrop, Cancel
+  const t = state.tabs.find((x) => x.id === menuFor); if (!t) return
+  const b = e.target.closest("[data-action],[data-c],[data-page],[data-show]"); if (!b) return
+  if ("c" in b.dataset) post("color", { id: t.id, color: b.dataset.c })
+  else if (b.dataset.page) post("chromeClose", { id: t.id, page: b.dataset.page })
+  else if (b.dataset.show) { m.close(); showChrome(b.dataset.show) }
+  else if (b.dataset.action === "bell") { m.close(); $("#bell").click() }
+  else if (b.dataset.action === "open-tab") { m.close(); show(t.id) }
+  else menuAction({ "new-form": "new", "chrome-all": "chrome-all" }[b.dataset.action] || b.dataset.action, t)
+})
+$("#tabmenu").addEventListener("close", () => { menuMode = "options" })
+$("#tabmenu").addEventListener("keydown", (e) => {
+  const t = state.tabs.find((x) => x.id === menuFor); if (!t || e.ctrlKey || e.metaKey || e.altKey) return
+  if (menuMode !== "options") return   // typing a name, or the close question: its own buttons
+  const k = e.key.toLowerCase()
+  const a = { r: "rename", n: "new", s: "stop", q: "questions", l: "learnings", x: "close" }[k]
+  if (a) { e.preventDefault(); menuAction(a, t) }
+  else if (/^[0-5]$/.test(k)) post("color", { id: t.id, color: k === "0" ? "" : Object.keys(COLORS)[Number(k) - 1] })
+})
+
+// ---- New tab (the tower's form, window-bar.html): a long text or one of several words is the first prompt (OpenCode
+// starts on it and names the tab), a short one the tab's name. In the open tab's folder, after it; with no tab open, or
+// after a click on "in its folder", a folder field. Resume: this server's other sessions, filtered by what is typed.
+let newAgent = "opencode", newModel = "", newAfter = null, models = null, resumeIndex = 0, resumeMatches = []
+const isPrompt = (text) => text.length > 48 || text.includes("\n") || text.split(/\s+/).length > 4
+async function openNew(folder, after) {
+  newAfter = after ?? (state.tabs.some((t) => t.id === shown) ? shown : null)
+  const cur = state.tabs.find((t) => t.id === newAfter)
+  if (models === null) { try { models = (await fetch("/boxes", { cache: "no-store" }).then((r) => r.json())).models?.opencode ?? [] } catch { models = [] } }
+  const { home, folders } = await fetch("api/folders").then((r) => r.json())
+  $("#folders").innerHTML = folders.map((f) => `<option value="${esc(f)}">`).join("")
+  $("#newfolder").value = folder || cur?.folder || home
+  $("#new-folder-row").hidden = Boolean(cur) && !folder
+  $("#new-where").innerHTML = cur ? `After “${esc(cur.title)}”, in <a href="#" id="new-change">its folder</a>` : "In a folder of your choice"
+  $("#new-where").hidden = false
+  $("#newname").value = ""
+  newModel = ""
+  chooseAgent("opencode")
+  $("#newdlg").showModal()
+  $("#newname").focus()
+}
+function chooseAgent(agent) {
+  newAgent = agent
+  for (const b of document.querySelectorAll("#newform [data-agent]")) b.setAttribute("aria-pressed", String(b.dataset.agent === agent))
+  const resuming = agent === "resume"
+  document.querySelector("#newform .phone-tab-new-label").textContent = resuming ? "Search past sessions" : "Name or prompt"
+  $("#newname").placeholder = resuming ? "Title, prompt, folder…" : "Optional: a name, or what the agent should do"
+  $("#resume-list").hidden = !resuming
+  $("#new-models").hidden = resuming || !models?.length
+  document.querySelector("#newform [type=submit]").hidden = resuming
+  if (resuming) { resumeIndex = 0; renderResume() }
+  renderModels(); newHint()
+}
+function renderModels() {
+  const row = $("#new-models")
+  row.innerHTML = (models ?? []).map((m, i) => `<button type="button" data-model="${esc(m.id)}" data-key="${i + 1}" aria-keyshortcuts="Control+Alt+${i + 1}" aria-pressed="${m.id === newModel}" title="${esc(m.id || "OpenCode's own default")}"><span>${esc(m.label)}</span><kbd>${i + 1}</kbd></button>`).join("")
+}
+function newHint() {
+  const el = $("#newname"), text = el.value.trim(), hint = $("#new-hint")
+  el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`
+  hint.hidden = newAgent !== "opencode" || !text
+  hint.textContent = isPrompt(text) ? "✨ Prompt: OpenCode starts on it, AI names the tab" : `Name: the tab is called “${text}”`
+  if (newAgent === "resume") { resumeIndex = 0; renderResume() }
+}
+function renderResume() {
+  const words = $("#newname").value.toLowerCase().split(/\s+/).filter(Boolean)
+  const all = state.others.map((s) => ({ ...s, search: `${s.title} ${s.folder}`.toLowerCase() }))
+  resumeMatches = all.filter((s) => words.every((w) => s.search.includes(w))).slice(0, 60)
+  resumeIndex = Math.min(resumeIndex, Math.max(0, resumeMatches.length - 1))
+  $("#resume-list").innerHTML = resumeMatches.length ? resumeMatches.map((s, i) =>
+    `<li role="option" data-index="${i}" aria-selected="${i === resumeIndex}" title="${esc(s.title)}"><span class="phone-tab-resume-tool is-opencode">OpenCode</span><span class="phone-tab-resume-label">${esc(s.title)}</span><span class="phone-tab-resume-meta">${esc(short(s.folder))} · ${ago(s.updated)}</span></li>`).join("")
+    : `<li class="phone-tab-resume-note">${words.length ? "No session matches." : "No past sessions found."}</li>`
+}
+async function openResume(i) {
+  const s = resumeMatches[i]; if (!s) return
+  $("#newdlg").close(); await post("open", { id: s.id }); show(s.id)
+}
+$("#newname").addEventListener("input", newHint)
+$("#newname").addEventListener("keydown", (e) => {
+  if (newAgent === "resume" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault(); if (resumeMatches.length) { resumeIndex = (resumeIndex + (e.key === "ArrowDown" ? 1 : -1) + resumeMatches.length) % resumeMatches.length; renderResume() }
+  } else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#newform").requestSubmit() }
+})
+$("#newdlg").addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey && e.altKey)) return
+  const k = e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.code.startsWith("Digit") ? e.code.slice(5) : ""
+  const b = document.querySelector(`#newform [data-agent][data-key="${k}"]`) || document.querySelector(`#new-models [data-key="${k}"]`)
+  if (b) { e.preventDefault(); b.click() }
+})
+$("#newdlg").addEventListener("click", (e) => {
+  const d = $("#newdlg")
+  if (e.target === d || e.target.closest("[data-close]")) return d.close()
+  if (e.target.id === "new-change") { e.preventDefault(); $("#new-folder-row").hidden = false; $("#newfolder").focus(); return }
+  const a = e.target.closest("[data-agent]"); if (a) return chooseAgent(a.dataset.agent)
+  const m = e.target.closest("[data-model]"); if (m) { newModel = newModel === m.dataset.model ? "" : m.dataset.model; renderModels(); return }
+  const r = e.target.closest("#resume-list [data-index]"); if (r) openResume(Number(r.dataset.index))
+})
+$("#newform").addEventListener("submit", async (e) => {
+  e.preventDefault()
+  if (newAgent === "resume") return openResume(resumeIndex)
+  const text = $("#newname").value.trim()
+  $("#newdlg").close()
+  const { id, error } = await post("new", { folder: $("#newfolder").value.trim(), after: newAfter, model: newModel || undefined,
+    ...(isPrompt(text) ? { prompt: text } : text ? { title: text } : {}) })
+  if (id) show(id); else toast(error || "Could not open the tab")
+})
+// The folder icon: past sessions to open again (the tower's New tab → Resume).
+$("#openbtn").onclick = () => openNew().then(() => chooseAgent("resume"))
+// ---- The meter by what uses it (the tower's load sheet, window-bar.html renderLoad). The tower's /system-load?by=tab
+// measures its terminal tabs, Chrome and the folders; every web tab runs in the one OpenCode server, so they are one
+// row (the server and what it started, from this page's state), taken out of "everything else".
+const loadDlg = $("#loaddlg")
+let loadView = "cpu", loadData = null, loadTimer
+const gb = (v) => v >= 10 ? `${Math.round(v)} GB` : v >= 0.1 ? `${v.toFixed(1)} GB` : `${Math.round(v * 1024)} MB`
+function loadRow({ name, sub, value, part, muted }) {
+  return `<li><div class="phone-load-row${muted ? " is-muted" : ""}" style="--part:${Math.min(100, Math.max(0, part))}%"><span class="phone-load-name">${esc(name)}${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="phone-load-value">${esc(value)}</span></div></li>`
+}
+function renderLoad() {
+  for (const b of loadDlg.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === loadView))
+  const total = loadDlg.querySelector(".phone-load-total"), note = loadDlg.querySelector(".phone-load-note"), list = loadDlg.querySelector(".phone-load-rows")
+  if (!loadData) { list.innerHTML = ""; total.textContent = ""; note.textContent = "Measuring…"; return }
+  if (loadView === "disk") {
+    const [used, size] = loadData.disk_gb, part = (v) => 100 * v / used
+    const rows = loadData.folders.slice(0, 12).map((f) => loadRow({ name: f.path, value: gb(f.gb), part: part(f.gb),
+      sub: [f.cache ? "shared by all tabs" : "", f.tabs.length ? `in use by ${f.tabs.join(", ")}` : ""].filter(Boolean).join(" · ") }))
+    const small = loadData.folders.slice(12)
+    if (small.length) { const sum = small.reduce((a, f) => a + f.gb, 0); rows.push(loadRow({ name: `${small.length} smaller folders`, value: gb(sum), part: part(sum), muted: true })) }
+    if (!loadData.measuring) rows.push(loadRow({ name: "Everything else", sub: "other folders and the rest of the machine", value: gb(loadData.disk_rest_gb), part: part(loadData.disk_rest_gb), muted: true }))
+    total.textContent = `${gb(used)} of ${gb(size)} in use`
+    list.innerHTML = rows.join("")
+    note.textContent = loadData.measuring ? "Still measuring folders…" : "Files belong to no tab: these are the checkouts of the repos the tabs work in, and the caches. Measured every 10 minutes."
+    return
+  }
+  const cpu = loadView === "cpu", [used, size] = loadData.mem_gb
+  const oc = state.sys?.opencode || { cpu: 0, mem_gb: 0 }
+  const sum = (rows) => ({ cpu: rows.reduce((a, r) => a + r.cpu, 0), mem_gb: rows.reduce((a, r) => a + r.mem_gb, 0) })
+  const term = sum(loadData.tabs)
+  const rows = [{ ...oc, name: `Web tabs · ${state.tabs.length}`, sub: "the OpenCode server and what it started" },
+    { ...loadData.chrome, name: "Chrome", sub: "shared by all tabs" }]
+  if (loadData.tabs.length) rows.push({ ...term, name: `Terminal tabs · ${loadData.tabs.length}`, sub: "the tower's tmux tabs" })
+  if (loadData.elsewhere) rows.push({ ...loadData.elsewhere, name: "Tabs in other workspaces" })
+  rows.sort((a, b) => cpu ? b.cpu - a.cpu : b.mem_gb - a.mem_gb)
+  rows.push({ cpu: Math.max(0, loadData.rest.cpu - oc.cpu), mem_gb: Math.max(0, loadData.rest.mem_gb - oc.mem_gb), name: "Everything else", sub: "the Tower and the rest of the machine", muted: true })
+  total.textContent = cpu ? `${rows.reduce((a, r) => a + r.cpu, 0).toFixed(0)}% of all cores together` : `${gb(used)} of ${gb(size)} in use`
+  list.innerHTML = rows.map((r) => loadRow({ ...r, value: cpu ? `${r.cpu.toFixed(1)}%` : gb(r.mem_gb), part: cpu ? r.cpu : 100 * r.mem_gb / size })).join("")
+  note.textContent = ""
+}
+async function refreshLoad() {
+  clearTimeout(loadTimer)
+  try { const r = await fetch("/system-load?by=tab", { cache: "no-store" }); if (!r.ok) throw 0; loadData = await r.json(); if (loadDlg.open) renderLoad() }
+  catch { loadDlg.querySelector(".phone-load-note").textContent = "No numbers right now. Trying again…" }
+  if (loadDlg.open) loadTimer = setTimeout(refreshLoad, 3000)
+}
+function openLoad(view) {
+  loadView = view || "cpu"; loadData = null
+  loadDlg.showModal(); renderLoad(); refreshLoad()
+}
+loadDlg.addEventListener("click", (e) => {
+  if (e.target === loadDlg || e.target.closest(".phone-tab-cancel")) return loadDlg.close()
+  const v = e.target.closest("[data-view]"); if (v) { loadView = v.dataset.view; renderLoad() }
+})
+loadDlg.addEventListener("close", () => clearTimeout(loadTimer))
+$("#sys").addEventListener("click", (e) => openLoad({ CPU: "cpu", RAM: "mem", Disk: "disk" }[e.target.closest("span")?.firstChild?.textContent]))
+$("#sys").title = "Click: what uses this machine"
+$("#pb-meter").addEventListener("click", () => openLoad())
+
+// ---- Subscription limits (the tower's loadLimits): the 5-hour and weekly use of each CLI with a subscription; a
+// limit that has reset since its CLI last said is left out, one that is only remembered gets a "?".
+async function loadLimits() {
+  try {
+    const r = await fetch("/limits", { cache: "no-store" }); if (!r.ok) return
+    const subs = (await r.json()).limits ?? []
+    $("#limits").innerHTML = subs.map((sub) => {
+      const shown = (sub.limits ?? []).filter((l) => l.stale !== "reset")
+      if (!shown.length) return ""
+      const name = sub.name === "claude" ? "Claude" : sub.name === "codex" ? "Codex" : sub.name
+      return `<span><b>${esc(name)}</b>${shown.map((l) => `<span class="${l.used_pct >= 90 ? "high" : l.used_pct >= 75 ? "raised" : ""}"${l.stale ? ' title="Not live: from the last time that CLI reported it"' : ""}>${esc(l.name)} ${Math.round(l.used_pct)}%${l.stale ? "?" : ""}</span>`).join("")}</span>`
+    }).join("")
+    $("#limits").title = "Subscription use: the 5-hour and weekly limits of each coding CLI with a subscription"
+  } catch {}
+}
+loadLimits()
+setInterval(() => { if (!document.hidden) loadLimits() }, 20000)
+
+// ---- Read aloud (the tower's speech-panel.js, the speak tool): a spoken reply new to this browser and under 90 s old
+// plays once, on one device (POST /speech claims it; a page touched in the last 2 min claims at once, others after
+// 2 s). From a tab not on screen it starts with that tab's name. Browsers that refuse to speak without a tap (iPhone
+// Safari) turn the card's 🔊 yellow: a tap plays it. On-device voices first (Chrome's Google voices send the text out).
+const synth = window.speechSynthesis
+let speakRun = 0, touchedAt = 0
+for (const n of ["pointerdown", "keydown"]) addEventListener(n, () => { touchedAt = Date.now() }, { capture: true, passive: true })
+let speakDevice = localStorage.getItem("speech-device")
+if (!/^[a-z0-9]{10}$/.test(speakDevice || "")) { speakDevice = (Math.random().toString(36) + "0000000000").slice(2, 12); localStorage.setItem("speech-device", speakDevice) }
+const heardIds = () => { try { return JSON.parse(localStorage.getItem("speech-heard") || "[]") } catch { return [] } }
+const markHeardId = (id) => localStorage.setItem("speech-heard", JSON.stringify([...heardIds().filter((x) => x !== id), id].slice(-100)))
+const speechTexts = new Map(), claimingIds = new Set()
+function setSpeak(id, mode) { speakState = { id, mode }; render() }
+function pieces(words) {
+  const out = []
+  for (const line of words.split("\n")) {
+    let rest = line.trim()
+    while (rest.length > 220) {
+      const cut = Math.max(rest.lastIndexOf(". ", 220), rest.lastIndexOf("? ", 220), rest.lastIndexOf("! ", 220), rest.lastIndexOf(", ", 220), rest.lastIndexOf(" ", 220))
+      const at = cut > 40 ? cut + 1 : 220
+      out.push(rest.slice(0, at).trim()); rest = rest.slice(at).trim()
+    }
+    if (rest) out.push(rest)
+  }
+  return out
+}
+function speakVoice() {
+  const all = synth.getVoices(), en = all.filter((v) => /^en(-|_|$)/i.test(v.lang))
+  return en.find((v) => v.localService && v.default) ?? en.find((v) => v.localService && /en-US/i.test(v.lang)) ?? en.find((v) => v.localService) ?? all.find((v) => v.default) ?? null
+}
+async function speakPlay(id, from) {
+  if (!synth) return
+  let words = speechTexts.get(id)
+  if (!words) {
+    const r = await fetch(`/speech?id=${id}`, { cache: "no-store" }), d = await r.json()
+    if (!r.ok) return toast("That spoken reply is gone")
+    speechTexts.set(id, words = d.text)
+  }
+  synth.cancel()
+  const mine = ++speakRun, parts = pieces(from ? `From ${from}. ${words}` : words), chosen = speakVoice()
+  const rate = Number(localStorage.getItem("speech-rate")) || 1.2
+  let started = false
+  setSpeak(id, "speaking")
+  parts.forEach((part, i) => {
+    const u = new SpeechSynthesisUtterance(part)
+    u.lang = "en-US"; u.rate = rate
+    try { if (chosen) { u.voice = chosen; u.lang = chosen.lang } } catch {}
+    u.onstart = () => { started = true }
+    u.onend = () => { if (mine === speakRun && i === parts.length - 1) setSpeak(0, "idle") }
+    u.onerror = (e) => { if (mine !== speakRun) return; if (e.error === "not-allowed") setSpeak(id, "blocked"); else if (e.error !== "interrupted" && e.error !== "canceled") setSpeak(0, "idle") }
+    synth.speak(u)
+  })
+  setTimeout(() => { if (mine === speakRun && !started && !synth.speaking) { speakRun++; synth.cancel(); setSpeak(id, "blocked") } }, 2500)
+}
+function speakTap(id) {
+  if (speakState.mode === "speaking" && speakState.id === id) { speakRun++; synth.cancel(); return setSpeak(0, "idle") }
+  speakPlay(id)   // inside the tap: allowed now
+}
+function considerSpeech() {
+  if (!synth || document.hidden) return
+  const now = Date.now() / 1000, done = heardIds()
+  for (const t of state.tabs) {
+    if (!t.speech || done.includes(t.speech.id) || claimingIds.has(t.speech.id)) continue
+    const { id, at } = t.speech
+    markHeardId(id)
+    if (now - at > 90) continue
+    claimingIds.add(id)
+    setTimeout(async () => {
+      try {
+        const r = await fetch("/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, device: speakDevice }) })
+        const d = await r.json()
+        if (r.ok && d.won) speakPlay(id, t.id === shown ? null : t.title)
+      } catch {} finally { claimingIds.delete(id) }
+    }, Date.now() - touchedAt < 120000 ? 0 : 2000)
+  }
+}
+
+// ---- Notifications on this device (the tower's bell, window-bar.html): the tower's service worker (/sw.js, scope /) and
+// its /push/* routes. One subscription per browser serves the tower and this page alike; a tap on a push about a web
+// session opens its tab here (#tab=..., push.py tab_of -> web_tabs.page_for).
+const pushSupported = "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext
+const swReady = pushSupported ? navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).catch(() => null) : Promise.resolve(null)
+const b64 = (t) => Uint8Array.from(atob((t + "=".repeat((4 - t.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
+const pushPost = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch((e) => ({ error: String(e) }))
+let pushOn = false
+async function pushState() {
+  const reg = await swReady
+  const sub = reg && await reg.pushManager.getSubscription()
+  pushOn = Boolean(sub) && Notification.permission === "granted"
+  if (sub && pushOn) await pushPost("/push/subscribe", sub.toJSON())   // the tower may have dropped this device
+  const bell = $("#bell")
+  bell.setAttribute("aria-pressed", String(pushOn))
+  bell.classList.toggle("on", pushOn)
+  bell.title = !pushSupported ? (window.isSecureContext ? "Notifications: not supported here" : "Notifications need https")
+    : pushOn ? "Notifications on: tap to turn off on this device" : "Turn on notifications on this device"
+}
+$("#bell").onclick = async () => {
+  if (!pushSupported) return toast($("#bell").title)
+  const reg = await swReady
+  if (pushOn) {
+    const sub = await reg.pushManager.getSubscription()
+    if (sub) { await pushPost("/push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe() }
+    toast("Notifications off on this device")
+  } else {
+    if (await Notification.requestPermission() !== "granted") return toast("Allow notifications when the browser asks")
+    try {
+      const { key } = await (await fetch("/push/key", { cache: "no-store" })).json()
+      const old = await reg.pushManager.getSubscription()
+      if (old) { await pushPost("/push/unsubscribe", { endpoint: old.endpoint }); await old.unsubscribe() }
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) })
+      const answer = await pushPost("/push/subscribe", sub.toJSON())
+      toast(answer.ok ? "Notifications on: agents ping this device (try /pingme)" : answer.error || "Could not subscribe")
+    } catch (e) { toast("Could not turn on notifications: " + e.message) }
+  }
+  pushState()
+}
+pushState()
+// A tapped push: "do you show this web session?" from the service worker, or #tab= in the address.
+function openTab(id) { if (id && state?.tabs?.some((t) => t.id === id)) { show(id); return true } return false }
+if (pushSupported) navigator.serviceWorker.addEventListener("message", (e) => {
+  if (e.data?.type !== "tower-web-open") return
+  const known = Boolean(e.data.tab) && (state?.tabs ?? []).concat(state?.others ?? []).some((t) => t.id === e.data.tab)
+  e.ports[0]?.postMessage(known)
+  if (known) { if (!openTab(e.data.tab)) post("open", { id: e.data.tab }).then(() => show(e.data.tab)) }
+})
+let pendingTab = new URLSearchParams(location.hash.slice(1)).get("tab")
+if (pendingTab) history.replaceState(null, "", location.pathname + location.search)
+setInterval(() => { if (pendingTab && openTab(pendingTab)) pendingTab = null }, 300)
+const narrow = matchMedia("(max-width: 599px)")
+const compact = () => document.body.classList.toggle("phone-compact", narrow.matches)
+compact(); narrow.addEventListener("change", compact)
+// Phone bar (the tower's phone-bar.js): the logo opens Tower control, the open tab's chip its menu (with no tab open,
+// Chrome or Tower control: the grid), the count the session grid. Swipe the bar sideways for the previous or next
+// tab, down for the grid.
+$("#pb-home").onclick = () => { document.body.classList.remove("drawer"); $("#logo").click() }
+$("#pb-count").onclick = () => openGrid()
+$("#pb-current").onclick = () => {
+  if (swiped) return
+  const cur = state.tabs.find((t) => t.id === shown)
+  if (!cur || chromeOn || document.body.classList.contains("control-mode")) return openGrid()
+  menu(cur)
+}
+let swipe = null, swiped = false
+$("#pbar").addEventListener("pointerdown", (e) => { swiped = false; if (e.isPrimary) swipe = { x: e.clientX, y: e.clientY, id: e.pointerId } })
+$("#pbar").addEventListener("pointercancel", () => { swipe = null })
+$("#pbar").addEventListener("pointerup", (e) => {
+  if (!swipe || swipe.id !== e.pointerId) return
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y
+  swipe = null
+  if (Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(dy) && state.tabs.length) {
+    const at = state.tabs.findIndex((t) => t.id === shown)
+    show(state.tabs[(at + (dx < 0 ? 1 : -1) + state.tabs.length) % state.tabs.length].id)
+    swiped = true
+  } else if (dy > 40 && dy > 2 * Math.abs(dx)) { openGrid(); swiped = true }
+})
+$("#pbar").addEventListener("click", (e) => { if (swiped) { e.stopPropagation(); e.preventDefault(); swiped = false } }, true)
+
+// The session grid (phone-bar.js renderGrid, its markup and phone-bar.css): Needs you on top, then every tab as a card
+// with its last lines. A tap opens the tab, a hold its menu, the ✕ its close question.
+const grid = document.createElement("dialog")
+grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
+document.body.append(grid)
+const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
+  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : "idle"
+const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
+const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
+const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
+const colorCls = (t) => { const i = Object.keys(COLORS).indexOf(t.color); return i >= 0 ? ` pb-color pb-color-${i}` : "" }
+function renderGrid() {
+  if (!grid.open) return
+  const tabs = state.tabs, waiting = tabs.filter((t) => t.pending?.length)
+  const scroll = grid.querySelector(".pb-grid-body")?.scrollTop ?? 0
+  grid.innerHTML = `<div class="pb-sheet-head"><div class="pb-switch" role="group" aria-label="Show">
+      <button type="button" aria-pressed="true">Sessions ${tabs.length}</button><button type="button" data-g="chrome">Chrome</button><button type="button" data-g="patrols">Patrols</button></div>
+      <button type="button" class="pb-done" data-g="done">Done</button></div>
+    <div class="pb-grid-body">${waiting.length ? `<p class="pb-label pb-label-needs">Needs you · ${waiting.length}</p>${waiting.map((t) => `
+      <div class="pb-needs pb-state-needs"><div class="pb-needs-top"><strong>${state.tabs.indexOf(t) + 1} ${esc(t.title)}</strong><span></span></div>
+        <p>${esc(t.pending[0]?.text || "Needs your input")}</p><pre>${esc(peekOf(t))}</pre><button type="button" class="pb-go" data-open="${t.id}">Open</button></div>`).join("")}` : ""}
+      <p class="pb-label">All sessions</p><div class="pb-cards">${tabs.map((t, i) => { const st = cardState(t); return `
+        <button type="button" class="pb-card pb-state-${st}${colorCls(t)}" data-window="${t.id}"${t.id === shown ? ' aria-current="page"' : ""} aria-label="${esc(`${i + 1} ${t.title}, ${STATE_WORDS[st]}`)}">
+          <span class="pb-card-head"><span class="pb-dot" data-state="${st}" aria-hidden="true"></span><span class="pb-card-name">${i + 1} ${esc(t.title)}</span><span class="pb-card-x" role="button" tabindex="-1" aria-label="Close ${esc(t.title)}" title="Close…">✕</span></span>
+          <span class="pb-card-peek" aria-hidden="true">${esc(peekOf(t))}</span><span class="pb-card-foot">${esc(modelOf(t))}</span></button>` }).join("")}</div></div>
+    <button type="button" class="pb-new" data-g="new">+ New session</button>`
+  grid.querySelector(".pb-grid-body").scrollTop = scroll
+}
+function openGrid() { document.body.classList.remove("drawer"); if (!grid.open) grid.showModal(); renderGrid() }
+let gridHold = 0, gridHeld = false
+grid.addEventListener("pointerdown", (e) => {
+  const card = e.target.closest(".pb-card"); gridHeld = false; clearTimeout(gridHold)
+  if (!card || e.target.closest(".pb-card-x")) return
+  gridHold = setTimeout(() => { gridHeld = true; navigator.vibrate?.(10); const t = state.tabs.find((x) => x.id === card.dataset.window); if (t) { grid.close(); menu(t) } }, 600)
+})
+for (const type of ["pointerup", "pointercancel", "pointermove"]) grid.addEventListener(type, (e) => { if (type !== "pointermove" || e.movementX ** 2 + e.movementY ** 2 > 50) clearTimeout(gridHold) })
+grid.addEventListener("click", (e) => {
+  if (e.target === grid) return grid.close()
+  if (gridHeld) { gridHeld = false; return }
+  const g = e.target.closest("[data-g]")?.dataset.g
+  if (g) { grid.close(); if (g === "chrome") showChrome(); else if (g === "patrols") patrolsTile?.click(); else if (g === "new") openNew(); return }
+  const open = e.target.closest("[data-open]"); if (open) { grid.close(); return show(open.dataset.open) }
+  const card = e.target.closest(".pb-card"); if (!card) return
+  const t = state.tabs.find((x) => x.id === card.dataset.window); if (!t) return
+  grid.close()
+  if (e.target.closest(".pb-card-x")) menuAction("close", t); else show(t.id)
+})
+document.addEventListener("click", (e) => {   // a tap outside the drawer closes it
+  if (document.body.classList.contains("drawer") && !e.target.closest("#side, #pbar")) document.body.classList.remove("drawer")
+}, true)
+addEventListener("keydown", (e) => {
+  if (!e.altKey) return
+  if (e.key === "n" || e.key === "N") { e.preventDefault(); openNew() }
+  const n = Number(e.key); if (n >= 1 && n <= 9 && state.tabs[n - 1]) { e.preventDefault(); show(state.tabs[n - 1].id) }
+})
+setInterval(render, 15000)   // keeps "13m" fresh between events
+
+// Tower control opened (control-mode on body): Chrome's picture stops, the cards lose their highlight.
+new MutationObserver(() => { if (document.body.classList.contains("control-mode") && chromeOn) stopChrome(); render() })
+  .observe(document.body, { attributes: true, attributeFilter: ["class"] })
+// Resume in Tower control: an OpenCode session this server knows opens as a tab here.
+document.addEventListener("phone-tabs:resume", async (e) => {
+  const { tool, id } = e.detail || {}
+  if (tool === "opencode" && id) { await post("open", { id }); show(id) }
+})
+
+new EventSource("api/state").onmessage = (e) => { state = JSON.parse(e.data); render() }
+</script>
+<script src="tower-assets/icons.js"></script>
+<script src="tower-assets/tower-control.js"></script>
+</html>

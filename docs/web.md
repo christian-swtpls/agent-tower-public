@@ -1,0 +1,60 @@
+# The web app
+
+The tower as one page: a sidebar of OpenCode tabs over one OpenCode 2 server, no tmux. It answers at `/web/` on the
+tower's address. The terminal tower (tmux tabs, Claude, Codex, shells) stays at `/?terminal`.
+
+## Contents
+
+- [Switching it on](#switching-it-on): the start page setting
+- [How it runs](#how-it-runs): processes, files, updates
+- [What it does](#what-it-does): the pieces and where they come from
+- [Not in it yet](#not-in-it-yet)
+
+## Definitions
+
+- **Start page**: what the tower's address opens, `terminal` (the default) or `web`.
+- **Web tab**: an OpenCode session open in the web app's sidebar. The rest of the Tower treats it like a session in a
+  tmux tab (pane `web:<session>`, `web_tabs.py`).
+
+## Switching it on
+
+Tower control → Tower card → **Start page: Web app**, or `agent-tower web on` (`off` goes back). The address then opens
+`/web/`; the sidebar's terminal button (bottom) opens the terminal tower, and Tower control switches back.
+`agent-tower web status` shows the setting (`web-app.json` in the Tower's home).
+
+## How it runs
+
+| Piece | Where |
+|---|---|
+| The app | `src/agent_tower/web_app/server.mjs` (Node), page `shell.html`, the tower's dialog CSS via `menu-css.mjs` |
+| Its start | `agent-tower web serve` (`web.py`): prepares the tower's OpenCode config, passes config, database, programs and folders, then runs the app on 127.0.0.1:47900 |
+| Keeping it up | the window bar (`WebAppKeeper` in `window_bar.py`) starts it while the start page is `web` (log and pid in `$TOWER_STATE/web-app.*`) and stops it otherwise |
+| Front door | `docker/Caddyfile`: `/web/*` → 127.0.0.1:47900; the session pages are web tabs (`/apps/<port>/`) |
+| Its state | `web/tabs.json` in the Tower's home (open tabs, colours, the Chrome pages a tab opened); `web-tabs.json` for the rest of the Tower |
+| Updates | tower code only (no new image). `tower-update` stops the app when its files changed (`web-app` in `tower_update.py`); the window bar starts the new one |
+
+To try a checkout without touching the tower's OpenCode config (`prepare()` points it at the checkout's plugin), give it
+a copy: `AGENT_TOWER_OPENCODE2_HOME=/tmp/oc2 PYTHONPATH=src python -m agent_tower.cli web serve`, then open
+`http://127.0.0.1:47900/web/` in the tower's Chrome.
+
+## What it does
+
+| Piece | How |
+|---|---|
+| One OpenCode server | `opencode serve` on 127.0.0.1:47811 with the tower's OpenCode config and database (`opencode2.prepare()`, the same as a terminal tab's server): its plugin, dock panels, MCP servers, model and permissions. Every session of the OpenCode tabs is in the web app's Open… list, and the other way round. |
+| Web tabs in the tower | The app writes `web-tabs.json` (server, open sessions, page, updated; stale after 120 s). `web_tabs.py` makes those sessions count as being in a tab (pane `web:<ses>`): messages, questions, drafts, `[stage draft]`, pushes and their Allow/Deny/`say:` buttons go through OpenCode's API. `agent-tower web-tabs sync` reopens sessions a server restart marked ended. |
+| Frames | One frame per open tab, each the tower's own session page proxy (`opencode2_page.js`): crop, photo and mic buttons, dark and quiet scripts, previews, hover refs. |
+| Side list (the tower's cards) | Name, Chrome badge, model · ctx, last action, busy bar, unseen dot, Allow / Always / Deny on a waiting card, 🔊 for a spoken reply. Then the Patrols tile (`tower-control.js`), Chrome, New tab; subscription limits and the bell at the bottom. Logo = Tower control. |
+| Tab menu, New tab, load sheet | The tower's dialogs and their styles (`window-bar.css` rules for `.phone-tab-menu` / `.phone-load`, extracted by `menu-css.mjs`). New tab: name or prompt (a prompt starts the agent and names the tab), Resume, the tower's model buttons (`/boxes`), after the open tab. Load: web tabs (the OpenCode server's process tree), the tower's terminal tabs, Chrome, disk by folder. |
+| Phone (≤ 599 px) | The tower's phone bar (logo · open tab · meter · count), the session grid (count, swipe down), swipe sideways between tabs, the tab menu as the tower's bottom sheet with the notifications switch. |
+| Notifications | The bell is this device's switch (the tower's `/push/*`); a push from a web session opens its tab (`#tab=`, `sw.js`). |
+| Read aloud | The speak tool's reply (`speech.json`) plays once on one device (`POST /speech` claim) with an on-device voice; the 🔊 badge replays or stops it. |
+| Chrome | The tile shows the shared Chrome live (the tower's `/desktop/*`); its arrow lists every Chrome tab with its owner. Pages a session opened belong to it and close with it. |
+| Tower routes | The tower's window-bar routes are proxied at the root (cron, questions, drafts, limits, speech, system-load, push, sw.js, boxes, …). |
+
+## Not in it yet
+
+Claude and Codex tabs (terminal agents: use the terminal tower), tab groups, split panes, phone touch modes for Chrome,
+the score chart in the dock (it stays on "Loading", the same dock code as the terminal tower's OpenCode tabs). Read
+aloud needs a browser with voices (the tower's own Chrome has none). Slack, Linear and Notion: sign in once with `/mcps`
+in a web tab.

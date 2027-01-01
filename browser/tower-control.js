@@ -321,6 +321,34 @@
     await loadUpdate()
     draw()
   }
+  // Start page: what the tower's address opens, the terminal tower or the web app (/web/, web.py). The other stays
+  // reachable: the web app's sidebar links to /?terminal, this row to /web/.
+  let startBusy = ''
+  async function setStart(value) {
+    startBusy = value
+    draw()
+    try {
+      const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start-page', value }) })
+      const body = await response.json().catch(() => ({}))
+      if (response.ok) update = body
+    } catch {}
+    startBusy = ''
+    draw()
+  }
+  function startRows() {
+    if (!update || update.start === undefined) return null
+    const web = update.start === 'web'
+    return [h('dt', {}, 'Start page'), h('dd', {},
+      h('div', { class: 'tc-seg' }, [['terminal', 'Terminal'], ['web', 'Web app']].map(([id, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(update.start === id), disabled: Boolean(startBusy),
+        title: id === 'web' ? 'The address opens the web app: OpenCode tabs in one page, no tmux' : 'The address opens the terminal tower',
+        onclick: () => update.start !== id && setStart(id) }, startBusy === id ? '…' : label))),
+      ' ', web
+        ? h('span', { class: update.web_running ? 'tc-good' : 'tc-muted' }, update.web_running ? '● running · ' : 'starting… · ',
+          h('a', { href: '/web/' }, 'open'))
+        : h('span', { class: 'tc-muted' }, 'the web app runs while this is Web app'))]
+  }
   function changeList(changes, limit = 6) {
     if (!changes?.length) return null
     return h('ul', { class: 'tc-changes' },
@@ -574,6 +602,7 @@
         !update?.available && tower?.update ? [h('dt', {}, 'Release'), h('dd', { class: 'tc-warn' }, `${tower.update.item}: ${tower.update.detail}`)] : null,
         codeUpdateRows(),
         imageRows(),
+        startRows(),
         h('dt', {}, 'Seed'), h('dd', {}, (tower?.seeds ?? []).map(s => `${s.name} @ ${s.ref}`).join(' · ') || 'no seed'),
         h('dt', {}, 'Sign-ins'), h('dd', {}, (home.access ?? []).length ? (home.access).map(a => h('span', {
           class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))

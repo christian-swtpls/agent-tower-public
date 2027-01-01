@@ -58,7 +58,8 @@ def pane_of(conn: sqlite3.Connection, key: str) -> tuple[str, str] | None:
     a = conn.execute("SELECT * FROM agents WHERE key=? AND kind='session'", (key,)).fetchone()
     if a is None or a["ended_at"] or view.pid_alive(a["pid"]) is False:
         return None
-    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"])
+    from . import web_tabs
+    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"]) or web_tabs.pane_for(a["session_id"])
     agent = tabs.agent_in(pane) if pane else None
     if agent is None or (agent == "opencode") != a["session_id"].startswith("ses_"):
         return None

@@ -3,6 +3,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
+import signal
 import os
 import shlex
 import shutil
@@ -2569,6 +2570,58 @@ def _spawn(args, log_file):
     log_file.with_suffix(".pid").write_text(str(proc.pid))
 
 
+# The web app (src/agent_tower/web.py, docs/web.md): while the start page is "web", the window bar keeps it running,
+# detached like the update (it outlives a window bar restart); tower-update stops it when its code changed
+# ("web-app", tower_update.py), and it is started again here.
+TOWER_HOME = Path(os.environ.get("AGENT_TOWER_HOME") or Path.home() / ".local/share/agent-tower").expanduser()
+WEB_SETTING = TOWER_HOME / "web-app.json"
+WEB_LOG = Path(os.environ.get("TOWER_STATE") or Path.home() / ".local/share/browser-tmux") / "web-app.log"
+WEB_APP_PATH = "/web/"
+
+
+def web_start():
+    try:
+        return json.loads(WEB_SETTING.read_text()).get("start") == "web"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+class WebAppKeeper:
+    EVERY_S = 10
+    RETRY_S = 30   # a start that keeps failing (no OpenCode 2, a broken config) is retried this often, not every pass
+
+    def __init__(self):
+        self.started = 0.0
+
+    def running(self):
+        return _running(WEB_LOG.with_suffix(".pid"), b"server.mjs")
+
+    def check(self):
+        want, running = web_start(), self.running()
+        if want and not running and time.monotonic() - self.started > self.RETRY_S:
+            self.started = time.monotonic()
+            _spawn(["agent-tower", "web", "serve", "--browser", str(ROOT)], WEB_LOG)
+        elif not want and running:
+            try:
+                os.kill(int(WEB_LOG.with_suffix(".pid").read_text().strip()), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+
+    def run(self):
+        while True:
+            try:
+                self.check()
+            except Exception as error:   # never the window bar's end
+                append_client_log(f"server: web app keeper: {error}")
+            time.sleep(self.EVERY_S)
+
+    def start(self):
+        Thread(target=self.run, daemon=True).start()
+
+
+web_keeper = WebAppKeeper()
+
+
 def update_plan(refresh=False):
     """The last `tower-update --plan` (what runs, the code update with its changes, what waits for a new image),
     and whether a new one is being made. Starts one when it is older than PLAN_EVERY_S or older than the last
@@ -2602,7 +2655,21 @@ def update_state(refresh=False):
         lines, at = [], None
     available = bool(shutil.which("tower-update"))
     plan, checking = update_plan(refresh) if available else (None, False)
-    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking}
+    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking,
+            "start": "web" if web_start() else "terminal", "web_running": web_keeper.running()}
+
+
+def set_web_start(value):
+    """Tower control's Start page: "web" (the web app at /web/) or "terminal"; the keeper starts or stops the app."""
+    if value not in ("web", "terminal"):
+        return HTTPStatus.BAD_REQUEST, {"error": "The start page is web or terminal."}
+    WEB_SETTING.parent.mkdir(parents=True, exist_ok=True)
+    new = WEB_SETTING.with_name(f".{WEB_SETTING.name}.{os.getpid()}")
+    new.write_text(json.dumps({"start": value}) + "\n")
+    new.replace(WEB_SETTING)
+    web_keeper.started = 0.0   # start now, not after a failed try's wait
+    Thread(target=web_keeper.check, daemon=True).start()
+    return HTTPStatus.OK, update_state()
 
 
 def start_update(ref="latest"):
@@ -2639,7 +2706,14 @@ def handler(default_session, origin):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            if url.path == "/":
+            if url.path == "/" and web_start() and "terminal" not in parse_qs(url.query, keep_blank_values=True):
+                # The start page is the web app; the terminal tower stays at /?terminal (its sidebar links there).
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", WEB_APP_PATH)   # a #tab= stays on: browsers keep it across a redirect
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+            elif url.path == "/":
                 self.send(HTTPStatus.OK, page(), "text/html")
                 append_client_log(f"server: page {page_version()} loaded by {self.headers.get('User-Agent', '?')}")
             elif url.path == "/desktop/frame":
@@ -2873,6 +2947,8 @@ def handler(default_session, origin):
                 action = str(body.get("action") or "update")
                 if action in MCP_ACTIONS:   # Tower control → MCP
                     self.send(*tower_mcp(action, str(body.get("mode") or body.get("value") or "")))
+                elif action == "start-page":   # Tower control → Start page
+                    self.send(*set_web_start(str(body.get("value") or "")))
                 else:
                     self.send(*start_update(str(body.get("ref") or "latest")))
                 return
@@ -3162,6 +3238,7 @@ if __name__ == "__main__":
     Path(socket_name).unlink(missing_ok=True)   # left over when the last run was killed; bind would fail forever
     owners.start()
     grouper.start()
+    web_keeper.start()
     with ThreadingUnixStreamServer(socket_name, handler(session_name, expected_origin)) as server:
         server.daemon_threads = True
         server.serve_forever()

@@ -231,7 +231,14 @@ def services_to_restart(old: Path, new: Path) -> list[str]:
         services.append("caddy")
     if changed(old, new, "src") or changed(old, new, "skills"):
         services.append("tower")   # its restart reruns agent-tower install, which links the skills
+    if any(changed(old, new, path) for path in WEB_APP_FILES):
+        services.append("web-app")   # stopped here; the window bar starts it again while the start page is "web"
     return services
+
+
+# The web app (src/agent_tower/web.py) and what it loads at its start: its server, page, the tower's OpenCode page.
+WEB_APP_FILES = ("src/agent_tower/web_app", "src/agent_tower/web.py", "src/agent_tower/opencode2_page.js",
+                 "src/agent_tower/opencode2_plugin.js", "src/agent_tower/opencode2_gui")
 
 
 OPENCODE_PLUGIN_FILES = ("opencode_plugin.js", "opencode2_plugin.js")

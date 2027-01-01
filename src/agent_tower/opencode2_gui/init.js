@@ -482,7 +482,8 @@ module.exports = plugin.defineWindow((ctx) => {
       return ui.col(CARD, { key: `dg${r.id}` }, [
         ui.row({ gap: 8, w: "full" }, [
           ui.text(r.name, H, { grow: 1, shrink: true }),
-          ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
+          // No state yet: opened without --start, the row follows the next run anybody (or the schedule) starts.
+          ui.text(r.state || "no run yet", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
           r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
             onPress: () => daguAct(sid, r, "dismiss") }) : null,
         ].filter(Boolean)),
@@ -506,7 +507,7 @@ module.exports = plugin.defineWindow((ctx) => {
           // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File
           // not found"): open the full URL in a browser tab instead.
           ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
-          !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
+          r.state && !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
             size: "small", onPress: () => stopRun(sid, r) }) : null,
         ].filter(Boolean)),
       ].filter(Boolean))
@@ -725,8 +726,19 @@ module.exports = plugin.defineWindow((ctx) => {
   // On a phone a panel replaces the chat ("menu", as OpenCode's own Media panel); the page shows OpenCode's
   // Session | Changes | More bar meanwhile (opencode2_tools.js): Session is the way back. ("drawer" stacked a second copy
   // of the panel as a sheet over the first when it was opened from More.)
+  // What each panel is, in OpenCode's panel list (without one it shows the plugin's description for every panel).
+  const DESCRIPTIONS = {
+    questions: "Answer the session's open decisions",
+    drafts: "Messages the session drafted for you",
+    plan: "The session's steps and where it is",
+    signin: "A sign-in that waits on you",
+    dagu: "Dagu runs the session started",
+    score: "The session's score and its cards",
+    panes: "Live tables the session keeps beside it",
+    browse: "Your own Chrome, through browse",
+  }
   const panel = (id, title, icon, order, draw, has, tabTitle, foot) => ctx.AddPanel({
-    id, title, icon, order, tabTitle,
+    id, title, icon, order, tabTitle, description: DESCRIPTIONS[id],
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
@@ -801,9 +813,13 @@ module.exports = plugin.defineWindow((ctx) => {
         tone: "warning", icon: "flow" }
       if (failed) return { full: `Dagu run ${failed.state}`, phone: "Dagu", short: "!", title: `${failed.name} ${failed.state}`,
         tone: "danger", icon: "flow" }
-      const going = runs.filter((r) => !r.ended).length
-      return going ? { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
-        tone: "accent", icon: "flow" } : null
+      const going = runs.filter((r) => r.state && !r.ended).length
+      if (going) return { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
+        tone: "accent", icon: "flow" }
+      // Opened without a run (no --start): the panel waits for the next one, the chip still leads to it.
+      const idle = runs.filter((r) => !r.ended)
+      return idle.length ? { full: "Dagu", phone: "Dagu", short: "D", title: `${idle.map((r) => r.name).join(", ")}: no run yet`,
+        tone: undefined, icon: "flow" } : null
     } },
     { id: "score", order: 6, panel: "score", make: (d) => {
       const sc = d.score
