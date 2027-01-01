@@ -412,8 +412,10 @@ def web_work(proc: str = "/proc", db: Path | None = None, now: float | None = No
     web = {p for p, a in argv.items() if any(x.endswith("web_app/server.mjs") for x in a)}
     servers = {p for p, a in argv.items() if parent[p] in web and a and Path(a[0]).name.startswith("opencode")}
     ptys = {p for p, a in argv.items() if parent[p] in servers and a and Path(a[0]).name == "opencode-pty"}
+    def interactive(a: list[str]) -> bool:   # `bash`, `-bash`, `bash -l -i`: a terminal, not a command
+        return Path(a[0]).name.lstrip("-") in SHELLS and all(x.startswith("-") and x != "-c" for x in a[1:])
     for p, a in argv.items():
-        if parent[p] in ptys and a and not (Path(a[0]).name in SHELLS and len(a) == 1):
+        if parent[p] in ptys and a and not interactive(a):
             out.append("shell: " + " ".join(a)[:80])
     db = BASE / "tower.db" if db is None else db
     if servers and db.exists():
@@ -421,8 +423,13 @@ def web_work(proc: str = "/proc", db: Path | None = None, now: float | None = No
         now = time.time() if now is None else now
         try:
             conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-            rows = conn.execute("SELECT title FROM agents WHERE session_id LIKE 'ses_%' AND ended_at IS NULL "
-                                "AND status='working' AND last_activity_at > ?", (now - 1800,)).fetchall()
+            # Web tabs only: OpenCode tabs in a tmux pane have their own server, which the restart leaves alone.
+            # A subagent counts with its parent's tab. 'waiting' (a permission prompt, a question) dies as well.
+            rows = conn.execute(
+                "SELECT a.title FROM agents a LEFT JOIN agents p ON p.key = a.parent_key "
+                "WHERE a.session_id LIKE 'ses_%' AND a.ended_at IS NULL AND a.status IN ('working', 'waiting') "
+                "AND a.last_activity_at > ? AND a.tmux_pane IS NULL AND (a.parent_key IS NULL OR p.tmux_pane IS NULL)",
+                (now - 1800,)).fetchall()
             conn.close()
         except Exception:
             rows = []
@@ -431,7 +438,8 @@ def web_work(proc: str = "/proc", db: Path | None = None, now: float | None = No
 
 
 def held(commit: str, now: float) -> bool:
-    """--auto waits while the web app's restart would kill running work; after HOLD_MAX_S it goes ahead anyway."""
+    """--auto waits while the web app's restart would kill running work; after HOLD_MAX_S it goes ahead anyway.
+    Only --auto following a ref holds: a manual switch, and the entrypoint's TOWER_REF loop, go ahead."""
     if not changed_files(running_commit(), commit, *WEB_APP_FILES):
         HELD_SINCE.unlink(missing_ok=True)
         return False

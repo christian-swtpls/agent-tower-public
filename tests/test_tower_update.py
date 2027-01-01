@@ -388,7 +388,30 @@ def test_web_work_finds_shells_under_the_web_apps_opencode_only(tu, tmp_path):
     proc(12, 11, "/cache/opencode-pty", "daemon")
     proc(13, 12, "bash", "/tmp/watch.sh")
     proc(14, 12, "/bin/bash")                                     # an interactive terminal: always there
+    proc(15, 12, "-bash")
+    proc(16, 12, "bash", "-l", "-i")
     proc(20, 1, "/x/bin/opencode", "serve", "--port", "40000")   # a terminal tab's own server: not restarted
     proc(21, 20, "/cache/opencode-pty", "daemon")
     proc(22, 21, "bash", "-c", "sleep 99")
     assert tu.web_work(str(tmp_path), db=tmp_path / "none.db") == ["shell: bash /tmp/watch.sh"]
+
+
+def test_web_work_counts_turns_of_web_tabs_not_of_tmux_tabs(tu, tmp_path):
+    import sqlite3
+    d = tmp_path / "p"
+    for pid, ppid, argv in ((10, 1, ["node", "/l/web_app/server.mjs"]), (11, 10, ["/x/opencode", "serve"])):
+        (d / str(pid)).mkdir(parents=True)
+        (d / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / str(pid) / "stat").write_text(f"{pid} (x) S {ppid} 0")
+    db = tmp_path / "tower.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE agents (key, session_id, parent_key, title, ended_at, status, last_activity_at, tmux_pane)")
+    conn.executemany("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?)", [
+        ("ses_web", "ses_web", None, "web tab", None, "working", 2990, None),
+        ("ses_web/a", "ses_web", "ses_web", "its subagent", None, "waiting", 2990, None),
+        ("ses_tmux", "ses_tmux", None, "tmux tab", None, "working", 2990, "%3"),        # its own server: not ended
+        ("ses_tmux/a", "ses_tmux", "ses_tmux", "tmux subagent", None, "working", 2990, None),
+        ("ses_old", "ses_old", None, "old", None, "working", 10, None),              # no activity for 30 min
+    ])
+    conn.commit(); conn.close()
+    assert tu.web_work(str(d), db=db, now=3000) == ["turn: web tab", "turn: its subagent"]
