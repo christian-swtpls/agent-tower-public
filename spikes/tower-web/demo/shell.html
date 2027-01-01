@@ -4,28 +4,28 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>web · Agent Tower</title>
 <!-- As the tower's page (window_bar.py): its logo as the favicon and home-screen icon, its theme colour. -->
-<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#14161c">
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><meta name="theme-color" content="#080808">
 <link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="tower-assets/icons.css">
 <link rel="stylesheet" href="tower-assets/tower-control.css">
 <link rel="stylesheet" href="tower-assets/phone-bar.css">
 <link rel="stylesheet" href="tower-assets/menu.css">
 <style>
-  :root { --side:#272b32; --card:#343941; --card-line:#474d57; --fg:#e8ebef; --dim:#9aa2ad; --on:#d8f0a2; --on-fg:#1d2410;
-          --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#3d4a66; --w:256px }
+  :root { --side:#080808; --card:#161616; --card-line:#242424; --fg:#e8e8e8; --dim:#8f8f8f; --on:#d8f0a2; --on-fg:#1d2410;
+          --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#2c2c2c; --radius:12px; --w:256px }
   * { box-sizing:border-box }
-  html,body { margin:0; height:100%; background:#121418; color:var(--fg); font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden }
+  html,body { margin:0; height:100%; background:#080808; color:var(--fg); font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden }
   button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0 }
   #side { position:absolute; left:0; top:0; bottom:0; width:var(--w); background:var(--side); display:flex; flex-direction:column;
-          border-right:1px solid #1b1e23; z-index:5; transition:transform .18s }
+          z-index:5; transition:transform .18s }
   #head { display:flex; align-items:center; gap:10px; padding:8px 8px 6px }
-  #logo { position:relative; width:46px; height:38px; border-radius:9px; background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
-  #sys { flex:1; display:flex; justify-content:space-around; font:600 11px/1.15 ui-monospace,monospace; color:#c9ced6; text-align:center }
+  #logo { position:relative; width:46px; height:38px; border-radius:var(--radius); background:var(--card); border:1px solid var(--card-line); display:grid; place-items:center; font-size:20px }
+  #sys { flex:1; display:flex; justify-content:space-around; font:600 11px/1.15 ui-monospace,monospace; color:#bdbdbd; text-align:center }
   #sys b { display:block; font-weight:600 }
   #list { flex:1; overflow-y:auto; padding:2px 8px 8px; display:flex; flex-direction:column; gap:7px; scrollbar-width:thin }
   .card { position:relative; display:block; width:100%; text-align:left; background:var(--card); border:1px solid var(--card-line);
-          border-radius:10px; padding:8px 26px 9px 11px; overflow:hidden }
-  .card:hover { border-color:#5b626d }
+          border-radius:var(--radius); padding:8px 26px 9px 11px; overflow:hidden }
+  .card:hover { border-color:#3a3a3a }
   .card.on { background:var(--on); color:var(--on-fg); border-color:var(--on) }
   .card.on .sub, .card.on .act { color:#3c4a22 }
   .card .stripe { position:absolute; left:0; top:0; bottom:0; width:4px }
@@ -48,11 +48,11 @@
   .need .btns { display:flex; gap:5px; margin-top:6px }
   .need .btns button { flex:1; padding:4px 0; border-radius:6px; background:#ffffff1c; font-size:12.5px; font-weight:600 }
   .need .btns .yes { background:#2f8a3e; color:#fff } .need .btns .no { background:#8a3434; color:#fff }
-  .tile { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; border-radius:10px; background:var(--card);
+  .tile { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; border-radius:var(--radius); background:var(--card);
           border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0 }
   .tile.dashed { border-style:dashed; background:transparent }
   .tile svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
-  #foot { border-top:1px solid #1b1e23; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#c9ced6 }
+  #foot { border-top:1px solid #1b1b1b; display:flex; justify-content:center; gap:28px; padding:10px 0 12px; color:#bdbdbd }
   #foot svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
   #main { position:absolute; left:var(--w); right:0; top:0; bottom:0; overflow:hidden }
   #main iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#080808; visibility:hidden }
@@ -60,7 +60,7 @@
   #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim) }
   #empty[hidden] { display:none }
   /* the tower's own pieces (tower-control.js): its Patrols tile in the sidebar, its page over the main area */
-  #list > .phone-cron-tab { display:flex; align-items:center; gap:6px; padding:11px 12px; white-space:nowrap; overflow:hidden; flex:none; border-radius:10px; background:var(--card);
+  #list > .phone-cron-tab { display:flex; align-items:center; gap:6px; padding:11px 12px; white-space:nowrap; overflow:hidden; flex:none; border-radius:var(--radius); background:var(--card);
       border:1px solid var(--card-line); font-weight:700; font-size:15.5px; color:#d4d9e0; text-align:left; position:relative }
   #list > .phone-cron-tab.tower-control-active { border-color:var(--on); color:var(--on) }
   #list > .phone-cron-tab.phone-tab-needs-input { background:#4a3d1c; border-color:var(--wait) }
@@ -76,7 +76,7 @@
   .card .badge.speak { border:0; cursor:pointer; background:#2a3340 } .card .badge.speak.is-speaking { background:#3d5a2a } .card .badge.speak.is-blocked { background:#f5d547; color:#20291a }
   .pb-grid .pb-card-peek, .pb-grid .pb-needs pre { white-space:pre-wrap; overflow-wrap:anywhere }
   /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
-  #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #353a43; color:#9aa3b0; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
+  #limits:not(:empty) { display:flex; flex-direction:column; gap:2px; padding:6px 10px; border-top:1px solid #1b1b1b; color:#9a9a9a; font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; cursor:help }
   #limits > span { display:flex; gap:8px; white-space:nowrap }
   #limits b { min-width:6ch; color:#c7cdd6; font-weight:700 }
   #limits .raised { color:#f5d547 }
@@ -85,14 +85,14 @@
   #new-where a { color:inherit }
   #bell.on svg { stroke:var(--on) } #bell.on { position:relative } #bell.on::after { content:""; position:absolute; right:7px; top:7px; width:7px; height:7px; border-radius:50%; background:var(--on) }
   #toast { position:fixed; left:12px; bottom:56px; max-width:min(360px, calc(100vw - 24px)); z-index:9; padding:9px 12px; border-radius:10px;
-    background:#272c34; border:1px solid #3c424c; color:#eaedf2; font-size:13px; box-shadow:0 4px 14px #0008 }
+    background:#1f1f1f; border:1px solid #2e2e2e; color:#eaeaea; font-size:13px; box-shadow:0 4px 14px #0008 }
   @media (max-width:767px) {
     #side { transform:translateX(-100%); width:min(86vw,320px); box-shadow:0 0 40px #000a }
     body.drawer #side { transform:none }
     #main { left:0; top:calc(62px + env(safe-area-inset-top)); border-radius:0 }
     #pbar { display:flex; position:absolute; left:0; right:0; top:0; z-index:4; min-width:0; align-items:center; gap:6px; min-height:62px;
       box-sizing:border-box; padding:max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
-      background:#181b20; border-bottom:1px solid #353a43; user-select:none }
+      background:#161616; border-bottom:1px solid #242424; user-select:none }
     body.drawer #side { top:0; z-index:6 }
     body.drawer::after { content:""; position:fixed; inset:0; background:#0008; z-index:5 }
   }
@@ -100,7 +100,7 @@
   dialog::backdrop { background:#000a }
   dialog h2 { margin:0 0 12px; font-size:16px }
   dialog label { display:block; color:var(--dim); margin:10px 0 4px; font-size:13px }
-  dialog input, dialog textarea { width:100%; background:#1a1d22; color:var(--fg); border:1px solid var(--card-line); border-radius:8px; padding:8px; font:inherit; font-size:14px }
+  dialog input, dialog textarea { width:100%; background:#101010; color:var(--fg); border:1px solid var(--card-line); border-radius:8px; padding:8px; font:inherit; font-size:14px }
   dialog textarea { min-height:90px; resize:vertical }
   dialog .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px }
   dialog .row button { padding:7px 14px; border-radius:8px; background:var(--card) }
