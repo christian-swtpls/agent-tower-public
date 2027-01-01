@@ -65,6 +65,7 @@
     besideSend(buttons)   // narrow too: the fixed corner spot sat under the message box once the model name was long
     ownLinks()
     terminalPaste()
+    holdSpace()
   }, 300)
 
   // Paste into OpenCode's terminal: its Ctrl+V / Cmd+V reads the clipboard through navigator.clipboard.read(), which
@@ -162,13 +163,50 @@
     s.r.onend = () => {
       if (s.wanted) { try { s.last = ""; return s.r.start() } catch {} }
       on = null; mic.setAttribute("aria-pressed", "false")
-      if (s.text) pasteText(s.text + " ")
+      if (s.text) pasteText(s.text + " ").then(() => { if (s.send) send() })
       say(s.error, s.error ? 4000 : 0)
     }
     try { s.r.start() } catch { on = null; return say("Speech could not start", 4000) }
-    mic.setAttribute("aria-pressed", "true"); say("Listening… tap the mic to finish")
+    mic.setAttribute("aria-pressed", "true"); say(hint)
+    return s
   }
   mic.addEventListener("click", () => on ? stop() : start())
+
+  // Hold Space in the message box to talk, let go to send. A Space held less than HOLD is a plain space (typed then,
+  // on release); a longer one starts listening (before the key repeats, ~500 ms). Leaving the page while holding
+  // stops without sending.
+  const HOLD = 350
+  let hint = "Listening… tap the mic to finish"
+  function send() {
+    setTimeout(() => {
+      const b = [...f.contentDocument.querySelectorAll('button,[role="button"]')].find((e) => name(e) === "Send")
+      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") b.click()
+    }, 80)
+  }
+  function holdSpace() {
+    const w = f.contentWindow
+    if (!w || w.__towerSpace) return
+    let timer = 0, held = null, down = false
+    const plain = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.isComposing
+    w.addEventListener("keydown", (e) => {
+      if (!plain(e)) return
+      if (down || held) return void e.preventDefault()   // the key repeating while held
+      if (on || !isBox(e.target) || !Recognition()) return
+      e.preventDefault(); down = true
+      timer = setTimeout(() => { hint = "Listening… let go of Space to send"; held = start(); hint = "Listening… tap the mic to finish" }, HOLD)
+    }, true)
+    const release = (sending) => {
+      clearTimeout(timer)
+      const s = held; held = null
+      if (!down) return
+      down = false
+      if (!s) return sending && w.document.execCommand("insertText", false, " ")   // a short tap: the space it meant
+      if (on === s) { s.send = sending; stop() }
+    }
+    w.addEventListener("keyup", (e) => { if (e.code === "Space" && (down || held)) { e.preventDefault(); release(true) } }, true)
+    w.addEventListener("blur", () => release(false))
+    w.__towerSpace = true
+  }
 
   // The keyboard belongs to OpenCode's page. The Tower listens for its Ctrl+Alt shortcuts on this window (web-tabs.js).
   addEventListener("focus", () => f.contentWindow.focus())
