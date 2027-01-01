@@ -166,6 +166,16 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
   }
   const shared = { secret, version, port: assetsPort }
   const isUp = sharedIsUp(shared)
+  // The holder's proof is not enough: it must also serve the file. A holder whose own server can't serve it (404)
+  // would leave this tab with no wasm, so this tab serves the file itself instead of redirecting.
+  async function holderServes(path) {
+    if (!(await isUp())) return false
+    try {
+      const answer = await fetch(`http://${HOST}:${assetsPort}${path}`, { signal: AbortSignal.timeout(2000) })
+      await answer.body?.cancel()
+      return answer.ok
+    } catch { return false }
+  }
 
   async function preview(url, res) {
     const session = url.searchParams.get("session") ?? ""
@@ -214,7 +224,7 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
     }
     const { path, headers } = forward(req, url)
     if (req.method === "GET" && SHARED.test(path)) {
-      return await isUp() ? res.writeHead(307, { location: `/apps/${assetsPort}${path}`, "cache-control": "no-store" }).end()
+      return await holderServes(path) ? res.writeHead(307, { location: `/apps/${assetsPort}${path}`, "cache-control": "no-store" }).end()
         : asset(req, res, path)
     }
     if (req.method === "GET" && /\.(js|css)\?v=[\w-]+$/.test(path)) return asset(req, res, path)
