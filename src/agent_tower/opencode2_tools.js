@@ -62,7 +62,7 @@
     // Only beside OpenCode's message box: without one on screen (a dock panel over the chat) they have nothing to paste
     // into, and in the page's corner they would sit on the panel's footer. While listening, always (to stop it).
     bar.style.visibility = (row && !away && !covered) || on ? "visible" : "hidden"
-    besideSend(narrow.matches ? [] : buttons)
+    besideSend(buttons)   // narrow too: the fixed corner spot sat under the message box once the model name was long
     ownLinks()
   }, 300)
 
