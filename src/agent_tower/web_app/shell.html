@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="tower-assets/menu.css">
 <style>
   :root { --side:#080808; --card:#161616; --card-line:#242424; --fg:#e8e8e8; --dim:#8f8f8f; --on:#d8f0a2; --on-fg:#1d2410;
-          --busy:#5cc46a; --wait:#f0b429; --err:#f85149; --done:#58a6ff; --badge:#2c2c2c; --radius:12px; --w:256px }
+          --wait:#f0b429; --err:#f85149; --badge:#2c2c2c; --radius:12px; --w:256px }
   * { box-sizing:border-box }
   html,body { margin:0; height:100%; background:#080808; color:var(--fg); font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden }
   button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0 }
@@ -39,10 +39,11 @@
   .card .act.busy { color:#9fdca7 } .card.on .act.busy { color:#2d6a1f }
   .card .act.err { color:var(--err) }
   .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
-  .card .bar { position:absolute; left:10px; right:10px; bottom:2px; height:3px; border-radius:2px; background:var(--busy); animation:work 1.6s ease-in-out infinite }
-  .card.done-dot::after { content:""; position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%; background:var(--done) }
-  .card .bar.bg { background:#5cc46a66; animation-duration:2.8s }   /* only a shell runs on: slower and dimmer than a turn */
-  @keyframes work { 0% { opacity:.35 } 50% { opacity:1 } 100% { opacity:.35 } }
+  /* One dot per card, as the phone bar's (phone-bar.css .pb-dot): pulsing while the tab moves on without you,
+     still when nothing happens until someone acts; its colour says why (needs you, failed, something new to read). */
+  .card .pb-dot.card-dot { position:absolute; right:9px; top:9px }
+  .card .pb-dot.card-dot[data-state="idle"] { background:transparent }
+  .card.on .pb-dot.card-dot { box-shadow:0 0 0 1.5px #1d2410 }   /* yellow on the selected card's light green */
   .need { margin-top:7px; padding:7px; border-radius:8px; background:#3d3420; color:#f6e7bf; font-size:12.5px; white-space:normal }
   .card.on .need { background:#f7e7b5; color:#4a3500 }
   .need code { font:12px ui-monospace,monospace; word-break:break-all }
@@ -225,20 +226,37 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const ago = (t) => { if (!t) return ""; const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d` }
 const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>'
 
+// Where a tab stands, one answer for the card, the phone bar and the session grid:
+//   needs     still: a permission or question waits on you (also a subagent's)
+//   working   pulses: a turn runs
+//   long-wait still: the turn failed
+//   unread    still: it finished a turn you haven't looked at
+//   working   pulses: the turn is over, a shell or subagent it started runs on and will wake it
+//   idle      still: nothing new; it waits for your next prompt
+// A failure or an unread answer wins over a shell running on: a dev server or `tail -f` never ends, and would hide
+// them for good. Once read, the tab pulses again.
+const onScreen = (id) => id === shown && !chromeOn && !document.body.classList.contains("control-mode")
+function tabState(t) {
+  if (t.pending?.length) return "needs"
+  if (t.status === "busy") return "working"
+  if (t.status === "error") return "long-wait"
+  if (t.done && !onScreen(t.id) && t.done > (seen[t.id] || 0)) return "unread"
+  return t.shells?.length || t.subagents?.length ? "working" : "idle"
+}
 function activity(t) {
   const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
   if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
-  const n = t.shells?.length || 0   // the turn ended, a shell it started runs on
+  const n = t.shells?.length || 0, m = t.subagents?.length || 0   // the turn ended, work it started runs on
   if (n) return `<div class="act busy">◐ ${n === 1 ? "1 shell" : `${n} shells`} running · ${esc(t.shells[0].command)}</div>`
+  if (m) return `<div class="act busy">◐ ${m === 1 ? "a subagent" : `${m} subagents`} running</div>`
   return last ? `<div class="act">✓ ${ago(t.last?.at || t.updated)} · ${esc(last)}</div>` : `<div class="act">${esc(short(t.folder))}</div>`
 }
 
 function card(t, i) {
   const el = document.createElement("div")
-  const unseen = t.done && t.id !== shown && t.done > (seen[t.id] || 0) && t.status === "idle"
-  el.className = "card" + (t.id === shown && !chromeOn && !document.body.classList.contains("control-mode") ? " on" : "") + (unseen ? " done-dot" : "")
+  el.className = "card" + (onScreen(t.id) ? " on" : "")
   el.draggable = true
   el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
   const waiting = t.pending?.length || 0
@@ -250,7 +268,7 @@ function card(t, i) {
       ? `<div class="need"><code>${esc(p.text)}</code><div class="btns"><button class="yes" data-req="${p.id}" data-d="once">Allow</button><button data-req="${p.id}" data-d="always">Always</button><button class="no" data-req="${p.id}" data-d="reject">Deny</button></div></div>`
       : `<div class="need">Question: ${esc(p.text)}<div class="btns"><button data-open>Answer</button></div></div>`).join("")}
     <span class="grip" title="Drag to move">⋮⋮</span>
-    ${t.status === "busy" ? '<span class="bar"></span>' : t.status === "idle" && t.shells?.length ? '<span class="bar bg"></span>' : ""}`
+    <span class="pb-dot card-dot" data-state="${tabState(t)}" aria-hidden="true"></span>`
   el.onclick = (e) => {
     const b = e.target.closest("button")
     if (b?.dataset.speak) { e.stopPropagation(); return speakTap(Number(b.dataset.speak)) }
@@ -271,8 +289,8 @@ function card(t, i) {
 
 // A turn you watched end is seen: the tab on screen (not behind Chrome or Tower control, the window not hidden) keeps
 // its seen time at its last turn's end. Before, seen moved only when you switched to a tab, so the tab you were reading
-// got the blue dot as soon as you left it.
-const watching = () => shown && !chromeOn && !document.body.classList.contains("control-mode") && !document.hidden
+// got the unread dot as soon as you left it.
+const watching = () => shown && onScreen(shown) && !document.hidden
 function markSeen(id) {
   const done = state.tabs.find((x) => x.id === id)?.done || 0
   if (!id || (seen[id] || 0) >= done) return   // both on the server's clock: no skew with the browser's
@@ -337,7 +355,6 @@ function render() {
 
 // The phone bar, as the tower's phone-bar.js draws it: name and state dot, then what it wants (else the model), then
 // what runs now; the meter's bars are CPU, RAM and disk; the count box has a yellow badge for tabs that need you.
-const DOT = { busy: "working", waiting: "needs", error: "long-wait", idle: "idle" }
 function drawPhoneBar(cur, needs, s) {
   const control = document.body.classList.contains("control-mode")
   const [name, sub, doing] = ["name", "sub:not(.pb-current-doing)", "doing"].map((k) => $(`#pb-current .pb-current-${k}`))
@@ -349,8 +366,7 @@ function drawPhoneBar(cur, needs, s) {
     sub.textContent = (cur.pending?.[0]?.text) || `${(cur.model || "OpenCode").replace(/^Claude /, "")}${cur.ctx != null ? ` · ctx ${cur.ctx}%` : ""}`
     const last = cur.last ? (cur.last.kind === "tool" ? `>_ ${cur.last.tool}: ${cur.last.text}` : cur.last.text) : ""
     doing.textContent = cur.status === "busy" ? (last || "Working") : (last || "Idle")
-    const unseen = cur.done && cur.done > (seen[cur.id] || 0) && cur.status === "idle"
-    dot.dataset.state = unseen ? "unread" : cur.status === "idle" && cur.shells?.length ? "working" : DOT[cur.status] || "idle"
+    dot.dataset.state = tabState(cur)
   } else { name.textContent = "Tower control"; sub.textContent = "Tap for sessions"; doing.textContent = "\u00a0"; dot.dataset.state = "" }
   const level = (v) => v >= 90 ? "high" : v >= 75 ? "raised" : ""
   for (const bar of document.querySelectorAll("#pb-meter .pb-meter-bar")) {
@@ -925,9 +941,8 @@ $("#pbar").addEventListener("click", (e) => { if (swiped) { e.stopPropagation();
 const grid = document.createElement("dialog")
 grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
-// One order everywhere: needs you, working, failed, unread, a shell running on, idle.
-const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
-  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : t.status === "idle" && t.shells?.length ? "working" : "idle"
+// One answer everywhere: tabState (above).
+const cardState = tabState
 const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`

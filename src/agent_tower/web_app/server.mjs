@@ -257,6 +257,8 @@ async function bootstrap() {
   for (const id of meta.open) if (!sessions.has(id)) await refresh(id)
   const active = await api("/api/session/active").catch(() => null)
   for (const id of Object.keys(active?.data ?? {})) { const s = sessions.get(id); if (s) s.status = "busy" }   // {id: {type: "running"}}
+  // Subagents already running (their tab's turn may have ended): they keep their tab moving.
+  for (const id of Object.keys(active?.data ?? {})) if (!sessions.has(id)) onSubagent({ type: "session.execution.started" }, { sessionID: id })
   for (const s of sessions.values()) {
     if (!meta.open.includes(s.id)) continue
     await Promise.all([usage(s.id), lastFromHistory(s.id)])
@@ -291,17 +293,40 @@ const parentLookup = (sid) => {
   if (!lookups.has(sid)) lookups.set(sid, api(`/api/session/${sid}`).then((r) => r?.data?.parentID ?? null, () => { lookups.delete(sid); return null }))   // failed: ask again next time
   return lookups.get(sid)
 }
-let shellQueue = Promise.resolve()   // shell events one at a time, in the order they came
+let shellQueue = Promise.resolve()   // shell and subagent events one at a time, in the order they came
 function onShell(ev, d) { shellQueue = shellQueue.then(() => applyShell(ev, d)).catch(() => {}) }
+function onSubagent(ev, d) { shellQueue = shellQueue.then(() => applySubagent(ev, d)).catch(() => {}) }
+async function tabOf(sessionID) {   // the tab a session (a subagent, nested or not) belongs to
+  for (let i = 0; i < 4 && !sessions.has(rootOf(sessionID)); i++) {
+    const at = rootOf(sessionID), parent = await parentLookup(at)
+    if (!parent) return null
+    parentOf.set(at, parent)
+  }
+  return sessions.get(rootOf(sessionID)) ?? null
+}
+// A subagent still running once its tab's turn ended keeps the tab moving (it wakes the agent when it hands back).
+async function applySubagent(ev, d) {
+  const s = await tabOf(d.sessionID)
+  if (!s || s.id === d.sessionID) return
+  s.subagents = (s.subagents ?? []).filter((x) => x !== d.sessionID)
+  if (ev.type === "session.execution.started") s.subagents.push(d.sessionID)
+  changed()
+}
+// A subagent's permission or question waits on you in its tab (OpenCode's own client puts it on the parent too);
+// the pending item keeps the subagent's session, which the reply goes to.
+function onChildPending(ev, d) { shellQueue = shellQueue.then(() => applyChildPending(ev, d)).catch(() => {}) }
+async function applyChildPending(ev, d) {
+  const s = await tabOf(d.sessionID)
+  if (!s || s.id === d.sessionID) return
+  if (ev.type === "permission.asked") addPending(s, { kind: "permission", id: d.id, text: describe(d), session: d.sessionID })
+  else if (ev.type === "form.created") addPending(s, { kind: "question", id: d.id ?? d.formID, text: formText(d), session: d.sessionID })
+  else dropPending(s, d.id ?? d.requestID ?? d.formID)
+  changed()
+}
 async function applyShell(ev, d) {
   const sh = d.shell ?? {}
   if (!sh.id) return
-  for (let i = 0; i < 4 && !sessions.has(rootOf(d.sessionID)); i++) {
-    const at = rootOf(d.sessionID), parent = await parentLookup(at)
-    if (!parent) return
-    parentOf.set(at, parent)
-  }
-  const s = sessions.get(rootOf(d.sessionID))
+  const s = await tabOf(d.sessionID)
   if (!s) return
   s.shells = (s.shells ?? []).filter((x) => x.id !== sh.id)
   if (ev.type === "session.shell.started" && sh.status !== "exited") {
@@ -312,6 +337,18 @@ async function applyShell(ev, d) {
 // A missed "ended" (a dropped event stream) must not leave a tab busy for good: every 30 s, drop the shells OpenCode
 // no longer lists as running (GET /api/shell lists the running ones of a folder). Only shells known before the check
 // started: one whose "started" arrives meanwhile is not in the list yet. A folder that fails keeps its shells.
+setInterval(async () => {   // subagents: keep only those OpenCode still runs (a missed "succeeded" would pulse for good)
+  const known = [...sessions.values()].flatMap((s) => s.subagents ?? [])
+  if (!known.length) return
+  let active
+  try { active = new Set(Object.keys((await api("/api/session/active"))?.data ?? {})) } catch { return }
+  let dropped = false
+  for (const s of sessions.values()) {
+    const keep = (s.subagents ?? []).filter((x) => !known.includes(x) || active.has(x))
+    if (keep.length !== (s.subagents ?? []).length) { s.subagents = keep; dropped = true }
+  }
+  if (dropped) changed()
+}, 30000)
 setInterval(async () => {
   const known = new Set(), folders = new Set()
   for (const s of sessions.values()) for (const x of s.shells ?? []) { known.add(x.id); folders.add(x.folder ?? s.folder) }
@@ -342,7 +379,12 @@ function onEvent(ev) {
   if (ev.type === "session.shell.started" || ev.type === "session.shell.ended") { onShell(ev, d); return }
   if (ev.type === "session.deleted") parentOf.delete(id)
   const s = sessions.get(id)
-  if (!s) { if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id); return }
+  if (!s) {
+    if (/^session\.execution\.(started|succeeded|failed|interrupted)$/.test(ev.type)) onSubagent(ev, d)
+    if (/^(permission\.(asked|replied)|form\.(created|replied|cancelled))$/.test(ev.type)) onChildPending(ev, d)
+    if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id)
+    return
+  }
   switch (ev.type) {
     case "session.tool.input.started":
       toolNames.set(d.id, d.name)
@@ -367,7 +409,7 @@ function onEvent(ev) {
     case "form.created": addPending(s, { kind: "question", id: d.id ?? d.formID, text: formText(d) }); break
     case "form.replied": case "form.cancelled": dropPending(s, d.id ?? d.formID); break
     case "session.renamed": case "session.metadata.updated": refresh(id); return
-    case "session.archived": case "session.deleted": s.archived = true; s.shells = []; break
+    case "session.archived": case "session.deleted": s.archived = true; s.shells = []; s.subagents = []; break
     default: return
   }
   s.updated = Date.now()
@@ -488,8 +530,10 @@ const actions = {
   async color({ id, color }) { if (color) meta.colors[id] = color; else delete meta.colors[id]; saveMeta(); changed(); return {} },
   async rename({ id, title }) { await api(`/api/session/${id}`, { title }, "PATCH"); await refresh(id); return {} },
   async permission({ id, request: req, decision }) {
-    await api(`/api/session/${id}/permission/${req}/reply`, { decision })
-    const s = sessions.get(id); if (s) { dropPending(s, req); changed() }
+    const s = sessions.get(id)
+    const asker = s?.pending.find((p) => p.id === req)?.session ?? id   // a subagent's permission: reply to it
+    await api(`/api/session/${asker}/permission/${req}/reply`, { decision })
+    if (s) { dropPending(s, req); changed() }
     return {}
   },
   async interrupt({ id }) { await api(`/api/session/${id}/interrupt`, {}); return {} },
