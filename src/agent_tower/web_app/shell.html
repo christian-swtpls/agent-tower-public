@@ -266,7 +266,18 @@ function card(t, i) {
   return el
 }
 
+// A turn you watched end is seen: the tab on screen (not behind Chrome or Tower control, the window not hidden) keeps
+// its seen time at its last turn's end. Before, seen moved only when you switched to a tab, so the tab you were reading
+// got the blue dot as soon as you left it.
+const watching = () => shown && !chromeOn && !document.body.classList.contains("control-mode") && !document.hidden
+function markSeen(id) {
+  const done = state.tabs.find((x) => x.id === id)?.done || 0
+  if (!id || (seen[id] || 0) >= done) return   // both on the server's clock: no skew with the browser's
+  seen[id] = done
+  localStorage.setItem("tw.seen", JSON.stringify(seen))
+}
 function render() {
+  if (watching()) markSeen(shown)
   const s = state.sys || {}
   // As the tower's meter (window-bar.html loadSystem): yellow from 75 %, red from 90 %.
   for (const k of ["cpu", "ram", "disk"]) {
@@ -358,12 +369,13 @@ document.addEventListener("tower-control:waiting", (e) => {
 
 const leaveControl = () => document.dispatchEvent(new Event("phone-tabs:terminal"))   // tower-control.js steps aside
 function show(id) {
+  const was = watching()   // before leaving Chrome or Tower control: behind them the tab was not watched
   leaveControl()
   if (chromeOn) stopChrome()
+  if (was) markSeen(shown)   // the tab you leave: what ended while you read it is seen
   shown = id
-  seen[id] = Date.now()
+  markSeen(id)
   localStorage.setItem("tw.shown", id)
-  localStorage.setItem("tw.seen", JSON.stringify(seen))
   document.body.classList.remove("drawer")
   render()
 }
@@ -402,7 +414,10 @@ async function showChrome(page) {
   $("#keys").focus({ preventScroll: true })
 }
 function stopChrome() { chromeOn = false; frameLoop++ }
-document.addEventListener("visibilitychange", () => { if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) } })
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && watching()) { markSeen(shown); render() }   // back to the window: the tab on screen is seen
+  if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) }
+})
 
 let inputQueue = Promise.resolve()
 const send = (ev) => (inputQueue = inputQueue.then(() => fetch("/desktop/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ev) }).catch(() => {})))
