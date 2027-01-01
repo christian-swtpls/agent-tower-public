@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watchFile, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { clearStaleTurns } from "./stale-turns.mjs"
 
 const need = (name) => { const v = process.env[name]; if (!v) { console.error(`${name} is not set: start this with \`agent-tower web serve\``); process.exit(2) } return v }
 const PORT = Number(process.env.AGENT_TOWER_WEB_PORT ?? 47900)
@@ -367,6 +368,20 @@ setInterval(async () => {
   }
   if (dropped) changed()
 }, 30000)
+// A turn OpenCode still lists as running after its history says it ended holds the tab's messages on "Waiting to
+// send..." for good (stale-turns.mjs): every 30 s, interrupt such a turn. A turn that really runs is left alone.
+let clearing = false
+const staleTried = new Map()
+setInterval(async () => {
+  if (clearing) return
+  clearing = true
+  try {
+    for (const { id, cleared } of await clearStaleTurns({ api, tabs: sessions, tried: staleTried, log })) {
+      const s = sessions.get(id)
+      if (s && cleared && s.status !== "idle") { s.status = "idle"; s.pending = []; changed() }
+    }
+  } finally { clearing = false }
+}, 30000)
 
 function onEvent(ev) {
   const d = ev.data ?? {}
@@ -379,6 +394,7 @@ function onEvent(ev) {
   if (ev.type === "session.shell.started" || ev.type === "session.shell.ended") { onShell(ev, d); return }
   if (ev.type === "session.deleted") parentOf.delete(id)
   const s = sessions.get(id)
+  if (s) s.lastEvent = Date.now()   // a session with events is not stale (stale-turns.mjs)
   if (!s) {
     if (/^session\.execution\.(started|succeeded|failed|interrupted)$/.test(ev.type)) onSubagent(ev, d)
     if (/^(permission\.(asked|replied)|form\.(created|replied|cancelled))$/.test(ev.type)) onChildPending(ev, d)
