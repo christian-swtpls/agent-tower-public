@@ -249,7 +249,8 @@ function activity(t) {
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
   if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
-  if (t.elsewhere?.busy) return `<div class="act busy">● ${esc(last || "working…")}</div>`   // its turn runs in its terminal tab's server
+  // Its turn runs in its terminal tab's own server: this server gets none of its events, so `last` would be old news.
+  if (t.elsewhere?.busy) return `<div class="act busy">● working in its terminal tab</div>`
   // The turn ended, work it started runs on: shells, subagents (here or in its terminal tab's server), Dagu runs.
   const n = t.shells?.length || 0, m = (t.subagents?.length || 0) + (t.elsewhere?.subagents?.length || 0), d = t.dagu?.length || 0
   if (n) return `<div class="act busy">◐ ${n === 1 ? "1 shell" : `${n} shells`} running · ${esc(t.shells[0].command)}</div>`

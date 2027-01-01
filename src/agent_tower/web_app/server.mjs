@@ -390,7 +390,7 @@ function readDagu() {
 }
 let looking = false
 setInterval(async () => {
-  if (looking) return
+  if (looking || !ocPid) return   // before its own server runs, it would count itself as one of the others
   looking = true
   try {
     const found = await byTab(await running(servers({ db: DB, self: ocPid }), getElsewhere), sessions, tabOf)
