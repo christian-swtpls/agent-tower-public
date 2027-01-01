@@ -67,7 +67,11 @@
   #list > .phone-cron-tab .phone-cron-short, #list > .phone-cron-tab .phone-tab-dot { display:none }
   #list > .phone-cron-tab .phone-cron-badge { margin-left:auto; font-size:12px; padding:1px 7px; border-radius:9px; background:var(--wait); color:#2b1d00 }
   #logo.tower-control-active { border-color:var(--on) }
-  #main > .tower-control { position:absolute; inset:0; z-index:3 }
+  #main > .tower-control { position:absolute; inset:0; z-index:3;
+    /* tower-control.css in OpenCode's colours, as the sidebar */
+    --tc-ground:#0a0a0a; --tc-card:var(--card); --tc-line:var(--card-line); --tc-raised:#1f1f1f; --tc-edge:#333;
+    --tc-sunk:#050505; --tc-dim:var(--dim); --tc-fg:var(--fg) }
+  #main > .tower-control .tc-nav button[aria-current] { border-bottom-color:var(--on) }
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
   #sys { cursor:pointer }
