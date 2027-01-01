@@ -284,20 +284,25 @@ function dropPending(s, id) {
 // not known: OpenCode's shell list has no session to put them on.
 const parentOf = new Map()   // subagent session -> its parent
 const rootOf = (id) => { for (let i = 0; i < 20 && parentOf.has(id); i++) id = parentOf.get(id); return id }
-async function onShell(ev, d, tries = 0) {
+// A subagent created before this server started: its parent is asked for once per session, and the shell events
+// of that session wait on the same answer, so started and ended stay in order. null: no parent (not a tab's).
+const lookups = new Map()   // session -> Promise<parentID | null>
+const parentLookup = (sid) => {
+  if (!lookups.has(sid)) lookups.set(sid, api(`/api/session/${sid}`).then((r) => r?.data?.parentID ?? null, () => { lookups.delete(sid); return null }))   // failed: ask again next time
+  return lookups.get(sid)
+}
+let shellQueue = Promise.resolve()   // shell events one at a time, in the order they came
+function onShell(ev, d) { shellQueue = shellQueue.then(() => applyShell(ev, d)).catch(() => {}) }
+async function applyShell(ev, d) {
   const sh = d.shell ?? {}
   if (!sh.id) return
-  const s = sessions.get(rootOf(d.sessionID))
-  if (!s) {
-    // A subagent created before this server started: ask for its parent once (and its parent's, for a nested one).
-    if (tries > 3) return
-    try {
-      const info = (await api(`/api/session/${rootOf(d.sessionID)}`)).data
-      if (!info?.parentID) return
-      parentOf.set(info.id, info.parentID)
-    } catch { return }
-    return onShell(ev, d, tries + 1)
+  for (let i = 0; i < 4 && !sessions.has(rootOf(d.sessionID)); i++) {
+    const at = rootOf(d.sessionID), parent = await parentLookup(at)
+    if (!parent) return
+    parentOf.set(at, parent)
   }
+  const s = sessions.get(rootOf(d.sessionID))
+  if (!s) return
   s.shells = (s.shells ?? []).filter((x) => x.id !== sh.id)
   if (ev.type === "session.shell.started" && sh.status !== "exited") {
     s.shells.push({ id: sh.id, command: String(sh.command ?? "").replace(/\s+/g, " ").slice(0, 120), folder: s.folder })

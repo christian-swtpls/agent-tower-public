@@ -912,7 +912,7 @@ grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
 // One order everywhere: needs you, working, failed, unread, a shell running on, idle.
 const cardState = (t) => t.pending?.length ? "needs" : t.status === "busy" ? "working" : t.status === "error" ? "long-wait"
-  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : t.shells?.length ? "working" : "idle"
+  : t.done && t.done > (seen[t.id] || 0) && t.id !== shown ? "unread" : t.status === "idle" && t.shells?.length ? "working" : "idle"
 const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
