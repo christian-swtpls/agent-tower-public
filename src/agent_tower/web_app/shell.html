@@ -373,7 +373,7 @@ async function pullFrames(loop) {
   let seq = 0
   while (chromeOn && loop === frameLoop && !document.hidden) {
     try {
-      const r = await fetch("desktop/frame?after=" + seq, { cache: "no-store" })
+      const r = await fetch("/desktop/frame?after=" + seq, { cache: "no-store" })
       if (!r.ok) throw new Error()
       seq = Number(r.headers.get("X-Frame")) || 0
       const url = URL.createObjectURL(await r.blob())
@@ -391,7 +391,7 @@ async function pullFrames(loop) {
 }
 async function showChrome(page) {
   leaveControl()
-  if (page) await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activate", ids: [page] }) }).catch(() => {})
+  if (page) await fetch("/desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activate", ids: [page] }) }).catch(() => {})
   chromeOn = true
   document.body.classList.remove("drawer")
   frameLoop++; pullFrames(frameLoop)
@@ -402,17 +402,27 @@ function stopChrome() { chromeOn = false; frameLoop++ }
 document.addEventListener("visibilitychange", () => { if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) } })
 
 let inputQueue = Promise.resolve()
-const send = (ev) => (inputQueue = inputQueue.then(() => fetch("desktop/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ev) }).catch(() => {})))
+const send = (ev) => (inputQueue = inputQueue.then(() => fetch("/desktop/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ev) }).catch(() => {})))
 function point(e) {
   const r = screenImg.getBoundingClientRect(), w = screenImg.naturalWidth || r.width, h = screenImg.naturalHeight || r.height
   const scale = Math.min(r.width / w, r.height / h), left = r.left + (r.width - w * scale) / 2
   return { x: Math.round((e.clientX - left) / scale), y: Math.round((e.clientY - r.top) / scale) }
 }
 const BTN = { 0: 1, 1: 2, 2: 3 }
-let moveTimer = null, lastMove = null
+// Moves are coalesced as in the tower's Chrome view (chrome-window.js): at most one is on its way and only the newest
+// position waits behind it, so on a slow link the cursor skips ahead instead of replaying every step late.
+let moveTimer = null, pendingMove = null, moveInFlight = false
+function flushMove() {
+  moveTimer = null
+  if (!pendingMove || moveInFlight) return
+  const position = pendingMove
+  pendingMove = null
+  moveInFlight = true
+  send({ type: "move", ...position }).finally(() => { moveInFlight = false; if (pendingMove) flushMove() })
+}
 screenImg.addEventListener("pointerdown", (e) => { e.preventDefault(); screenImg.setPointerCapture(e.pointerId); send({ type: "down", button: BTN[e.button] ?? 1, ...point(e) }); $("#keys").focus({ preventScroll: true }) })
 screenImg.addEventListener("pointerup", (e) => { e.preventDefault(); send({ type: "up", button: BTN[e.button] ?? 1, ...point(e) }) })
-screenImg.addEventListener("pointermove", (e) => { lastMove = point(e); if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; send({ type: "move", ...lastMove }) }, 30) })
+screenImg.addEventListener("pointermove", (e) => { pendingMove = point(e); if (!moveTimer && !moveInFlight) moveTimer = setTimeout(flushMove, 16) })
 screenImg.addEventListener("contextmenu", (e) => e.preventDefault())
 screenImg.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "wheel", steps: Math.max(-30, Math.min(30, Math.round(e.deltaY / 40) || Math.sign(e.deltaY))), ...point(e) }) }, { passive: false })
 const KEYSYM = { Enter: "Return", Backspace: "BackSpace", Tab: "Tab", Escape: "Escape", Delete: "Delete", ArrowLeft: "Left", ArrowRight: "Right",
@@ -433,7 +443,7 @@ $("#keys").addEventListener("paste", (e) => { e.preventDefault(); const t = e.cl
 async function togglePages(anchor) {
   const box = $("#pagelist")
   if (!box.hidden) { box.hidden = true; return }
-  const data = await fetch("desktop/tabs", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ tabs: [] }))
+  const data = await fetch("/desktop/tabs", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ tabs: [] }))
   const ownerOf = (id) => state.tabs.find((t) => (t.chrome || []).some((p) => p.id === id))?.title
   box.innerHTML = (data.tabs || []).map((p) => `<div class="page" data-id="${p.id}"><span class="tt" title="${esc(p.url)}">${esc(p.title || p.url)}</span>
     <span class="ow">${esc(ownerOf(p.id) || (p.owner?.kind === "agent" ? p.owner.name : p.owner?.kind === "you" ? "you" : ""))}</span><button data-close="${p.id}" title="Close">×</button></div>`).join("")
@@ -446,7 +456,7 @@ async function togglePages(anchor) {
 $("#pagelist").addEventListener("click", async (e) => {
   const close = e.target.closest("[data-close]")
   if (close) {
-    await fetch("desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "close", ids: [close.dataset.close] }) })
+    await fetch("/desktop/tabs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "close", ids: [close.dataset.close] }) })
     close.closest(".page").remove(); return
   }
   const row = e.target.closest(".page[data-id]")

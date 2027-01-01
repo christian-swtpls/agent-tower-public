@@ -68,7 +68,10 @@ def environment(browser: str | None = None) -> dict[str, str]:
            "AGENT_TOWER_OPENCODE_BIN": program, "AGENT_TOWER_BIN": tower(),
            "AGENT_TOWER_WEB_TABS": str(web_tabs._file()), "AGENT_TOWER_WEB_HOME": str(_home() / "web"),
            "AGENT_TOWER_WEB_PORT": str(PORT), "AGENT_TOWER_WEB_OPENCODE_PORT": str(OPENCODE_PORT),
-           "AGENT_TOWER_WEB_PREFIX": PREFIX}
+           "AGENT_TOWER_WEB_PREFIX": PREFIX,
+           # the terminal tabs' pages' secret: the app's 29 MB then comes from their one fixed port, which the browser
+           # keeps cached across restarts (opencode2_page.js ASSETS_PORT), not from a new random port each start
+           "AGENT_TOWER_PAGE_SECRET": opencode2.page_secret()}
     if browser:
         env["AGENT_TOWER_BROWSER"] = browser
     env.pop("OPENCODE_SERVER_PASSWORD", None)
