@@ -64,7 +64,29 @@
     bar.style.visibility = (row && !away && !covered) || on ? "visible" : "hidden"
     besideSend(buttons)   // narrow too: the fixed corner spot sat under the message box once the model name was long
     ownLinks()
+    terminalPaste()
   }, 300)
+
+  // Paste into OpenCode's terminal: its Ctrl+V / Cmd+V reads the clipboard through navigator.clipboard.read(), which
+  // waits on a permission prompt (and in a frame, often never shows one), so nothing arrives. Instead the key is kept
+  // from OpenCode, the browser pastes natively (no permission needed), and the text goes in as typed input, the way
+  // the terminal's hidden textarea takes keystrokes.
+  const isTerminal = (el) => el?.tagName === "TEXTAREA" && /^Terminal/.test(el.getAttribute("aria-label") ?? "")
+  function terminalPaste() {
+    const w = f.contentWindow
+    if (!w || w.__towerPaste) return
+    w.addEventListener("keydown", (e) => {
+      if (e.key?.toLowerCase() === "v" && (e.ctrlKey || e.metaKey) && !e.altKey && isTerminal(e.target)) e.stopImmediatePropagation()
+    }, true)
+    w.addEventListener("paste", (e) => {
+      if (!isTerminal(e.target)) return
+      const text = e.clipboardData?.getData("text/plain")
+      e.stopImmediatePropagation(); e.preventDefault()
+      if (text) e.target.dispatchEvent(new w.InputEvent("beforeinput",
+        { inputType: "insertText", data: text.replace(/\r?\n/g, "\r"), bubbles: true, cancelable: true }))
+    }, true)
+    w.__towerPaste = true
+  }
 
   // A Tower page from a dock panel (Open in Dagu): OpenCode opens only full http(s) addresses and tells its plugins no
   // page address, so the panel opens http://tower.invalid/<path> (init.js TOWER) and this page puts its own origin in.
