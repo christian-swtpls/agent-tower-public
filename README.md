@@ -38,6 +38,11 @@ To build and try the image from the repo instead: `cp docker/tower.env.example d
 
 - **One tower per project or account:** each gets its own port and volume, so they share nothing:
   `./tower-install add research`.
+- **Many OpenCode tabs need file watchers:** each holds about three inotify instances (its server two, its terminal
+  one), and the host's limit, `fs.inotify.max_user_instances`, is per user for all containers together (128 on most
+  distributions; a container cannot raise it). Past it a new tab says "Too many OpenCode tabs are open". Raise it once
+  on the host:
+  `echo fs.inotify.max_user_instances=1024 | sudo tee /etc/sysctl.d/60-inotify.conf && sudo sysctl --system`.
 - **Seeds** set up a project's workspace (repos, skills, workspace guide, starting memory) and are how you share a
   project with other people: [docs/seeds.md](docs/seeds.md).
 - **Images** are published to GHCR on version tags. While the package is private, `docker login ghcr.io` with a token
