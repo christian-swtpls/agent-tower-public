@@ -3,6 +3,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
+import signal
 import os
 import shlex
 import shutil
@@ -24,6 +25,7 @@ import resume
 import tab_groups
 import tab_load
 import score_state
+import issue_info
 import tab_owners
 import time
 
@@ -177,12 +179,23 @@ def with_view_tab(result, view):
 
 def select_for_missing_view(view, target, current):
     """A switch while the page's view is gone: remembered for the view (it opens there when the terminal attaches
-    again), so the base session, which other things show, does not move."""
-    if not any(window["id"] == target for window in current):
+    again), so the base session, which other things show, does not move. `current` is the tab list, or just the
+    window ids (a quick switch: building the tab list runs `agent-tower status`, seconds on a busy box, and a page on
+    a slow connection then gave up and showed its old tab while the server had switched, so the tabs flipped)."""
+    ids = [window if isinstance(window, str) else window["id"] for window in current]
+    if target not in ids:
         return HTTPStatus.NOT_FOUND, {"error": "That tab is no longer available."}
     tab_trace(f"server view {view} missing: select {target} remembered for it")
     run_tmux("set-option", "-g", f"@view_tab_{view}", target)
+    if all(isinstance(window, str) for window in current):
+        return HTTPStatus.OK, {"selected": target}
     return HTTPStatus.OK, [dict(window, active=window["id"] == target) for window in current]
+
+
+def window_ids(session):
+    """The session's window ids, from one tmux call (no tab states)."""
+    return [line for line in run_tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}").split()
+            if re.fullmatch(r"@\d+", line)]
 
 
 TOWER = shutil.which("agent-tower") or str(Path.home() / ".local/bin/agent-tower")
@@ -196,10 +209,38 @@ def tower_panes():
 
     "Need the user" is what the hooks saw: a permission prompt or question still open (the Tower's notifications);
     towers older than notifications fall back to the NEED YOU flag. Also refreshes pane_info(). Both empty when
-    the Tower is missing or fails."""
-    global _tower_cache, _pane_info
-    if time.monotonic() - _tower_cache[0] < TOWER_CACHE_S:
-        return _tower_cache[1]
+    the Tower is missing or fails.
+
+    Once it has an answer, an old one is returned at once while a background thread asks again: `agent-tower status`
+    takes seconds on a busy box, and every tab-list request waited for it (one took 54 s under a load of 87)."""
+    global _tower_refreshing
+    stamp, cached = _tower_cache
+    if time.monotonic() - stamp < TOWER_CACHE_S:
+        return cached
+    if not stamp:   # no answer yet: wait for the first one
+        return _refresh_tower()
+    with _tower_lock:
+        start, _tower_refreshing = not _tower_refreshing, True
+    if start:
+        Thread(target=_refresh_tower_in_background, daemon=True).start()
+    return cached
+
+
+_tower_lock = Lock()
+_tower_refreshing = False
+
+
+def _refresh_tower_in_background():
+    global _tower_refreshing
+    try:
+        _refresh_tower()
+    finally:
+        with _tower_lock:
+            _tower_refreshing = False
+
+
+def _refresh_tower():
+    global _tower_cache, _pane_info, _tower_good
     waiting, live, info = {}, {}, {}
     try:
         status = json.loads(subprocess.run([TOWER, "status", "--json"], capture_output=True, text=True,
@@ -236,10 +277,20 @@ def tower_panes():
                               "tool": " ".join(filter(None, (in_tool.get("tool") or observed.get("last_tool"),
                                                              in_tool.get("detail") or observed.get("last_tool_detail"))))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        pass
+        # A failed or timed-out call (a busy box) keeps the last good answer for a while: blanking it took every
+        # tab's model, status and doing lines and its group away until the next call got through (2026-12-31).
+        if _tower_good and time.monotonic() - _tower_good < TOWER_KEEP_S:
+            _tower_cache = (time.monotonic(), _tower_cache[1])
+            return _tower_cache[1]
+    else:
+        _tower_good = time.monotonic()
     _tower_cache = (time.monotonic(), (waiting, live))
     _pane_info = info
     return waiting, live
+
+
+TOWER_KEEP_S = 60.0   # how long a failing `agent-tower status` shows the last good answer
+_tower_good = 0.0     # monotonic time of the last good answer
 
 
 _pane_info: dict[str, dict] = {}
@@ -1223,7 +1274,7 @@ def to_bottom(address):
     return None
 
 
-# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs, e.g. the LOLA seed's)
+# Close with learnings: the tab's Claude runs /learnings (a skill the workspace installs)
 # with the user still there to answer its questions in the side pane, and the tab closes once that turn is over and
 # no question is open. The window option marks the tab while it waits; "Keep tab open" unsets it and stops the wait.
 LEARNINGS_SKILL = Path.home() / ".claude/skills/learnings/SKILL.md"
@@ -1244,8 +1295,25 @@ VOICE_ACTIONS = ("send", "allow", "deny", "interrupt")
 VOICE_MAX = 4000
 PERMISSION_OPEN = re.compile(r"Do you want to")   # Claude's permission dialog
 PERMISSION_YES = re.compile(r"❯\s*1\.\s*Yes\b")   # ... with the cursor on its first option, "1. Yes"
-BUSY = re.compile(r"esc to interrupt", re.IGNORECASE)
+# Mid-turn: Claude and Codex say "esc to interrupt", OpenCode 2's terminal "esc interrupt" ("esc again to interrupt"
+# once armed: it stops on the second Esc).
+BUSY = re.compile(r"esc (?:again )?(?:to )?interrupt", re.IGNORECASE)
 VOICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# The Tower's plugin inside opencode takes a message from this pane option and sends it to the tab's session once that
+# is idle (agent_tower.tabs.hand_to_opencode, opencode_plugin.js takeMessage); @opencode_takes_messages says it can.
+OPENCODE_MESSAGE = "@opencode_message"
+OPENCODE_TAKES = "@opencode_takes_messages"
+
+
+def hand_to_opencode(pane, text):
+    """`text` for the plugin in `pane` to send, without waiting for it: an OpenCode page's tab has no input box in
+    its terminal the user sees, and a busy session gets it after the turn, as OpenCode queues a prompt.
+    Returns why it was refused, or None."""
+    if '"text"' in run_tmux("show-options", "-pqv", "-t", pane, OPENCODE_MESSAGE):
+        return "A message to this tab is still waiting: try again in a moment."
+    # ASCII (json.dumps escapes the rest): tmux replaces other characters when its client has no UTF-8 locale.
+    run_tmux("set-option", "-p", "-t", pane, OPENCODE_MESSAGE, json.dumps({"id": secrets.token_hex(16), "text": text}))
+    return None
 
 
 def voice_input(address, payload):
@@ -1277,6 +1345,8 @@ def voice_input(address, payload):
     if kind == "send":
         if question:
             return "A permission question is open: say yes or no first."
+        if agent == "opencode" and run_tmux("show-options", "-pqv", "-t", pane, OPENCODE_TAKES).strip():
+            return hand_to_opencode(pane, text)
         run_tmux("send-keys", "-t", pane, "-l", text)
         time.sleep(0.4)   # let the agent take the text in (a long one arrives as a paste) before Enter
         run_tmux("send-keys", "-t", pane, "Enter")
@@ -1291,6 +1361,9 @@ def voice_input(address, payload):
         if not BUSY.search(screen):
             return "Nothing is running in this tab."
         run_tmux("send-keys", "-t", pane, "Escape")
+        if agent == "opencode":   # the first Esc only arms it
+            time.sleep(0.2)
+            run_tmux("send-keys", "-t", pane, "Escape")
     return None
 
 
@@ -2057,9 +2130,29 @@ def apply_window_action(session, current, payload):
     return HTTPStatus.OK, windows(session)
 
 
+def opencode_shown():
+    """OpenCode session id -> a live pane that shows it (its @opencode_session, set when the tab opened it). The Tower's
+    record of a session's pane can be wrong or cleared (another tab's server ran its turn), the pane option is not."""
+    try:
+        out = run_tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@opencode_session}")
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    shown = {}
+    for line in (out or "").splitlines():
+        pane, _, sid = line.partition("\t")
+        if pane and resume.SESSION_ID.fullmatch(sid.strip()) and sid.strip().startswith("ses_"):
+            shown.setdefault(sid.strip(), pane)
+    return shown
+
+
+def live_sessions():
+    """Session id -> the pane it is open in: the Tower's live sessions, and OpenCode sessions any pane shows."""
+    return {**tower_panes()[1], **opencode_shown()}
+
+
 def resume_sessions(workspace=None):
     """Past Claude and Codex sessions for the Resume picker, from `workspace` only when given; open ones are marked."""
-    items = resume.all_sessions(frozenset(tower_panes()[1]))
+    items = resume.all_sessions(frozenset(live_sessions()))
     if workspace is None:
         return items
     roots = workspace_roots()
@@ -2071,7 +2164,7 @@ def resume_session(session, address, payload):
     tool, session_id = payload.get("tool"), payload.get("id")
     if tool not in AGENTS or not isinstance(session_id, str) or not resume.SESSION_ID.fullmatch(session_id):
         return HTTPStatus.BAD_REQUEST, {"error": "Choose a session to resume."}
-    pane = tower_panes()[1].get(session_id)
+    pane = (live_sessions() if tool == "opencode" else tower_panes()[1]).get(session_id)
     if pane and pane_exists(pane):
         where, window, name = run_tmux("display-message", "-p", "-t", pane,
                                        "#{session_name}\t#{window_id}\t#{window_name}").strip().split("\t")
@@ -2171,7 +2264,7 @@ addEventListener('pageshow',run)})()</script>"""
 
 PAGE_FILES = ("window-bar.html", "window-bar.css", "chrome-window.js", "chrome-window.css", "tower-control.js", "tower-control.css",
               "web-tabs.js", "web-tabs.css", "side-panel.js", "questions-panel.js", "questions-panel.css",
-              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css")
+              "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css", "hover-refs.js", "hover-refs.css")
 
 
 def page_version():
@@ -2194,7 +2287,7 @@ def page():
         html = html.replace(default, wanted, 1)
     css = "".join((ROOT / name).read_text() for name in ("icons.css", "window-bar.css", "chrome-window.css", "device-tabs.css",
                                                                   "tower-control.css", "web-tabs.css", "questions-panel.css",
-                                                                  "drafts-panel.css", "speech-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css"))
+                                                                  "drafts-panel.css", "speech-panel.css", "score-panel.css", "dagu-panel.css", "signin-panel.css", "phone-bar.css", "hover-refs.css"))
     # Give this browser tab its own tmux view (see attach-session.sh): a second ?arg= with an id kept for the
     # tab's lifetime. It must run before ttyd's script, which builds its connection URL from the address.
     view = ("<script>(()=>{const q=new URLSearchParams(location.search),a=q.getAll('arg');"
@@ -2214,7 +2307,7 @@ def page():
     bar = f"<script>{(ROOT / 'icons.js').read_text()}</script>" + (ROOT / "window-bar.html").read_text() + "".join(
         f"<script>{(ROOT / name).read_text()}</script>" for name in ("chrome-window.js", "device-tabs.js", "tower-control.js", "web-tabs.js",
                                                                          "side-panel.js", "questions-panel.js", "drafts-panel.js", "speech-panel.js", "score-panel.js", "dagu-panel.js",
-                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js"))
+                                                                         "signin-panel.js", "chat-peek.js", "phone-bar.js", "hover-refs.js"))
     return (html.replace("</head>", f"{keyboard}<style>{css}</style></head>", 1)
             .replace("</body>", f"{bar}</body>", 1)).encode()
 
@@ -2392,7 +2485,7 @@ def tower_dagu(action, panel):
 
 
 TOWER_PARTS = {"home": ["home", "--json"], "system": ["system", "--json", "--offline"], "bird": ["bird", "--json"],
-               "tokens": ["tokens", "--json"]}
+               "tokens": ["tokens", "--json"], "mcp": ["mcp-remote", "status", "--json"]}
 
 
 def tower_info(part):
@@ -2406,6 +2499,48 @@ def tower_info(part):
     except (subprocess.SubprocessError, OSError, ValueError):
         return HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"agent-tower {part} is unavailable (an older Tower?)"}
     return HTTPStatus.OK, {"rows": data} if part == "system" else data
+
+
+MCP_ACTIONS = {"mcp-mode": "mode", "mcp-rotate": "rotate", "mcp-public": "public", "mcp-approve": "approve",
+               "mcp-deny": "deny", "mcp-revoke": "revoke", "mcp-node": "node"}
+
+
+def tower_mcp(action, value=""):
+    """Tower control → MCP (`agent-tower mcp-remote`): the mode (act, read, off), a new token, the public address for
+    Claude's connectors, a connector's sign-in approved or denied, a connection revoked, a Tailscale node set up."""
+    if action not in MCP_ACTIONS:
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown action."}
+    if action == "mcp-mode" and value not in ("act", "read", "off"):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown mode."}
+    if action in ("mcp-approve", "mcp-deny", "mcp-revoke") and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown id."}
+    if action == "mcp-public" and value and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/mcp)?/?", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "An https address, e.g. https://tower-mcp.example.ts.net"}
+    if action == "mcp-node" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}", value):
+        return HTTPStatus.BAD_REQUEST, {"error": "A name of lowercase letters, digits and -, e.g. tower-mcp"}
+    args = ([MCP_ACTIONS[action]] + ([] if action == "mcp-rotate" else [value])) if action != "mcp-node" \
+        else ["node", "start", "--hostname", value]   # the setup runs on in the background; status shows it
+    try:
+        r = subprocess.run([TOWER, "mcp-remote", *args, "--json"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+        data = json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower mcp-remote is unavailable (an older Tower?)"}
+    return (HTTPStatus.OK if data.get("ok") else HTTPStatus.BAD_REQUEST), data
+
+
+def tower_mcp_bundle(url):
+    """Tower control → MCP → Add to Claude Desktop: an MCP Bundle (.mcpb) for this tower's address, with the token."""
+    if not re.fullmatch(r"https?://[^\s/?#]+/mcp", url or ""):
+        return HTTPStatus.BAD_REQUEST, {"error": "Unknown address."}
+    try:
+        r = subprocess.run([TOWER, "mcp-remote", "bundle", "--url", url], capture_output=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        r = None
+    if r is None or r.returncode != 0 or not r.stdout.startswith(b"PK"):
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "agent-tower mcp-remote bundle is unavailable (an older Tower?)"}
+    return HTTPStatus.OK, r.stdout
 
 
 UPDATE_LOG = Path.home() / ".local/share/agent-tower/update-button.log"
@@ -2433,6 +2568,58 @@ def _spawn(args, log_file):
                                 stdout=log if log_file != PLAN_LOG else subprocess.DEVNULL, stderr=log,
                                 start_new_session=True)   # survives the window bar an update restarts
     log_file.with_suffix(".pid").write_text(str(proc.pid))
+
+
+# The web app (src/agent_tower/web.py, docs/web.md): while the start page is "web", the window bar keeps it running,
+# detached like the update (it outlives a window bar restart); tower-update stops it when its code changed
+# ("web-app", tower_update.py), and it is started again here.
+TOWER_HOME = Path(os.environ.get("AGENT_TOWER_HOME") or Path.home() / ".local/share/agent-tower").expanduser()
+WEB_SETTING = TOWER_HOME / "web-app.json"
+WEB_LOG = Path(os.environ.get("TOWER_STATE") or Path.home() / ".local/share/browser-tmux") / "web-app.log"
+WEB_APP_PATH = "/web/"
+
+
+def web_start():
+    try:
+        return json.loads(WEB_SETTING.read_text()).get("start") == "web"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+class WebAppKeeper:
+    EVERY_S = 10
+    RETRY_S = 30   # a start that keeps failing (no OpenCode 2, a broken config) is retried this often, not every pass
+
+    def __init__(self):
+        self.started = 0.0
+
+    def running(self):
+        return _running(WEB_LOG.with_suffix(".pid"), b"server.mjs")
+
+    def check(self):
+        want, running = web_start(), self.running()
+        if want and not running and time.monotonic() - self.started > self.RETRY_S:
+            self.started = time.monotonic()
+            _spawn(["agent-tower", "web", "serve", "--browser", str(ROOT)], WEB_LOG)
+        elif not want and running:
+            try:
+                os.kill(int(WEB_LOG.with_suffix(".pid").read_text().strip()), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+
+    def run(self):
+        while True:
+            try:
+                self.check()
+            except Exception as error:   # never the window bar's end
+                append_client_log(f"server: web app keeper: {error}")
+            time.sleep(self.EVERY_S)
+
+    def start(self):
+        Thread(target=self.run, daemon=True).start()
+
+
+web_keeper = WebAppKeeper()
 
 
 def update_plan(refresh=False):
@@ -2468,7 +2655,21 @@ def update_state(refresh=False):
         lines, at = [], None
     available = bool(shutil.which("tower-update"))
     plan, checking = update_plan(refresh) if available else (None, False)
-    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking}
+    return {"available": available, "running": running, "log": lines, "at": at, "plan": plan, "checking": checking,
+            "start": "web" if web_start() else "terminal", "web_running": web_keeper.running()}
+
+
+def set_web_start(value):
+    """Tower control's Start page: "web" (the web app at /web/) or "terminal"; the keeper starts or stops the app."""
+    if value not in ("web", "terminal"):
+        return HTTPStatus.BAD_REQUEST, {"error": "The start page is web or terminal."}
+    WEB_SETTING.parent.mkdir(parents=True, exist_ok=True)
+    new = WEB_SETTING.with_name(f".{WEB_SETTING.name}.{os.getpid()}")
+    new.write_text(json.dumps({"start": value}) + "\n")
+    new.replace(WEB_SETTING)
+    web_keeper.started = 0.0   # start now, not after a failed try's wait
+    Thread(target=web_keeper.check, daemon=True).start()
+    return HTTPStatus.OK, update_state()
 
 
 def start_update(ref="latest"):
@@ -2505,7 +2706,14 @@ def handler(default_session, origin):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            if url.path == "/":
+            if url.path == "/" and web_start() and "terminal" not in parse_qs(url.query, keep_blank_values=True):
+                # The start page is the web app; the terminal tower stays at /?terminal (its sidebar links there).
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", WEB_APP_PATH)   # a #tab= stays on: browsers keep it across a redirect
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+            elif url.path == "/":
                 self.send(HTTPStatus.OK, page(), "text/html")
                 append_client_log(f"server: page {page_version()} loaded by {self.headers.get('User-Agent', '?')}")
             elif url.path == "/desktop/frame":
@@ -2619,6 +2827,24 @@ def handler(default_session, origin):
                     self.send(HTTPStatus.NOT_FOUND, {"text": "No score for this session."})
                 else:
                     self.send(HTTPStatus.OK, data)
+            elif url.path == "/issue":   # hover cards (hover-refs.js): one issue or PR, or the repo prefixes
+                ref = parse_qs(url.query, keep_blank_values=True).get("ref")
+                self.send(*issue_info.answer(ref[0] if ref else None, more=query.get("more") == ["1"]))
+            elif url.path in ("/hover-refs.js", "/hover-refs.css"):   # for pages outside this one (OpenCode's)
+                self.send(HTTPStatus.OK, (ROOT / url.path[1:]).read_bytes(),
+                          "text/javascript" if url.path.endswith(".js") else "text/css")
+            elif url.path == "/tower" and query.get("part", [""])[0] == "mcp-bundle":   # Tower control → MCP
+                status, data = tower_mcp_bundle(query.get("url", [""])[0])
+                if status != HTTPStatus.OK:
+                    self.send(status, data)
+                    return
+                self.send_response(status)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="agent-tower.mcpb"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/tower":
                 part = query.get("part", [""])[0]
                 self.send(*((HTTPStatus.OK, update_state("refresh" in query)) if part == "update"
@@ -2718,7 +2944,13 @@ def handler(default_session, origin):
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
                 except ValueError:
                     body = {}
-                self.send(*start_update(str(body.get("ref") or "latest")))
+                action = str(body.get("action") or "update")
+                if action in MCP_ACTIONS:   # Tower control → MCP
+                    self.send(*tower_mcp(action, str(body.get("mode") or body.get("value") or "")))
+                elif action == "start-page":   # Tower control → Start page
+                    self.send(*set_web_start(str(body.get("value") or "")))
+                else:
+                    self.send(*start_update(str(body.get("ref") or "latest")))
                 return
             if self.path != "/tmux-windows":
                 self.send(HTTPStatus.NOT_FOUND, {})
@@ -2743,7 +2975,8 @@ def handler(default_session, origin):
             try:
                 session, missing = resolve_view(payload.get("session"), payload.get("view"), default_session)
                 if payload.get("action", "select") == "select" and missing:
-                    status, result = select_for_missing_view(missing, payload.get("window"), windows(session))
+                    status, result = select_for_missing_view(
+                        missing, payload.get("window"), window_ids(session) if payload.get("quick") else windows(session))
                     self.send(status, {"selected": payload.get("window")} if payload.get("quick") and status == HTTPStatus.OK
                               else result)
                     return
@@ -3005,6 +3238,7 @@ if __name__ == "__main__":
     Path(socket_name).unlink(missing_ok=True)   # left over when the last run was killed; bind would fail forever
     owners.start()
     grouper.start()
+    web_keeper.start()
     with ThreadingUnixStreamServer(socket_name, handler(session_name, expected_origin)) as server:
         server.daemon_threads = True
         server.serve_forever()

@@ -77,6 +77,24 @@ def test_background_work_is_not_idle(conn, cfg, monkeypatch):
     assert v.status == "idle"
 
 
+def test_an_opencode_shell_counts_while_its_command_runs_under_opencode_pty(conn, cfg, monkeypatch):
+    """OpenCode's shells run under its opencode-pty daemon, not under the session's process: a watcher showed ✓."""
+    sh = [{"id": "sh_1", "type": "shell", "status": "running", "description": "/tmp/watch.sh", "command": "/tmp/watch.sh"},
+          {"id": "sh_2", "type": "shell", "status": "running", "description": "build",
+           "command": "cd x && make\necho done"}]
+    store.ingest_hook(conn, hook("Stop", sid="ses_abc", background_tasks=sh), ts=1000)
+    monkeypatch.setattr(view, "child_shells", lambda pid: 0)   # nothing under the session's process: not the test
+    monkeypatch.setattr(view, "pty_commands", lambda: [["bash", "/tmp/watch.sh"], ["/bin/bash"]])   # after an exec
+    (v,) = view.load(conn, cfg, now=1001)
+    assert v.status == "background" and [t["id"] for t in v.background] == ["sh_1"]
+    monkeypatch.setattr(view, "pty_commands", lambda: [["/usr/bin/bash", "-c", "cd x && make\necho done"]])
+    (v,) = view.load(conn, cfg, now=1001)
+    assert [t["id"] for t in v.background] == ["sh_2"]
+    monkeypatch.setattr(view, "pty_commands", lambda: [])   # both ended: finished
+    (v,) = view.load(conn, cfg, now=1001)
+    assert v.status == "idle"
+
+
 def test_passive_monitors_only_is_idle(conn, cfg):
     store.ingest_hook(conn, hook("Stop", background_tasks=BG[:1]), ts=1000)
     (v,) = view.load(conn, cfg, now=1001)
@@ -192,3 +210,44 @@ def test_background_subagents_count_as_subagents_not_shells(conn, cfg, monkeypat
     [v] = view.load(conn, cfg, now=1001)
     assert v.status == "background" and len(v.background) == 2
     assert cli.running(conn, v) == {"tools": 0, "subagents": 2}
+
+
+def test_an_opencode_shell_matches_whole_commands_only():
+    alive = lambda command, *running: view._shell_alive({"command": command}, list(running))
+    assert alive("ls", ["/usr/bin/bash", "-c", "ls"])
+    assert not alive("ls", ["/usr/bin/bash", "-c", "/bin/false"])            # a substring matched before
+    assert not alive("make", ["cmake", ".."])
+    assert not alive("bash x.sh", ["/bin/bash"])                              # an interactive shell is not it
+    assert not alive("curl localhost:8000/x", ["python3", "-m", "http.server", "8000"])   # shared words
+    assert alive("cd /repo && python3 -m foo", ["/usr/bin/python3", "-m", "foo"])  # exec'd last command
+    assert alive("/tmp/watch.sh", ["bash", "/tmp/watch.sh"])                  # a script with a shebang
+    assert alive("FOO=1 exec uv run x", ["uv", "run", "x"])
+    assert not alive("cd /repo && python3 -m foo", ["python3", "-m", "bar"])
+    assert alive("", ["anything"])                                            # no command: trust the list
+    # What bash leaves running (checked with bash 5.2), from the review.
+    assert alive("cd x && nohup sleep 5", ["sleep", "5"])
+    assert alive("env FOO=1 nice -n 5 python3 x.py", ["python3", "x.py"])
+    assert alive("sleep 1 && sleep 5 # wait", ["sleep", "5"])
+    assert alive("sleep 1 && python3 -c 'a;b'", ["python3", "-c", "a;b"])
+    assert alive("cd x && FOO='a && b' sleep 5", ["sleep", "5"])
+    assert alive("cd /repo && npm run dev", ["npm run dev"])                  # npm renames itself
+    assert alive("cd /r && ./serve.py", ["/usr/bin/python3", "./serve.py"])   # a script through its shebang
+    assert not alive("git log | less", ["less"])                              # a pipeline stage is not exec'd
+    assert alive("git log | less", ["/usr/bin/bash", "-c", "git log | less"])
+    assert not alive("x > out.log 2>&1", ["x"])                               # a redirection: bash stays
+    assert alive("uv run x.py > out.log 2>&1", ["bash", "-c", "uv run x.py > out.log 2>&1"])
+
+
+def test_pty_commands_reads_only_children_of_opencode_pty(tmp_path):
+    def proc(pid, comm, argv=(), children=()):
+        d = tmp_path / str(pid)
+        (d / "task" / str(pid)).mkdir(parents=True)
+        (d / "comm").write_text(comm + "\n")
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
+    proc(10, "opencode-pty", children=[11])
+    proc(11, "bash", ["bash", "/tmp/watch.sh"])
+    proc(20, "claude", children=[21])
+    proc(21, "bash", ["bash", "-c", "sleep 9"])
+    assert view.pty_commands(str(tmp_path)) == [["bash", "/tmp/watch.sh"]]
+    assert view.pty_commands(str(tmp_path / "none")) is None

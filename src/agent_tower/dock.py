@@ -32,7 +32,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import drafts, plan, questions, tabs
+from . import drafts, plan, questions, store, tabs
 
 SEEN_S = 15                   # a page that asked this recently shows the panels itself (window_bar.dock_shown)
 PANE = re.compile(r"%[0-9]{1,6}")
@@ -99,16 +99,21 @@ def _pane(conn: sqlite3.Connection, key: str) -> str | None:
     return a["tmux_pane"] if a and not a["ended_at"] and a["tmux_pane"] and PANE.fullmatch(a["tmux_pane"]) else None
 
 
+def _agent_needs(conn: sqlite3.Connection, key: str) -> str | None:
+    """What the agent itself said it waits for: its open blocker, else its waiting_for."""
+    a = conn.execute("SELECT waiting_for FROM agents WHERE key=?", (key,)).fetchone()
+    b = conn.execute("SELECT description FROM blockers WHERE agent_key=? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1",
+                     (key,)).fetchone()
+    return (b["description"] if b else None) or (a["waiting_for"] if a else None) or None
+
+
 def _needs(conn: sqlite3.Connection, key: str, asking: dict) -> str | None:
     """What the session waits for from the user: a pane of its tab that asks (@needs_you: a staged command, a sign-in),
     else its blocker, else what it said it waits for."""
     for text in asking.values():
         if text:
             return text
-    a = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key=?", (key,)).fetchone()
-    b = conn.execute("SELECT description FROM blockers WHERE agent_key=? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1",
-                     (key,)).fetchone()
-    return (b["description"] if b else None) or (a["waiting_for"] if a else None) or None
+    return _agent_needs(conn, key)
 
 
 def _signin(pane: str, raw: str) -> dict | None:
@@ -239,6 +244,35 @@ def one_per_url(signins: list[dict]) -> list[dict]:
     return list(kept.values())
 
 
+SCORE_TICKS = 288   # the dock's chart draws evenly spaced values: the step line, read every 5 min of 24 h
+SCORE_RANGES_H = (1, 6, 24, 168)   # the range buttons, as the browser's score panel (score_state.RANGES_H)
+
+
+def _score_round(hours: float) -> int:
+    """How far the line's end is rounded down: about a tick, so the dock's state changes only when the line can."""
+    return 60 if hours <= 6 else 300 if hours <= 24 else 1800
+
+
+def _score_line(series: list, hours: float, now: float | None = None) -> dict | None:
+    """The score's step line (score_state.series: [ts, total] at each change, a total holds until the next) read at
+    even ticks over the last `hours` up to now, the end rounded down (_score_round)."""
+    points = sorted((float(ts), v) for ts, v in series if isinstance(v, (int, float)))
+    if not points:
+        return None
+    step = _score_round(hours)
+    to = (time.time() if now is None else now) // step * step
+    start = to - hours * 3600
+    values, i, held = [], 0, points[0][1]
+    for n in range(SCORE_TICKS + 1):
+        at = start + (to - start) * n / SCORE_TICKS
+        while i < len(points) and points[i][0] <= at:
+            held = points[i][1]
+            i += 1
+        values.append(held)
+    values[-1] = points[-1][1]   # now: also a change since the rounded end
+    return {"from": int(start), "to": int(to), "values": values}
+
+
 def _score(key: str) -> dict | None:
     """The session score (browser/score_state.py), when its project writes one; none without the browser's files."""
     browser = Path(__file__).resolve().parents[2] / "browser"
@@ -248,6 +282,7 @@ def _score(key: str) -> dict | None:
     try:
         import score_state
         data = score_state.answer(key)
+        week = score_state.answer(key, hours=max(SCORE_RANGES_H)) if data else None
     except Exception:   # another project's file: never the dock's failure
         return None
     finally:
@@ -255,6 +290,8 @@ def _score(key: str) -> dict | None:
     if not data:
         return None
     return {"total": data["total"], "delta24h": data["delta24h"], "beat": data["beat"], "idle": data["idle"],
+            # one line per range button, all read from the longest range's changes
+            "lines": {str(h): _score_line((week or {}).get("series") or [], h) for h in SCORE_RANGES_H},
             "groups": [{"title": g["title"], "cards": [{k: c.get(k) for k in ("name", "url", "score", "next", "hint",
                                                                                  "waiting", "low")} for c in g["cards"]]}
                        for g in data["groups"]]}
@@ -263,7 +300,8 @@ def _score(key: str) -> dict | None:
 def _dagu(home: Path, key: str) -> list[dict]:
     from . import dagu
     try:
-        runs = dagu.by_session(home).get(key) or []
+        # newest first: the run that just started (or ended) on top, older ones below
+        runs = list(reversed(dagu.by_session(home).get(key) or []))
     except (sqlite3.Error, OSError):
         return []
     out = []
@@ -273,7 +311,7 @@ def _dagu(home: Path, key: str) -> list[dict]:
                "ended": r["state"] in dagu.ENDED, "steps": [], "question": None}
         if r["run"]:
             try:   # the run step by step: Dagu restarts or is busy, and the row says what the watcher last saw
-                row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"]).items() if k in ("steps", "question")})
+                row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"], r["state"]).items() if k in ("steps", "question")})
             except (OSError, ValueError, KeyError):
                 pass
         out.append(row)
@@ -500,7 +538,8 @@ def state(conn: sqlite3.Connection, key: str, home: Path | None = None) -> dict:
     asking, signins, mirrors = _tab(pane)
     out = {"ok": True, "session": key, "questions": _questions(conn, key),
            "drafts": [drafts.public(d) for d in drafts.open_drafts(conn, key)],
-           "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking), "signins": signins,
+           "plan": _plan(conn, key), "planning": plan.planning_on(conn, key), "needs": _needs(conn, key, asking),
+           "needs_pane": any(asking.values()), "agent_needs": _agent_needs(conn, key), "signins": signins,
            "dagu": _dagu(home, key) if home else [], "score": _score(key), "panes": mirrors,
            "browse": _browse(home)}
     # The page redraws only when this changes.
@@ -517,7 +556,7 @@ def act(conn: sqlite3.Connection, key: str, action: dict, *, spawn=None, home: P
     if panel == "dagu":
         return dagu_act(conn, home, key, action) if home else {"ok": False, "text": "Unknown action."}
     if panel == "plan":
-        return plan_act(conn, key, what)
+        return plan_act(conn, key, what, action.get("need"))
     if panel == "browse":
         return browse_act(home, action)
     if type(item) is not int or item < 1:
@@ -568,18 +607,53 @@ def signin_act(conn: sqlite3.Connection, key: str, action: dict) -> dict:
     return {"ok": True, "text": "Code sent, checking…"}
 
 
+NEEDS_DONE = ("The user marked this as done in the Plan panel: \"{need}\". It no longer shows as waiting on them. "
+              "Carry on, or ask them if something is still missing.")
+
+
+def done_need(conn: sqlite3.Connection, key: str, need: str) -> bool:
+    """Clear exactly what the card showed: the newest open blocker with that text, and waiting_for only if it still
+    says that (resume cleared every blocker, unseen). False if it changed meanwhile. A tab left with no open blocker
+    is no longer 'blocked', also when the agent only reported the status."""
+    now = time.time()
+    with store.tx(conn):
+        if _agent_needs(conn, key) != need:
+            return False
+        b = conn.execute("SELECT id FROM blockers WHERE agent_key=? AND resolved_at IS NULL AND description=? "
+                         "ORDER BY id DESC LIMIT 1", (key, need)).fetchone()
+        if b:
+            conn.execute("UPDATE blockers SET resolved_at=?, resolution=? WHERE id=?",
+                         (now, "the user marked it done in the Plan panel", b["id"]))
+        conn.execute("UPDATE agents SET waiting_for=NULL WHERE key=? AND waiting_for=?", (key, need))
+        if not conn.execute("SELECT 1 FROM blockers WHERE agent_key=? AND resolved_at IS NULL", (key,)).fetchone():
+            conn.execute("UPDATE agents SET reported_status='working' WHERE key=? AND reported_status='blocked'", (key,))
+        store._mcp_event(conn, key, "agent_resume", "the user marked it done in the Plan panel", {"need": need}, now)
+    return True
+
+
 PLANNING_ON = ("The user turned planning on for this session in its Plan panel: send your whole step list now with "
                "agent_status_update(plan=[...]) and keep it current while you work.")
 
 
-def plan_act(conn: sqlite3.Connection, key: str, what) -> dict:
+def plan_act(conn: sqlite3.Connection, key: str, what, shown=None) -> dict:
     """The Plan panel's Start planning / Stop planning. Starting tells the agent (a Tower message, delivered once it is
     idle) to send its steps; stopping drops the list it had, and the agent learns at its next plan that it was not kept."""
     from . import messages
-    if what not in ("start", "stop"):
+    if what not in ("start", "stop", "done"):
         return {"ok": False, "text": "Unknown action."}
     if not conn.execute("SELECT 1 FROM agents WHERE key=?", (key,)).fetchone():
         return {"ok": False, "text": "Unknown session."}
+    if what == "done":   # the "Needs you" card: what the agent waited for is done; the agent hears it
+        need = _agent_needs(conn, key)
+        if not need:
+            return {"ok": False, "gone": True, "text": "Nothing waits on you from the agent (a pane of this tab may still ask)."}
+        if shown is not None and shown != need:   # the agent changed it after the card was drawn: not what they saw
+            return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
+        if not done_need(conn, key, need):
+            return {"ok": False, "gone": True, "text": "That changed meanwhile: the card shows what it waits for now."}
+        messages._add(conn, None, "Plan panel", None, key, key, NEEDS_DONE.format(need=need[:300]), time.time())
+        messages._spawn(key)
+        return {"ok": True, "text": "Done: the agent hears it once it is idle."}
     on = what == "start"
     plan.set_planning(conn, key, on)
     if not on:
@@ -609,7 +683,7 @@ def dagu_act(conn: sqlite3.Connection, home: Path, key: str, action: dict) -> di
     if not row["run"]:
         return {"ok": False, "text": "This workflow has no run yet."}
     try:
-        steps = dagu.detail(home, row["dag"], row["run"])
+        steps = dagu.detail(home, row["dag"], row["run"], row["state"])
         if what == "log":
             step = next((x for x in steps["steps"] if x["name"] == action.get("step")), None)
             if step is None:

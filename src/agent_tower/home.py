@@ -82,6 +82,20 @@ def header(p: sysinfo.Paths, now: float, network: bool) -> list[str]:
     return [line, f"{BOLD}SIGN-INS{RESET}   {signs or DIM + 'not checked yet' + RESET}"]
 
 
+_PANES: tuple[float, frozenset | None] = (0.0, None)
+
+
+def live_panes() -> frozenset | None:
+    """Every tmux pane that exists, from one `tmux list-panes -a` (kept for a second), or None without tmux. Tower
+    control asks about ~100 sessions at once, and one tmux call per session took a third of a second."""
+    global _PANES
+    if time.monotonic() - _PANES[0] > 1:
+        from . import push
+        out = push._tmux("list-panes", "-a", "-F", "#{pane_id}")
+        _PANES = (time.monotonic(), frozenset(out.split()) if out else None)
+    return _PANES[1]
+
+
 def open_tab(conn, key: str) -> dict | None:
     """The session's tab while it is open: the session has not ended, its pane still exists, and no later session
     took that pane over (tmux reuses pane ids). None for a closed tab."""
@@ -89,6 +103,9 @@ def open_tab(conn, key: str) -> dict | None:
     row = conn.execute("SELECT tmux_pane, started_at, ended_at FROM agents WHERE key=?", (key,)).fetchone()
     if not row or not row["tmux_pane"] or row["ended_at"]:
         return None
+    panes = live_panes()
+    if panes is not None and row["tmux_pane"] not in panes:
+        return None   # its pane is gone: no need to ask tmux about it
     newer = conn.execute("SELECT 1 FROM agents WHERE tmux_pane=? AND key<>? AND started_at>? LIMIT 1",
                          (row["tmux_pane"], key, row["started_at"] or 0)).fetchone()
     if newer:
@@ -150,7 +167,9 @@ def recent_sessions(conn, home: Path, limit: int = RECENT) -> list[dict]:
     for s in opencode:
         if s["archived"] and not (found.get(s["id"]) or {}).get("tab"):
             found.pop(s["id"], None)            # archived: the Resume list has it no more
-    for s in [s for s in opencode if not s["parent_id"] and not s["archived"]][:limit]:
+    # patrol runs have no tmux tab in the web app, so they only show up here: their title starts with the clock too
+    for s in [s for s in opencode if not s["parent_id"] and not s["archived"]
+              and not str(s["title"] or "").startswith(CLOCKS)][:limit]:
         if s["id"] not in found:
             found[s["id"]] = {"id": s["id"], "tool": "opencode", "at": s["updated"], "tab": None, "window": None,
                               "name": s["title"], "body": ""}
@@ -464,6 +483,8 @@ def run(cfg) -> int:
     start_background(cfg)   # cron jobs (cron.py): one scheduler per tower, the first home pane holds it
     from . import tokens
     tokens.start_background(cfg, p.home)   # token use per session, before the agents delete their transcripts
+    from . import mcp_remote
+    mcp_remote.start_background(cfg)   # the MCP for the user's own chat bot (Tower control → MCP)
     seen_path = Path(cfg.home) / SEEN_FILE
     try:
         seen = float(json.loads(seen_path.read_text())["seen_at"])

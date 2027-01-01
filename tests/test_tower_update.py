@@ -21,6 +21,7 @@ def tu(tmp_path, monkeypatch):
     for name, value in (("HOME", home), ("BASE", base), ("CODE", base / "code"), ("LIVE", base / "live"),
                         ("REF_FILE", base / "live-ref"), ("FOLLOW_FILE", home / ".config/agent-tower/tower-follow"),
                         ("AUTO_STAMP", base / "auto-checked"), ("PLAN_FILE", base / "update-plan.json"),
+                        ("HELD_SINCE", base / "auto-held-since"),
                         ("IMAGE", image), ("IMAGE_BROWSER", image_browser), ("STATE", tmp_path / "state")):
         monkeypatch.setattr(module, name, value)
     # Every path the module writes must point into tmp_path: a missed one (FOLLOW_FILE was) pins the real tower
@@ -174,6 +175,9 @@ def auto(tu, tmp_path, monkeypatch):
     tu.switched = []
     monkeypatch.setattr(tu, "switch", lambda ref: tu.switched.append(ref) or 0)
     monkeypatch.setattr(tu, "resolve", lambda ref: ("refs/tags/v0.5.0", "def456"))
+    monkeypatch.setattr(tu, "HELD_SINCE", tmp_path / "auto-held-since")
+    monkeypatch.setattr(tu, "web_work", lambda **k: [])
+    monkeypatch.setattr(tu, "changed_files", lambda *a: [])
     return tu
 
 
@@ -321,3 +325,93 @@ def test_plan_counts_branch_commits_the_release_lacks(tu, repo):
     plan = tu.plan(check_image=False)
     assert plan["code"]["behind"] and plan["code"]["not_in_release"] == 1
     assert [c["subject"] for c in plan["code"]["changes"]] == ["released"]
+
+
+def test_a_changed_opencode_plugin_lists_the_servers_that_still_run_the_old_one(tu, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for tree, text in ((old, "v1"), (new, "v2")):
+        (tree / "src/agent_tower").mkdir(parents=True)
+        (tree / "src/agent_tower/opencode2_plugin.js").write_text("same")
+        (tree / "src/agent_tower/opencode_plugin.js").write_text(text)
+    assert tu.plugin_changed(old, new) and not tu.plugin_changed(old, old)
+    proc = tmp_path / "proc"
+    for pid, argv, env in (("40", [b"/x/bin/opencode", b"serve", b"--port", b"1"], b"TMUX_PANE=%4"),
+                           ("12", [b"/x/bin/opencode", b"serve"], b"HOME=/h"),
+                           ("50", [b"/x/bin/opencode", b"--server", b"u"], b"TMUX_PANE=%5"),
+                           ("60", [b"bash", b"serve"], b"TMUX_PANE=%6")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+        (proc / pid / "environ").write_bytes(env + b"\0")
+    (proc / "self").mkdir()
+    assert tu.opencode_servers(str(proc)) == [(12, "no pane"), (40, "%4")]
+
+
+def test_web_app_change_restarts_the_web_app(tu, monkeypatch):
+    monkeypatch.setattr(tu, "image_mismatches", lambda: [])
+    (tu.CODE / "src/agent_tower/web_app").mkdir()
+    (tu.CODE / "src/agent_tower/web_app/server.mjs").write_text("s1")
+    assert tu.main(["v0.5"]) == 0
+    assert tu.restarted == ["tower", "web-app"]   # the window bar starts it again while the start page is "web"
+    tu.restarted.clear()
+    (tu.CODE / "src/agent_tower/app.py").write_text("v2")
+    assert tu.main(["v0.6"]) == 0
+    assert tu.restarted == ["tower"]
+
+
+def test_auto_holds_while_a_web_tab_works_then_goes_ahead_after_a_day(auto, monkeypatch):
+    """A web-app restart ends its OpenCode server, with every shell and turn of the web tabs (a watcher died so)."""
+    monkeypatch.setattr(auto, "changed_files", lambda old, new, *paths: ["src/agent_tower/web_app/shell.html"])
+    monkeypatch.setattr(auto, "web_work", lambda **k: ["shell: bash /tmp/watch.sh"])
+    assert auto.auto(now=1000) == 0 and auto.switched == [] and auto.HELD_SINCE.exists()
+    auto.AUTO_STAMP.unlink()
+    auto.auto(now=1000 + 23 * 3600)
+    assert auto.switched == []
+    auto.AUTO_STAMP.unlink()
+    auto.auto(now=1000 + 25 * 3600)                  # a day on hold: update anyway
+    assert auto.switched == ["latest"] and not auto.HELD_SINCE.exists()
+
+
+def test_auto_does_not_hold_when_the_web_app_keeps_running(auto, monkeypatch):
+    monkeypatch.setattr(auto, "web_work", lambda **k: ["shell: bash /tmp/watch.sh"])   # changed_files: nothing web
+    auto.auto(now=1000)
+    assert auto.switched == ["latest"]
+
+
+def test_web_work_finds_shells_under_the_web_apps_opencode_only(tu, tmp_path):
+    def proc(pid, ppid, *argv):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "stat").write_text(f"{pid} (x y) S {ppid} 0 0")
+    proc(10, 1, "/usr/bin/node", "/live/src/agent_tower/web_app/server.mjs")
+    proc(11, 10, "/x/bin/opencode", "serve", "--port", "47811")
+    proc(12, 11, "/cache/opencode-pty", "daemon")
+    proc(13, 12, "bash", "/tmp/watch.sh")
+    proc(14, 12, "/bin/bash")                                     # an interactive terminal: always there
+    proc(15, 12, "-bash")
+    proc(16, 12, "bash", "-l", "-i")
+    proc(20, 1, "/x/bin/opencode", "serve", "--port", "40000")   # a terminal tab's own server: not restarted
+    proc(21, 20, "/cache/opencode-pty", "daemon")
+    proc(22, 21, "bash", "-c", "sleep 99")
+    assert tu.web_work(str(tmp_path), db=tmp_path / "none.db") == ["shell: bash /tmp/watch.sh"]
+
+
+def test_web_work_counts_turns_of_web_tabs_not_of_tmux_tabs(tu, tmp_path):
+    import sqlite3
+    d = tmp_path / "p"
+    for pid, ppid, argv in ((10, 1, ["node", "/l/web_app/server.mjs"]), (11, 10, ["/x/opencode", "serve"])):
+        (d / str(pid)).mkdir(parents=True)
+        (d / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / str(pid) / "stat").write_text(f"{pid} (x) S {ppid} 0")
+    db = tmp_path / "tower.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE agents (key, session_id, parent_key, title, ended_at, status, last_activity_at, tmux_pane)")
+    conn.executemany("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?)", [
+        ("ses_web", "ses_web", None, "web tab", None, "working", 2990, None),
+        ("ses_web/a", "ses_web", "ses_web", "its subagent", None, "waiting", 2990, None),
+        ("ses_tmux", "ses_tmux", None, "tmux tab", None, "working", 2990, "%3"),        # its own server: not ended
+        ("ses_tmux/a", "ses_tmux", "ses_tmux", "tmux subagent", None, "working", 2990, None),
+        ("ses_old", "ses_old", None, "old", None, "working", 10, None),              # no activity for 30 min
+    ])
+    conn.commit(); conn.close()
+    assert tu.web_work(str(d), db=db, now=3000) == ["turn: web tab", "turn: its subagent"]

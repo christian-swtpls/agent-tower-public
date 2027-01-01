@@ -154,6 +154,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("sessions", "send", "show", "deliver"))
     p.add_argument("target", nargs="?", help="send: a tab name or session key; show: the message's id")
     p.add_argument("--session", help="the sending session's key (default: the calling session)")
+    p = sub.add_parser("mcp-remote", help="the Tower's MCP for your own chat bot over HTTP (Tower control → MCP): "
+                                          "status, serve, mode act|read|off, rotate (a new token), calls, "
+                                          "bundle --url URL (a Claude Desktop MCP Bundle on stdout), public URL, approve|deny ID, "
+                                          "revoke ID (Claude connector sign-ins), node setup|status|off (a Tailscale node in this container "
+                                          "that makes the MCP public)")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "serve", "mode", "rotate", "calls",
+                                                                     "bundle", "public", "approve", "deny", "revoke", "node"))
+    p.add_argument("value", nargs="?", help="mode: act, read or off; public: https://… (empty: none); approve, deny: "
+                                            "a sign-in's id; revoke: a connection's id; node: setup, status or off")
+    p.add_argument("--url", help="bundle: the tower's MCP address, as the client reaches it (https://…/mcp)")
+    p.add_argument("--hostname", default="tower-mcp", help="node setup: the node's name, so the address is "
+                                                           "https://NAME.<tailnet>.ts.net (default tower-mcp)")
+    p.add_argument("--json", action="store_true", help="one line of JSON")
     p = sub.add_parser("questions", help="questions for the user, answered in the browser terminal (the ask_user tool): "
                                          "show ID, or ask (JSON list on stdin)")
     p.add_argument("action", choices=("ask", "show", "send", "resend", "dismiss", "deliver", "request", "request-worker"))
@@ -165,6 +178,14 @@ def main(argv: list[str] | None = None) -> int:
                                     "SESSION with the action as JSON on stdin")
     p.add_argument("action", choices=("state", "act"))
     p.add_argument("session", help="the session key (OpenCode's session id)")
+    p = sub.add_parser("web", help="the web app (web.py): status, on / off (start page web / terminal), serve")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "on", "off", "serve"))
+    p.add_argument("--port", type=int, help="serve: the app's port (default 47900)")
+    p.add_argument("--opencode-port", type=int, help="serve: its OpenCode server's port (default 47811)")
+    p.add_argument("--browser", help="serve: the tower's browser/ folder (default: beside src/)")
+    p = sub.add_parser("web-tabs", help="sessions shown in a web tower's tabs (web_tabs.py): sync reopens the ones only "
+                                        "unloaded by a server restart")
+    p.add_argument("action", choices=("sync",))
     p = sub.add_parser("speech", help="spoken replies the browser reads aloud (the speak tool): say TEXT (or stdin), "
                                       "show ID")
     p.add_argument("action", choices=("say", "show"))
@@ -333,6 +354,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "messages":
         from . import messages
         return messages.cli(cfg, args)
+    elif args.cmd == "mcp-remote":
+        from . import mcp_remote
+        return mcp_remote.cli(cfg, args)
     elif args.cmd == "questions":
         from . import questions
         return questions.cli(cfg, args)
@@ -342,6 +366,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "dock":
         from . import dock
         return dock.cli(cfg, args)
+    elif args.cmd == "web":
+        from . import web
+        return web.cli(cfg, args)
+    elif args.cmd == "web-tabs":
+        from . import web_tabs
+        return web_tabs.cli(cfg, args)
     elif args.cmd == "speech":
         from . import speech
         return speech.cli(cfg, args)
@@ -641,7 +671,7 @@ def cmd_push(cfg, args) -> int:
         return out(push.cron_push(conn, cfg.home, a[0], float(a[1])))
     if args.action == "type":    # detached, from a say: button: <pane> <text>
         from . import tabs
-        return 0 if tabs.type_when_idle(a[0], a[1], timeout=3600) else 1
+        return 0 if tabs.send_when_idle(a[0], a[1], timeout=3600) else 1   # typed, or handed to OpenCode
     if args.action == "question":   # detached, from ask_user: <key> <body>
         return out(push.question_push(conn, cfg.home, a[0], a[1] if len(a) > 1 else ""))
     if args.action == "fire":    # detached, from an MCP report: <key> <kind> <detail>

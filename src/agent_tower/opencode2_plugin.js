@@ -20,7 +20,7 @@
 
 import { AgentTower } from "./opencode_plugin.js"
 
-const { createTower, makeRunner, runTmux } = AgentTower.internals
+const { createTower, makeRunner, runTmux, makeClaudeHooks, pruneTranscripts } = AgentTower.internals
 const TOOLS = { shell: "bash", subagent: "task" }
 const FILE_TOOLS = new Set(["read", "write", "edit"])
 const POLL_MS = 2000
@@ -104,10 +104,16 @@ async function connect(ctx, tower) {
       { message: { role: "user" }, parts: [{ type: "text", text: e.prompt?.text ?? "" }] })
   })
   // What still runs when the session goes idle: the tab says so instead of "finished".
+  // OpenCode lists the work of the session and of its subagents. A running subagent stands for its own work; one whose
+  // turn ended while its shell runs on (it waits to be woken) has no entry of its own: its shell is listed instead, so
+  // the Tower keeps that subagent, and the session, as background rather than finished.
   await ctx.session.hook("experimental.idle", (e) => {
-    tower.background.set(e.sessionID, (e.background ?? []).filter((w) => w.sessionID === e.sessionID).map((w) => ({
+    const all = e.background ?? []
+    const running = new Set(all.filter((w) => w.kind === "subagent").map((w) => w.childSessionID))
+    tower.background.set(e.sessionID, all.filter((w) => w.sessionID === e.sessionID
+      || (!running.has(w.sessionID) && tower.within(w.sessionID, e.sessionID))).map((w) => ({
       id: w.childSessionID ?? w.shellID ?? w.jobID ?? w.path, type: w.kind === "shell" ? "shell" : w.kind,
-      status: "running", description: w.description ?? w.command ?? w.kind })))
+      status: "running", description: w.description ?? w.command ?? w.kind, ...(w.command ? { command: w.command } : {}) })))
   })
   await ctx.session.hook("context", async (e) => {
     const system = []
@@ -148,6 +154,16 @@ function clientFor(ctx) {
 }
 
 const shown = { sid: "", directory: "" }
+
+// The server is being stopped (its tab closed: `agent-tower opencode` sends SIGTERM), not unloading an idle instance:
+// only then do Claude's SessionEnd hooks run. opencode handles SIGTERM itself; this listener only takes note.
+let closing = false
+let watching = false
+function watchClosing() {
+  if (watching) return
+  watching = true
+  try { process.on("SIGTERM", () => { closing = true }) } catch {}
+}
 
 // The tab's session, before its first prompt: the Tower then has the tab's name, model and folder at once. Once per
 // session and process: the user may go on to another one in the same tab.
@@ -203,8 +219,12 @@ export default {
     const bin = "agent-tower"
     const env = { ...process.env }
     delete process.env.OPENCODE_DB   // open already; an OpenCode 1.x started from the agent's shell must not write to it
+    watchClosing()
+    const claude = makeClaudeHooks({ env })
+    if (claude) pruneTranscripts(claude.transcripts)
     const tower = createTower({ client: clientFor(ctx), directory: ctx.location?.directory, env, shown, bin,
-      run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]) })
+      run: makeRunner(bin, env), guard: makeRunner(bin, env, ["hook", "--chrome-guard"]), claude,
+      closing: () => closing })
     const disconnect = await connect(ctx, tower)
     const dock = await registerDock(ctx, bin, env)
     // OpenCode reloads a plugin when its file changes (a Tower update): the next one picks the session up again.
@@ -229,7 +249,8 @@ export default {
     runTmux(["set-option", "-pqu", "-t", pane, PANE_OPTIONS.message, ";", "set-option", "-p", "-t", pane, PANE_OPTIONS.takes, "1"])
     const mine = () => adopt({ ctx, tower, env: process.env, tmux: runTmux })
     mine()
-    const timer = setInterval(() => { mine(); tower.takeTitle(); tower.takeMessage() }, POLL_MS)
+    tower.refreshClaims()
+    const timer = setInterval(() => { mine(); tower.refreshClaims(); tower.takeTitle(); tower.takeMessage() }, POLL_MS)
     timer.unref?.()
     return () => { clearInterval(timer); return close() }
   },

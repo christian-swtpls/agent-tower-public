@@ -124,8 +124,8 @@ def test_several_runs_each_with_their_own_news(conn, own, tmp_path, monkeypatch)
     both = lambda: (to("new0", "waiting")(), to("new1", "waiting")())
     turn(conn, own, tmp_path, [both, lambda: seen.append(questions_open()), to("new0", "succeeded"), lambda: None,
                                lambda: seen.append(questions_open()), to("new2", "failed", "t"), lambda: None], sent)
-    assert sorted(seen[0]) == ["deploy EXT=geo waits for you: go", "deploy EXT=map waits for you: go"]
-    assert seen[1] == ["deploy EXT=map waits for you: go"]   # geo's answer did not close map's question
+    assert sorted(seen[0]) == ["Dagu waits for you: go · deploy EXT=geo", "Dagu waits for you: go · deploy EXT=map"]
+    assert seen[1] == ["Dagu waits for you: go · deploy EXT=map"]   # geo's answer did not close map's question
     assert sent == ['[dagu #1] deploy EXT=geo waits for the user at "go", 1 of 2 steps done.',
                     '[dagu #2] deploy EXT=map waits for the user at "go", 1 of 2 steps done.',
                     "[dagu #1] deploy EXT=geo succeeded, 2 of 2 steps done. Run new0.",

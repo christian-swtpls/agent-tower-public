@@ -14,12 +14,14 @@ class Tmux:
     def __init__(self):
         self.panes, self.killed = {}, []
 
-    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand="", session=""):
-        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{session}\t{name}", screen]
+    def add(self, pane, name="⏰ hourly", panes=1, viewers=0, needs_you="", screen=IDLE, by_hand="", session="",
+            command="claude", activity=T0):
+        self.panes[pane] = [f"@{pane[1:]}\t{panes}\t{viewers}\t{pane}\t{needs_you}\t{by_hand}\t{session}\t"
+                            f"{command}\t{int(activity)}\t{name}", screen, command]
 
     def __call__(self, *args):
         if args[0] == "list-panes":
-            return "".join(row + "\n" for row, _ in self.panes.values()) * 2   # two sessions of one group
+            return "".join(row + "\n" for row, *_ in self.panes.values()) * 2   # two sessions of one group
         pane = args[args.index("-t") + 1]
         if pane not in self.panes:
             raise subprocess.CalledProcessError(1, "tmux")
@@ -29,7 +31,9 @@ class Tmux:
             self.killed.append(pane)
             del self.panes[pane]
             return ""
-        return f"{pane}\tclaude\n"
+        if "#{pane_tty}" in args:
+            return ""
+        return f"{pane}\t{self.panes[pane][2]}\n"
 
 
 @pytest.fixture
@@ -75,7 +79,7 @@ def test_a_fresh_session_run_closes_once_it_reported_ok(cfg, conn, tmux):
 
 def test_a_tab_you_reopened_from_tower_control_is_never_closed(cfg, conn, tmux):
     run(cfg, conn, tmux, 1, mode="open")
-    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t\t⏰", "\t1\t\t⏰")   # @cron_by_hand
+    tmux.panes["%1"][0] = tmux.panes["%1"][0].replace("\t\t\tclaude\t", "\t1\t\tclaude\t")   # @cron_by_hand
     assert tidy(cfg, tmux, T0 + 61) == [] and tidy(cfg, tmux, T0 + 2 * 86400) == []
 
 
@@ -217,3 +221,31 @@ def test_a_pane_showing_a_working_opencode_session_stays(cfg, conn, tmux):
     conn.commit()
     tmux.add(pane, session=sid)
     assert tidy(cfg, tmux, T0 + 80) == []
+
+
+def test_an_opencode_run_closes_by_the_session_its_pane_shows_though_its_process_is_not_the_panes(cfg, conn, tmux):
+    # OpenCode's server runs under agent-tower under the `opencode` client: in_pane stops at the client
+    sid, pane = run(cfg, conn, tmux, 1, mode="open")
+    tmux.add(pane, session=sid)
+    assert tidy(cfg, tmux, T0 + 80, in_pane=lambda *a: False) == ["%1"]
+
+
+def test_a_pane_showing_another_session_is_not_closed_by_it(cfg, conn, tmux):
+    sid, pane = run(cfg, conn, tmux, 1, mode="open")
+    tmux.add(pane, session="ses_somebodyelse123")
+    assert tidy(cfg, tmux, T0 + 80, in_pane=lambda *a: False) == []
+
+
+def test_a_cron_tab_whose_agent_never_started_closes_once_quiet(cfg, conn, tmux):
+    # "Too many OpenCode tabs are open": the run's tab is back at its shell, no agent, no record
+    tmux.add("%7", name="◷ hourly", command="bash", activity=T0)
+    assert tidy(cfg, tmux, T0 + cron_tidy.DEAD_S - 5) == []        # may still be starting
+    assert tidy(cfg, tmux, T0 + cron_tidy.DEAD_S) == ["%7"]
+    assert "no agent runs in it" in (cfg.home / "cron.log").read_text()
+
+
+@pytest.mark.parametrize("tab", [{"by_hand": "1"}, {"viewers": 1}, {"panes": 2}, {"name": "my shell"},
+                                 {"command": "claude"}])
+def test_shell_tabs_that_are_left_alone(cfg, conn, tmux, tab):
+    tmux.add("%7", **{"name": "◷ hourly", "command": "bash", "activity": T0, **tab})
+    assert tidy(cfg, tmux, T0 + 86400) == []

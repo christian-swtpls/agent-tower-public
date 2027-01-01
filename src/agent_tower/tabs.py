@@ -173,6 +173,9 @@ def type_when_idle(pane: str, command: str, timeout: float = 4 * 3600, settle: f
 
 def agent_in(pane: str) -> str | None:
     """The agent in this pane that a message can be sent to, or None."""
+    from . import web_tabs
+    if web_tabs.is_web(pane):   # an OpenCode session in a web tower's tab (web_tabs.py)
+        return "opencode" if web_tabs.pane_for(pane[len(web_tabs.PREFIX):]) else None
     command = command_in(pane)
     if command in TYPED_RENAME:
         return command
@@ -183,7 +186,11 @@ def agent_in(pane: str) -> str | None:
 
 def send_when_idle(pane: str, text: str, timeout: float = 4 * 3600, session: str | None = None) -> bool:
     """`text` as the user's next message once the agent is idle: typed into Claude and Codex, handed to opencode's
-    plugin, which sends it to `session` (an opencode session id; None: the one on screen)."""
+    plugin, which sends it to `session` (an opencode session id; None: the one on screen). A web tab's session gets it
+    through OpenCode's API (web_tabs.py)."""
+    from . import web_tabs
+    if web_tabs.is_web(pane):
+        return web_tabs.send_when_idle(pane, text, timeout=timeout, session=session)
     if agent_in(pane) == "opencode":
         return hand_to_opencode(pane, text, timeout=timeout, session=session)
     return type_when_idle(pane, text, timeout=timeout)

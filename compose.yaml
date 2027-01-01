@@ -3,6 +3,8 @@
 #   cp docker/tower.env.example docker/work.env   # and fill it in (chmod 600)
 #   docker compose up -d
 # then open http://localhost:8081 (user "tower"). Add a profile by copying the service block below.
+# This file is for building and trying the image from the repo. To run towers on a machine (several towers, each its
+# own Tailscale address, public MCP for Claude's connectors, updates), use scripts/tower-install: docs/install.md.
 x-tower: &tower
   image: ${TOWER_IMAGE:-agent-tower:latest}   # or a published one, e.g. ghcr.io/<owner>/agent-tower:v0.2
   build:

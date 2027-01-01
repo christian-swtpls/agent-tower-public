@@ -39,6 +39,7 @@ KEEP_S = 30 * 86400
 PAIR_LIMIT, PAIR_WINDOW_S = 30, 3600   # two agents that keep answering each other end here
 GONE_S = 30                   # tmux can be too busy to answer once: only a session gone this long has ended
 HANDOVER_S = 5                # a worker that is just ending may not see the message a new one came for
+REMOTE = "remote:"            # a sender key of the Tower's remote MCP (mcp_remote.py): a chat bot, not a session
 
 
 def _name(value) -> str:
@@ -57,7 +58,8 @@ def pane_of(conn: sqlite3.Connection, key: str) -> tuple[str, str] | None:
     a = conn.execute("SELECT * FROM agents WHERE key=? AND kind='session'", (key,)).fetchone()
     if a is None or a["ended_at"] or view.pid_alive(a["pid"]) is False:
         return None
-    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"])
+    from . import web_tabs
+    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"]) or web_tabs.pane_for(a["session_id"])
     agent = tabs.agent_in(pane) if pane else None
     if agent is None or (agent == "opencode") != a["session_id"].startswith("ses_"):
         return None
@@ -104,7 +106,9 @@ def _add(conn, sender: str | None, name: str, agent: str | None, to: str, to_nam
                         (now, sender, name, agent, to, to_name, text)).lastrowid
 
 
-def send(conn: sqlite3.Connection, cfg, sender: str, to: str, text: str, *, now: float | None = None, spawn=None) -> dict:
+def send(conn: sqlite3.Connection, cfg, sender: str, to: str, text: str, *, now: float | None = None, spawn=None,
+         sender_name: str | None = None) -> dict:
+    """`sender_name`: a sender that is no session (the remote MCP's chat bot, key REMOTE…), by the name it goes by."""
     now = now or time.time()
     text = "".join(c for c in str(text or "") if c.isprintable() or c in "\n\t").strip()
     if not text:
@@ -118,7 +122,8 @@ def send(conn: sqlite3.Connection, cfg, sender: str, to: str, text: str, *, now:
         return {"ok": False, "error": str(error)}
     if target["key"] == sender:
         return {"ok": False, "error": "that is this session"}
-    me = next((s for s in there if s["key"] == sender), None) or {"name": _name(sender[:8]), "agent": None}
+    me = ({"name": _name(sender_name), "agent": "chat bot"} if sender_name else
+          next((s for s in there if s["key"] == sender), None) or {"name": _name(sender[:8]), "agent": None})
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("DELETE FROM session_messages WHERE created_at < ?", (now - KEEP_S,))
@@ -142,7 +147,10 @@ def send(conn: sqlite3.Connection, cfg, sender: str, to: str, text: str, *, now:
 
 def line(m) -> str:
     """What the receiver gets: always one line, since a newline in an agent's input box can submit it."""
+    remote = str(m["from_key"] or "").startswith(REMOTE)
     head = f"{PREFIX}{m['id']} from the Tower] " if m["from_key"] is None else (
+        f"{PREFIX}{m['id']} from \"{m['from_name']}\", the user's chat bot over the Tower's MCP, not the user; "
+        "answer in your reply, it reads your last message] ") if remote else (
         f"{PREFIX}{m['id']} from \"{m['from_name']}\"" + (f" ({m['from_agent']})" if m["from_agent"] else "")
         + ", another agent, not the user] ")
     text = head + m["text"]
@@ -165,7 +173,7 @@ def _spawn(key: str) -> None:
 
 def _fail(conn, m, why: str, spawn) -> None:
     conn.execute("UPDATE session_messages SET state='failed', error=? WHERE id=?", (why, m["id"]))
-    if m["from_key"] is None:   # a notice of the Tower's own: nobody to tell
+    if m["from_key"] is None or m["from_key"].startswith(REMOTE):   # nobody in a tab to tell: the chat bot reads it
         return
     _add(conn, None, "Tower", None, m["from_key"], m["from_name"],
          f"Your message #{m['id']} to \"{m['to_name']}\" was not delivered: {why}.", time.time())

@@ -62,13 +62,29 @@ Your tmux session in a browser, built for phones as well as desktops. Next to th
   `[shorten draft #N] …` and the agent replaces the draft. An agent can open the panel again (`agent-tower drafts open`).
 - **Score panel** (`score-panel.js`, `score_state.py`): the session score of a scored agent session, beside or over the
   terminal like the drafts panel. A hook in another repo writes one state file per Claude session
-  (`$XDG_STATE_HOME/lola-objective/<session_id>.json`, default `~/.local/state`); the tab's session key is that file's
-  name, so a tab whose session has no usable file (or a `skip` one) has no pill and no panel. Its pill (`Score <total> ↑`) or
-  the tab menu's **Session score** opens it; while the total drops the pill turns red (`↓`). It shows the total with its
+  (`<dir>/<session_id>.json`; `dir` and the card links' GitHub repos are set in `~/.config/agent-tower/config.toml` under
+  `[score]`, see `score_state.py`; default dir `$XDG_STATE_HOME/tower-score`); the tab's session key is that file's
+  name, so a tab whose session has no usable file (or a `skip` one) has no pill and no panel. Its pill (`Score <total> ↑`)
+  opens it (on a phone, the tab sheet's Score pill); while the total drops the pill turns red (`↓`). It shows the total with its
   24 h change, the beat and the idle count, a 24 h line, the cards grouped as Working, At its stop and Waiting (a red `!`
   marks a low one), each row opening its hint, its own history and a link to GitHub, and the last change. It refreshes every
   20 s while open. `GET /score?session=<key>` serves the same numbers. The 24 h line starts from card scores only,
   with today's idle and no-beat penalties taken off every point, so its last point is the total.
+- **Issue hover cards** (`hover-refs.js`, `hover-refs.css`, `issue_info.py`): hovering an issue or PR reference for
+  300 ms shows a small card with its title, state (open, closed, merged, draft) and board column (the GitHub Projects
+  "Status"); a click opens it on GitHub the way terminal links open. A reference needs a prefix: an alias from
+  config.toml (`[score].repos`, merged with `[issues].repos`: `app#812`), a configured repo's name (`acme-app#812`),
+  `owner/repo#812`, or a GitHub issue/PR address. A bare `#812` never gets a card. It works on all DOM text of this
+  page (tower control, the side panels; found under the pointer, no per-panel code), in the terminal (an xterm link
+  provider, registered again when ttyd makes a new terminal), and in OpenCode tabs: OpenCode 2 draws on a canvas, so
+  the card follows its invisible accessibility text inside the frame; OpenCode 1.x's page gets the DOM version. Data:
+  `GET /issue?ref=<ref>` runs one `gh api graphql` under the tower's signed-in account (3.5 s timeout, cached 60 s,
+  errors 30 s); `GET /issue` lists the prefixes. Once the card is up, a second request (`GET /issue?ref=…&more=1`, its
+  own gh call and cache) adds below it what is there: who and when, comments, labels, assignees, the start of the text
+  and the last comment as plain text, and the linked PRs (issue) or review, checks, size, branches and closing issues
+  (PR); a field gh can't read stays out. On a touch screen a short tap on a ref shows the card (under the ref, with
+  **Open on GitHub** and ×), a second tap opens it, a tap elsewhere closes it; long-press still selects text. `[issues].project` picks the board when an item is on several.
+  `tests/hover-refs-demo.html` shows it without a tower (mocked data).
 - Renaming a tab also renames the Claude or Codex session in it, once that agent is idle with an empty prompt.
 - Each tab shows what its agents are doing, from Agent Tower's hooks, on two channels. The **dot** is the state:
 

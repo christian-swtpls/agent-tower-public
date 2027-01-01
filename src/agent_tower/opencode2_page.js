@@ -61,6 +61,8 @@ function sharedIsUp({ secret, version, port }) {
   }
 }
 
+// tools.js also loads /hover-refs.js from the Tower's window bar (same origin): hover cards for issue and PR refs in the
+// chat, read from the app's accessibility layer (browser/hover-refs.js).
 // OpenCode draws its bars itself (on a canvas), so they can only be cropped: the page sits in a frame that is taller
 // than its window and pushed up. Narrow: tab row, Session | Changes, project (133 px). Wide: the tab row (44 px).
 const wrapper = (prefix, query) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>OpenCode</title>
@@ -99,6 +101,11 @@ const GUI_NAME = (() => {
   catch { return undefined }
 })()
 const trustScript = (prefix, hash) => `try { localStorage.setItem("rune.plugin_trust:srv:" + location.origin + ${JSON.stringify(`${prefix}/${GUI_NAME}`)}, ${JSON.stringify(hash)}) } catch {}\n`
+
+// OpenCode's web page plays sound effects (agent done, permission, question, error, interface clicks); the owner wants
+// them off (2026-12-26). OpenCode keeps its settings per browser in `opencode.global.dat:settings.v3` (checked on
+// 2.6.7); a browser that has none yet starts with every sound off. Once settings exist, the user's own choice stands.
+const QUIET = `try { const k = "opencode.global.dat:settings.v3"; if (!localStorage.getItem(k)) localStorage.setItem(k, ${JSON.stringify(JSON.stringify({ sounds: { agentEnabled: false, permissionsEnabled: false, questionsEnabled: false, errorsEnabled: false, interfaceEnabled: false } }))}) } catch {}\n`
 
 async function guiHash(ask) {
   if (!GUI_NAME) return null
@@ -159,6 +166,16 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
   }
   const shared = { secret, version, port: assetsPort }
   const isUp = sharedIsUp(shared)
+  // The holder's proof is not enough: it must also serve the file. A holder whose own server can't serve it (404)
+  // would leave this tab with no wasm, so this tab serves the file itself instead of redirecting.
+  async function holderServes(path) {
+    if (!(await isUp())) return false
+    try {
+      const answer = await fetch(`http://${HOST}:${assetsPort}${path}`, { signal: AbortSignal.timeout(2000) })
+      await answer.body?.cancel()
+      return answer.ok
+    } catch { return false }
+  }
 
   async function preview(url, res) {
     const session = url.searchParams.get("session") ?? ""
@@ -207,14 +224,14 @@ export async function startPage({ target, password, secret, assetsPort = ASSETS_
     }
     const { path, headers } = forward(req, url)
     if (req.method === "GET" && SHARED.test(path)) {
-      return await isUp() ? res.writeHead(307, { location: `/apps/${assetsPort}${path}`, "cache-control": "no-store" }).end()
+      return await holderServes(path) ? res.writeHead(307, { location: `/apps/${assetsPort}${path}`, "cache-control": "no-store" }).end()
         : asset(req, res, path)
     }
     if (req.method === "GET" && /\.(js|css)\?v=[\w-]+$/.test(path)) return asset(req, res, path)
     if (at === "/__tower/dark.js") {
       const hash = await guiHash(ask)
       return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" })
-        .end(DARK + (hash ? trustScript(prefix, hash) : ""))
+        .end(DARK + QUIET + (hash ? trustScript(prefix, hash) : ""))
     }
     if (req.method === "GET" && at === "/") return page(path, headers, res)
     const up = request({ hostname: upstream.hostname, port: upstream.port, method: req.method, path, headers }, (answer) => {

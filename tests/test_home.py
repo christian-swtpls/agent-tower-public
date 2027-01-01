@@ -100,6 +100,7 @@ def test_repos_show_branch_and_uncommitted_files(tmp_path):
 def test_home_lists_what_needs_you(conn, tmp_path, monkeypatch):
     store.ingest_hook(conn, hook("PermissionRequest", tool_name="Bash", tool_input={"command": "rm x"}), ts=1)
     conn.execute("UPDATE agents SET tmux_pane='%5' WHERE session_id='s1'")
+    monkeypatch.setattr("agent_tower.home.live_panes", lambda: None)   # the faked panes are not in tmux
     monkeypatch.setattr("agent_tower.push.tab_of", lambda conn, key: {"name": "econ", "window": "@5"})
     text = home.render(conn, sysinfo.Paths(home=tmp_path, base=tmp_path), 61, network=False)
     assert "econ" in text and "Permission: rm x" in text and "1m" in text
@@ -117,6 +118,7 @@ def test_needs_you_leaves_out_closed_tabs(conn, monkeypatch):
     conn.execute("UPDATE agents SET ended_at=9 WHERE session_id='ended'")
     windows = {"%1": "@1", "%2": "@2", "%4": "@4"}                       # %3: the tab was closed
     by_key = {key[sid]: windows.get(p) for sid, p in pane.items()}
+    monkeypatch.setattr("agent_tower.home.live_panes", lambda: None)   # the faked panes are not in tmux
     monkeypatch.setattr("agent_tower.push.tab_of", lambda conn, k: {"name": k[:4], "window": by_key.get(k)}
                         if by_key.get(k) else {"name": k[:4]})
     got = {n["session_key"] for n in home.needs_you(conn)}
@@ -131,6 +133,7 @@ def test_needs_you_leaves_out_patrol_tabs(conn, monkeypatch):
     conn.execute("UPDATE agents SET tmux_pane='%1' WHERE session_id='mine'")
     conn.execute("UPDATE agents SET tmux_pane='%2' WHERE session_id='patrol'")
     names = {key["mine"]: "econ", key["patrol"]: home.CLOCKS[0] + " slack-actions"}
+    monkeypatch.setattr("agent_tower.home.live_panes", lambda: None)   # the faked panes are not in tmux
     monkeypatch.setattr("agent_tower.push.tab_of", lambda conn, k: {"name": names[k], "window": "@" + names[k][:1]})
     # a patrol's turns reach the user through its focusons, not Overview's Needs you
     assert [n["session_key"] for n in home.needs_you(conn)] == [key["mine"]]

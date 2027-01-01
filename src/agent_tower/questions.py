@@ -164,21 +164,29 @@ def ask(conn: sqlite3.Connection, key: str, questions, *, replace: bool = False,
 
 
 def _answer(q: dict, a) -> dict:
-    """One answer, checked against its question: {"choice": you|skip} or {"picked": [option index], "text"}."""
+    """One answer, checked against its question: {"choice": you|skip}, {"choice": "more", "text"} (the user wants
+    more context, the text says what is unclear) or {"picked": [option index], "text"}."""
     a = a if isinstance(a, dict) else {}
     if a.get("choice") in ("you", "skip"):
         return {"choice": a["choice"]}
+    if a.get("choice") == "more":
+        return {"choice": "more", "text": _note(a)}
     picked = a.get("picked") or []
     if not isinstance(picked, list) or any(type(i) is not int or not 0 <= i < len(q["options"]) for i in picked):
         raise ValueError("unknown option")
     picked = sorted(set(picked))
     if len(picked) > 1 and not q["multi"]:
         raise ValueError("that question takes one option")
-    text = "".join(c for c in str(a.get("text") or "") if c.isprintable() or c == "\n").strip()[:ANSWER_LIMIT]
-    return {"picked": picked, "text": text}
+    return {"picked": picked, "text": _note(a)}
+
+
+def _note(a: dict) -> str:
+    return "".join(c for c in str(a.get("text") or "") if c.isprintable() or c == "\n").strip()[:ANSWER_LIMIT]
 
 
 def answer_text(q: dict, a: dict) -> str:
+    if a.get("choice") == "more":
+        return "more context please" + (f": {a['text']}" if a.get("text") else "")
     if a.get("choice"):
         return {"you": "you decide", "skip": "skipped"}[a["choice"]]
     parts = [q["options"][i]["label"] for i in a["picked"]] + ([a["text"]] if a["text"] else [])
@@ -265,7 +273,8 @@ def pane_of(conn: sqlite3.Connection, key: str) -> str | None:
     a = conn.execute("SELECT * FROM agents WHERE key=?", (key,)).fetchone()
     if a is None or a["ended_at"]:
         return None
-    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"])
+    from . import web_tabs
+    pane = a["tmux_pane"] or codex_panes.find_pane(a["session_id"]) or web_tabs.pane_for(a["session_id"])
     return pane if pane and tabs.agent_in(pane) else None
 
 

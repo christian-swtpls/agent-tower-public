@@ -1,5 +1,5 @@
-// The Tower's side panels in OpenCode 2's own dock: Questions (ask_user), Message drafts (draft_message), Plan
-// (side-plan), and while there is one, a Sign-in (agent-tower qr), the session's Dagu runs and its Score, drawn by
+// The Tower's side panels in OpenCode 2's own dock: Plan (side-plan), and while they have something, Questions
+// (ask_user), Message drafts (draft_message), a Sign-in (agent-tower qr), the session's Dagu runs and its Score, drawn by
 // OpenCode itself, beside the session on a wide page and in its More menu on a phone. Pills above the message box say
 // what waits for the user, and open its panel.
 //
@@ -227,6 +227,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   for (const f of draftFields) f.Changed.Connect(() => changed.Fire())
   const BUSY = { staging: "Staging…", shortening: "Shortening…" }
+  // A Stage or Shorter the Tower took shows as the draft's state ("Staging…", then "Staged in Slack" or why not), so
+  // only a refusal keeps a note: a kept "Staging: the agent gets it…" outlived the stage (the agent rewrote the draft
+  // instead, and the panel still said it was on its way).
+  async function press(sid, d, action, field) {
+    const res = await act(sid, { panel: "drafts", action, id: d.id, text: field.Text() })
+    if (res.ok) dNote.delete(d.id)
+    else dNote.set(d.id, res.text || res.error || "The Tower did not take it.")
+    changed.Fire()
+  }
 
   function draftsView(sid, e) {
     const list = e?.data?.drafts ?? []
@@ -244,14 +253,15 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.field({ key: `df${d.id}`, w: "full", editor: field, multiline: true, readOnly: Boolean(BUSY[d.state]) }),
         ui.row(ROW, { wrap: true }, [
           ui.button({ key: `stage${d.id}`, text: "Stage", variant: "primary", size: "small", disabled: Boolean(BUSY[d.state]),
-            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "stage", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+            onPress: () => press(sid, d, "stage", field) }),
           ui.button({ key: `short${d.id}`, text: "Shorter", variant: "outline", size: "small", disabled: Boolean(BUSY[d.state]),
-            onPress: async () => { dNote.set(d.id, (await act(sid, { panel: "drafts", action: "shorten", id: d.id, text: field.Text() })).text || ""); changed.Fire() } }),
+            onPress: () => press(sid, d, "shorten", field) }),
           ui.button({ key: `done${d.id}`, text: "Done", variant: "ghost", size: "small",
             onPress: () => simple(sid, "drafts", "done", d.id) }),
         ]),
         status ? ui.text(status, WEAK) : null,
-        d.link ? ui.markdown({ source: `[Open in Slack](${d.link})`, size: "small" }) : null,
+        // Open in Slack: the draft's conversation (its thread once staged), as the browser's panel offers it.
+        d.open_link ? ui.markdown({ source: `[${d.state === "staged" ? "Open draft in Slack" : "Open in Slack"}](${d.open_link})`, size: "small" }) : null,
         dNote.get(d.id) ? ui.text(dNote.get(d.id), WEAK) : null,
       ].filter(Boolean))
     }))
@@ -266,6 +276,12 @@ module.exports = plugin.defineWindow((ctx) => {
     pNote = answer.text || ""
     changed.Fire()
   }
+  const nNote = new Map()   // session -> why Done didn't take
+  async function needDone(sid, need) {
+    const answer = await act(sid, { panel: "plan", action: "done", need })
+    if (answer.ok) nNote.delete(sid); else nNote.set(sid, answer.text || "")
+    changed.Fire()
+  }
   function planView(sid, e) {
     const p = e?.data?.plan
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
@@ -276,9 +292,25 @@ module.exports = plugin.defineWindow((ctx) => {
         onPress: () => planning(sid, !on) }),
     ])
     const note = pNote ? ui.text(pNote, WEAK) : null
-    if (!on) return ui.col(COL, [ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
-    if (!p) return ui.col(COL, [ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))
+    // The "Needs you" pill opens this panel: say here what the session waits for, planning on or off. A pane of the tab
+    // that asks is answered in that pane; what the agent itself waits for has Done (clears that and tells the agent),
+    // shown as well while a pane asks. Done sends the text it showed: if the agent changed it meanwhile, nothing clears.
+    const d = e?.data ?? {}
+    const mine = d.agent_needs, pane = d.needs_pane ? d.needs : null
+    const needs = d.needs ? ui.col(CARD, { key: "needs" }, [
+      ui.text("Needs you", { size: 12, weight: "semibold", color: "status-warning" }),
+      pane ? ui.text(pane, BODY) : null,
+      pane ? ui.text("A pane of this tab asks: answer it there.", WEAK) : null,
+      mine && mine !== pane ? ui.text(mine, BODY) : null,
+      mine && mine !== pane ? ui.row(ROW, { wrap: true }, [ui.button({ key: "needsdone", text: "Done", size: "small",
+        variant: "primary", help: "What the session waits for is done: clears it and tells the agent",
+        onPress: () => needDone(sid, mine) })]) : null,
+      nNote.get(sid) ? ui.text(nNote.get(sid), WEAK) : null,
+    ].filter(Boolean)) : null
+    if (!on) return ui.col(COL, [needs, ui.text("Planning is off for this session.", WEAK), toggle, note].filter(Boolean))
+    if (!p) return ui.col(COL, [needs, ui.text("No plan for this session yet.", WEAK), toggle, note].filter(Boolean))
     return ui.col(COL, [
+      needs,
       p.objective ? ui.text(p.objective, H) : null,
       // "agent_status_update · 07:24" is how the plan was sent: a tool name means nothing to a reader.
       ui.text(`${p.done} of ${p.total} done · ${String(p.source || "").replace(/^[a-z]+(_[a-z]+)+ · /, "updated ")}`, WEAK),
@@ -360,13 +392,15 @@ module.exports = plugin.defineWindow((ctx) => {
   const openWeb = (path) => System.OpenExternal(/^https?:/.test(path) ? path : TOWER + path)
   const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
     error: "status-danger", succeeded: "status-success", running: "text-interactive" }
-  const STEP_MARK = { succeeded: "✓", skipped: "–", partially_succeeded: "✓", running: "▶", waiting: "?", failed: "✗",
-    aborted: "✗", rejected: "✗", error: "✗", not_started: "·" }
   const STEP_TONE = { succeeded: "text-weak", skipped: "text-weak", partially_succeeded: "status-warning", running: "text-base",
     waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger", error: "status-danger",
     not_started: "text-weak" }
-  const secs = (t) => t == null ? "" : t < 60 ? `${Math.round(t)}s` : t < 3600 ? `${Math.floor(t / 60)}m ${Math.round(t % 60)}s`
-    : `${Math.floor(t / 3600)}h ${Math.round((t % 3600) / 60)}m`
+  // rounded first, then split: 299.6 s is "5m 0s", not "4m 60s"
+  const secs = (t) => {
+    if (t == null) return ""
+    const s = Math.round(t), m = Math.round(t / 60)
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
+  }
   // per run: the note under it, the step whose log is open and that log, a stop that waits for the second tap
   const gNote = new Map(), gLog = new Map(), gSure = new Map()
   async function daguAct(sid, r, action, step) {
@@ -386,25 +420,79 @@ module.exports = plugin.defineWindow((ctx) => {
     gSure.set(r.id, Date.now() + 4000)
     changed.Fire()
   }
-  function stepRow(sid, r, x) {
+  // Dagu's timeline, as the browser's side panel showed it: one row per step, its bar placed by when it started and as
+  // long as it took, in the Tower's colours for Dagu (dagu-panel.js COLORS). What still runs or is still to come gets a
+  // faint bar as long as it took last time, one after the other, so the rows also say how far the run has got.
+  const BAR = { succeeded: "#81c995", partially_succeeded: "#81c995", running: "#7fb3ff", waiting: "#f5d547",
+    failed: "#ff5c57", error: "#ff5c57", rejected: "#ff5c57", aborted: "#ff8bcb", skipped: "#aeb6c2", not_started: "#aeb6c2" }
+  const ghost = (color) => ui.hex(`${color}40`)
+  const NAME_W = "38%"
+  function timeline(r, steps) {
+    const started = steps.filter((x) => x.at != null)
+    const now = Math.max(0, ...started.map((x) => x.at + (x.took ?? 0)))
+    // where each bar sits: [start, length, expected length beyond it]
+    const place = new Map()
+    let next = now
+    for (const x of started) {
+      const more = !r.ended && ["running", "waiting"].includes(x.state) && x.last != null ? Math.max(0, x.last - (x.took ?? 0)) : 0
+      place.set(x.id, [x.at, x.took ?? 0, more])
+      next = Math.max(next, x.at + (x.took ?? 0) + more)
+    }
+    if (!r.ended) for (const x of steps.filter((x) => x.state === "not_started")) {
+      place.set(x.id, [next, 0, x.last ?? 0])
+      next += x.last ?? 0
+    }
+    return { place, span: Math.max(next, now, 1) }
+  }
+  const scale = (n) => Math.round(n * 1000)   // a share of the track as a whole number for grow
+  function track(span, at, color) {
+    if (!at) return ui.box({ grow: 1, h: 22 })
+    const [start, took, more] = at
+    return ui.row({ grow: 1, h: 22, align: "center" }, [
+      start > 0 ? ui.box({ grow: scale(start / span) }) : null,
+      took > 0 || !more ? ui.box({ grow: scale(took / span), minW: 5, h: 14, radius: 4, fill: ui.hex(color),
+        corners: more > 0 ? [4, 0, 0, 4] : undefined }) : null,
+      more > 0 ? ui.box({ grow: scale(more / span), minW: 5, h: 14, radius: 4, fill: ghost(color),
+        corners: took > 0 ? [0, 4, 4, 0] : undefined }) : null,
+      span - start - took - more > 0 ? ui.box({ grow: scale((span - start - took - more) / span) }) : null,
+    ].filter(Boolean))
+  }
+  function stepRow(sid, r, x, i, at, span) {
     const open = gLog.get(r.id)?.step === x.name
-    const when = x.state === "not_started"
+    const ahead = x.state === "not_started"
+    const when = ahead
       ? (x.last != null ? `last ${secs(x.last)}` : "") + (x.asks ? (x.last != null ? " · asks you" : "asks you") : "")
       : x.state === "waiting" ? "waits for you"
         : [secs(x.took), x.last != null ? `last ${secs(x.last)}` : ""].filter(Boolean).join(" · ")
-    return ui.col({ gap: 4, w: "full" }, { key: `st${r.id}-${x.id}` }, [
-      ui.row({ gap: 8, w: "full" }, [
-        ui.text(STEP_MARK[x.state] ?? "·", { size: 13, weight: "semibold", color: STEP_TONE[x.state] ?? "text-weak" }),
-        x.state === "not_started" ? ui.text(x.name, { ...BODY, color: "text-weak" }, { grow: 1 })
-          : ui.button({ key: `sl${r.id}-${x.id}`, text: (open ? "▾ " : "▸ ") + x.name, variant: "ghost", size: "small",
-            help: open ? "Hide its output" : "Show its last output lines", onPress: () => toggleLog(sid, r, x.name) }),
-        x.state === "not_started" ? null : ui.text("", { grow: 1 }),
-        when ? ui.text(when, { size: 12, color: "text-weak" }) : null,
-      ].filter(Boolean)),
+    return ui.col({ gap: 0, w: "full" }, { key: `st${r.id}-${x.id}` }, [
+      ui.row({ gap: 8, w: "full", px: 8, py: 4, align: "center", fill: i % 2 ? "surface-2" : undefined },
+        ahead ? {} : { hover: "surface-hover", onPress: () => toggleLog(sid, r, x.name),
+          help: open ? "Hide its output" : "Show its last output lines" }, [
+          ui.col({ w: NAME_W, gap: 1, shrink: true }, [
+            ui.text((ahead ? "" : open ? "▾ " : "▸ ") + x.name, { size: 13, wrap: true, shrink: true,
+              weight: x.state === "running" || x.state === "waiting" ? "semibold" : "medium",
+              color: ahead ? "text-weak" : STEP_TONE[x.state] === "text-weak" ? "text-base" : STEP_TONE[x.state] }),
+            when ? ui.text(when, { size: 11, color: x.asks && ahead || x.state === "waiting" ? "status-warning" : "text-weaker" })
+              : null,
+          ].filter(Boolean)),
+          track(span, at, BAR[x.state] ?? BAR.not_started),
+        ]),
       open ? ui.box({ w: "full", pad: 8, fill: "surface-2", scrollX: true, dragAxis: "x" }, [
         ui.text(gLog.get(r.id).text, { size: 11, mono: true, wrap: false, selectable: true }),
       ]) : null,
     ].filter(Boolean))
+  }
+  function timelineView(sid, r, steps) {
+    const { place, span } = timeline(r, steps)
+    const ticks = [0, 1, 2, 3].map((n) => secs(span * n / 3))
+    return ui.col({ gap: 0, w: "full", fill: "bg-base", radius: 6, clip: 6, py: 4 }, [
+      ui.row({ gap: 8, w: "full", px: 8, py: 4 }, [
+        ui.box({ w: NAME_W }),
+        ui.row({ grow: 1, justify: "between" }, ticks.map((t, n) => ui.text(n ? t : "0s", { size: 11, mono: true,
+          color: "text-weaker" }, { key: `tk${n}` }))),
+      ]),
+      ...steps.map((x, i) => stepRow(sid, r, x, i, place.get(x.id), span)),
+    ])
   }
   function daguView(sid, e) {
     const runs = e?.data?.dagu ?? []
@@ -416,7 +504,8 @@ module.exports = plugin.defineWindow((ctx) => {
       return ui.col(CARD, { key: `dg${r.id}` }, [
         ui.row({ gap: 8, w: "full" }, [
           ui.text(r.name, H, { grow: 1, shrink: true }),
-          ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
+          // No state yet: opened without --start, the row follows the next run anybody (or the schedule) starts.
+          ui.text(r.state || "no run yet", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
           r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
             onPress: () => daguAct(sid, r, "dismiss") }) : null,
         ].filter(Boolean)),
@@ -433,14 +522,14 @@ module.exports = plugin.defineWindow((ctx) => {
           ]) : ui.text("It has fields to fill in: answer it in Dagu's page.", WEAK),
           q.plain && !q.ready ? ui.text("Another step still runs: Dagu takes the answer once it is done.", WEAK) : null,
         ].filter(Boolean)) : null,
-        steps.length ? ui.col({ gap: 2, w: "full" }, steps.map((x) => stepRow(sid, r, x)))
+        steps.length ? timelineView(sid, r, steps)
           : (r.step && !r.ended ? ui.text(`Now: ${r.step}`, BODY) : null),
         gNote.get(r.id) ? ui.text(gNote.get(r.id), WEAK) : null,
         ui.row(ROW, { wrap: true }, [
           // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File
           // not found"): open the full URL in a browser tab instead.
           ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
-          !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
+          r.state && !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
             size: "small", onPress: () => stopRun(sid, r) }) : null,
         ].filter(Boolean)),
       ].filter(Boolean))
@@ -450,17 +539,48 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------------------------------------------------------------- Score
 
   const signed = (n) => (n > 0 ? `+${n}` : `${n}`)
+  const hhmm = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  // The session's score over the last 24 h, as the browser's score panel drew it (score-panel.js chart): the line the
+  // Tower read at even ticks (dock._score_line), its highest and lowest, and the time under the pointer.
+  let scoreHover = null, scoreRange = "24"
+  const SCORE_RANGES = [["1", "1 h"], ["6", "6 h"], ["24", "24 h"], ["168", "7 d"]]
+  const rangeName = (id) => (SCORE_RANGES.find((r) => r[0] === id) ?? SCORE_RANGES[2])[1]
+  function scoreChart(line) {
+    const v = line.values, lo = Math.min(...v), hi = Math.max(...v), pad = Math.max(1, Math.round((hi - lo) * 0.1))
+    const at = (i) => line.from + (line.to - line.from) * i / (v.length - 1)
+    const over = scoreHover != null && scoreHover < v.length ? scoreHover : null
+    return ui.col({ gap: 4, w: "full" }, [
+      ui.segmented({ key: "score-range", value: scoreRange, showLabels: true,
+        items: SCORE_RANGES.map(([id, label]) => ({ id, label })),
+        onChange: (ev) => { scoreRange = ev?.value ?? "24"; scoreHover = null; changed.Fire() } }),
+      ui.row({ w: "full", gap: 8 }, [
+        ui.text(over == null ? `${hi} highest · ${lo} lowest` : `${hhmm(at(over))} · ${v[over]}`,
+          { size: 11, color: over == null ? "text-weaker" : "text-base", mono: over != null }, { grow: 1 }),
+      ]),
+      ui.chart({ kind: "line", w: "full", height: 90, range: [lo - pad, hi + pad],
+        series: [{ name: "Score", values: v, color: ui.hex("#cfed94") }],
+        onHover: (ev) => { scoreHover = ev?.index ?? null; changed.Fire() } }),
+      ui.row({ w: "full", justify: "between" }, [
+        ui.text(hhmm(line.from), { size: 11, color: "text-weaker" }),
+        ui.text("now", { size: 11, color: "text-weaker" }),
+      ]),
+    ])
+  }
   function scoreView(sid, e) {
     const sc = e?.data?.score
     if (e?.error) return ui.col(COL, [ui.text(e.error, WEAK)])
     if (!sc) return ui.col(COL, [ui.text("This session is not scored.", WEAK)])
+    // the picked range's line; the change shown beside the total is over the same range
+    const line = sc.lines?.[scoreRange] ?? null
+    const delta = line?.values?.length ? sc.total - line.values[0] : sc.delta24h
     return ui.col(COL, [
       ui.row({ gap: 10 }, [
         ui.text(`${sc.total}`, { size: 28, weight: "semibold" }),
-        ui.text(`${signed(sc.delta24h)} in 24 h`, { size: 13, color: sc.delta24h < 0 ? "status-danger" : "text-weak" }),
+        ui.text(`${signed(delta)} in ${rangeName(scoreRange)}`, { size: 13, color: delta < 0 ? "status-danger" : "text-weak" }),
       ]),
       !sc.beat ? ui.text("No current beat: −10 until there is one.", WEAK, { color: "status-danger" }) : null,
       sc.idle ? ui.text(`${sc.idle} idle steps`, WEAK) : null,
+      line?.values?.length > 1 ? scoreChart(line) : null,
       ...sc.groups.map((g, gi) => ui.col({ gap: 6, w: "full" }, { key: `g${gi}` }, [
         ui.text(g.title, { size: 12, weight: "semibold", color: "text-weak" }),
         ...g.cards.map((c, ci) => ui.col(CARD, { key: `c${gi}-${ci}` }, [
@@ -623,13 +743,24 @@ module.exports = plugin.defineWindow((ctx) => {
   // Room below the last field on a phone while one is typed into: it can scroll up above the on-screen keyboard.
   const KEYBOARD = 320
   const typing = (id) => editorsOf(id).some((f) => { try { return Boolean(f.Focused?.()) } catch { return false } })
-  // has(data): offered only while it has something (sign-in, Dagu, score); without it, always.
+  // has(data): offered only while it has something (all but Plan); without it, always.
   // foot(sid, e): a row pinned under the scrolling part, always in reach (the Questions' Send answers).
   // On a phone a panel replaces the chat ("menu", as OpenCode's own Media panel); the page shows OpenCode's
   // Session | Changes | More bar meanwhile (opencode2_tools.js): Session is the way back. ("drawer" stacked a second copy
   // of the panel as a sheet over the first when it was opened from More.)
+  // What each panel is, in OpenCode's panel list (without one it shows the plugin's description for every panel).
+  const DESCRIPTIONS = {
+    questions: "Answer the session's open decisions",
+    drafts: "Messages the session drafted for you",
+    plan: "The session's steps and where it is",
+    signin: "A sign-in that waits on you",
+    dagu: "Dagu runs the session started",
+    score: "The session's score and its cards",
+    panes: "Live tables the session keeps beside it",
+    browse: "Your own Chrome, through browse",
+  }
   const panel = (id, title, icon, order, draw, has, tabTitle, foot) => ctx.AddPanel({
-    id, title, icon, order, tabTitle,
+    id, title, icon, order, tabTitle, description: DESCRIPTIONS[id],
     mobile: { title, order: 50 + order, kind: "menu", icon },
     enabled: has ? (sid) => { changed.Version(); const d = stateOf(sid)?.data; return Boolean(d && has(d)) } : undefined,
     render: (view, props) => {
@@ -652,8 +783,10 @@ module.exports = plugin.defineWindow((ctx) => {
       })
     },
   })
-  panel("questions", "Questions", "question", 1, questionsView, undefined, undefined, questionsFoot)
-  panel("drafts", "Message drafts", "draft", 2, draftsView)
+  // Every panel is offered only while it has something, except Plan: its Start planning switch must be in reach while
+  // planning is off and there are no steps yet. The pills say when one comes (a question set, a draft) and open it.
+  panel("questions", "Questions", "question", 1, questionsView, (d) => d.questions, undefined, questionsFoot)
+  panel("drafts", "Message drafts", "draft", 2, draftsView, (d) => d.drafts?.length)
   panel("plan", "Plan", "plan", 3, planView)
   panel("signin", "Sign-in", "key", 4, signinView, (d) => d.signins?.length)
   panel("dagu", "Dagu", "flow", 5, daguView, (d) => d.dagu?.length)
@@ -702,9 +835,13 @@ module.exports = plugin.defineWindow((ctx) => {
         tone: "warning", icon: "flow" }
       if (failed) return { full: `Dagu run ${failed.state}`, phone: "Dagu", short: "!", title: `${failed.name} ${failed.state}`,
         tone: "danger", icon: "flow" }
-      const going = runs.filter((r) => !r.ended).length
-      return going ? { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
-        tone: "accent", icon: "flow" } : null
+      const going = runs.filter((r) => r.state && !r.ended).length
+      if (going) return { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
+        tone: "accent", icon: "flow" }
+      // Opened without a run (no --start): the panel waits for the next one, the chip still leads to it.
+      const idle = runs.filter((r) => !r.ended)
+      return idle.length ? { full: "Dagu", phone: "Dagu", short: "D", title: `${idle.map((r) => r.name).join(", ")}: no run yet`,
+        tone: undefined, icon: "flow" } : null
     } },
     { id: "score", order: 6, panel: "score", make: (d) => {
       const sc = d.score

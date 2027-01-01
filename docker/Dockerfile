@@ -101,9 +101,11 @@ COPY browser /opt/browser-tmux
 # first.
 COPY docker/Caddyfile docker/entrypoint.sh docker/run-forever.sh docker/svc.sh docker/first-run.md \
      docker/tower_seed.py docker/tower_update.py docker/tower-link docker/tool-shim.sh docker/agent-wrapper.sh \
-     docker/image-level docker/dagu.sh docker/dagu.Caddyfile \
+     docker/image-level docker/dagu.sh docker/dagu.Caddyfile docker/auth-caddy.sh \
      /opt/agent-tower/docker/
 COPY docker/tmux.conf /etc/tmux.conf
+# The host installer, printed by `docker run --rm <image> installer` (docs/install.md).
+COPY scripts/tower-install /opt/agent-tower/tower-install
 ARG TOWER_COMMIT=dev
 RUN echo "$TOWER_COMMIT" > /opt/agent-tower/COMMIT \
     && for tool in tower-seed tower-update tower-link; do ln -s /opt/agent-tower/docker/tool-shim.sh /usr/local/bin/$tool; done \

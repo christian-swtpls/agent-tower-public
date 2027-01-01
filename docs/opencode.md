@@ -59,6 +59,57 @@ others, whatever the theme). A newer permission prompt in the session makes an o
 permission" (room for feedback), and Enter only once that box shows. The `permission.ask` plugin hook exists in the
 types but did not fire in 1.19.6; the `permission.asked` event does.
 
+## Claude Code's own hooks run in opencode too
+
+The command hooks in `~/.claude/settings.json` (plus the session folder's `.claude/settings.json` and
+`.claude/settings.local.json`) run for opencode sessions as well, from the same plugin (`makeClaudeHooks` in
+`opencode_plugin.js`), so a tower's own hooks (a score keeper, a board reminder, a guard) need no second copy for
+opencode. The Tower's own entries (`agent-tower hook …`) are skipped: the plugin feeds the Tower already.
+
+| opencode | Claude hook event | What the answer does |
+|---|---|---|
+| `session.created`, first event of a resumed session | `SessionStart` (`startup` / `resume`) | `additionalContext` or plain stdout → system prompt |
+| `chat.message` (user) | `UserPromptSubmit` | context → system prompt for the turn; a refusal (exit 2, `decision: block`) can't take the prompt back, so the model is told not to act on it |
+| `tool.execute.before` | `PreToolUse` | exit 2 (stderr) or `permissionDecision: deny` refuses the call; the reason is the call's error |
+| `tool.execute.after` | `PostToolUse` | context → system prompt |
+| failed tool part | `PostToolUseFailure` | — |
+| `permission.asked` | `PermissionRequest` | runs; opencode can't take a decision from it |
+| notifications the Tower gets | `Notification` | — |
+| `session.created` (child), child idle | `SubagentStart`, `SubagentStop` | a `SubagentStop` block goes back to the subagent, once |
+| `session.idle` | `Stop` | exit 2 or `decision: block` → the reason goes back to the session as its next prompt ("Stop hook feedback: …"), once per stop: the stop after it has `stop_hook_active: true`, and that feedback is no `UserPromptSubmit` |
+| `session.deleted`; the server stopped (SIGTERM, the tab closed) | `SessionEnd` | — (not when OpenCode 2 unloads an idle instance while its tab runs on) |
+
+- **Names and payloads are Claude's**, so matchers keep working: `bash`/`shell` → `Bash`, `task`/`subagent` → `Agent`
+  (`subagent_type`), `skill` → `Skill` (`skill`), `filePath`/`path` → `file_path`, `<server>_<tool>` →
+  `mcp__<server>__<tool>` for every MCP server in opencode's config, and the Tower's `claude_artifacts` tool as the
+  call it makes (`mcp__claude-artifacts__publish_files` with its `arguments` as `tool_input`). Code Mode's nested calls
+  reach the hooks as their own tools (`automation_create`, `automation_delete`, …). Matchers: none, `""` or `*` match
+  all, `A|B` matches those names, anything else is a regex. `timeout` (60 s by default), `async`, `disableAllHooks`
+  and `CLAUDE_PROJECT_DIR` work as in Claude; every payload has `session_id`, `cwd`, `permission_mode` and
+  `transcript_path`.
+- **The transcript.** opencode has no Claude transcript, so the plugin writes one per session:
+  `~/.local/state/agent-tower/opencode-transcripts/<session>.jsonl`, Claude's line format (`type` user / assistant /
+  system, `message.content` with `text`, `tool_use` and `tool_result` under the names above, plus `cwd`, `timestamp`,
+  `sessionId`, `entrypoint: "cli"`). A subagent's own calls stay out, as in Claude; its hand-back adds a
+  `task-notification` line for the call that started it. Hooks that read the transcript work unchanged. Files untouched
+  for 30 days go. Why not let each hook read opencode's own store: its database is internal and changes with versions,
+  each tab has its own server, and Code Mode's nested calls (an automation made inside `execute`) are only seen by
+  the plugin's tool hooks.
+- **One run per call.** opencode can run two instances of the plugin for one folder, and OpenCode 2 hands every
+  instance every tool call: a hook runs once per call id.
+- **Off:** `AGENT_TOWER_OPENCODE_CLAUDE_HOOKS=0` in opencode's environment; a hook's own switch (an env var it reads)
+  works as in Claude, since hooks get opencode's environment.
+- Not expressible in opencode: `PreCompact`/`PostCompact`, `TaskCreated`/`TaskCompleted`, a `PermissionRequest`
+  decision, `updatedInput`, `continue: false`, and `systemMessage` (Claude shows it to the user; here it goes into the
+  transcript only).
+
+**Another tab's session on this server.** A session can run on a server that isn't its tab's: an agent prompts another
+tab's session (`tools.opencode.session.prompt`), or an automation of that session fires on this server (all OpenCode 2
+servers share one database). The plugin knows each tab's session from its pane (`@opencode_session`) and marks such
+events `opencode_elsewhere`; the Tower then records them without taking that server's pid and pane for the session (it
+gave the child the parent's pane, so a delegated tab was listed under its supervisor's name and messages to the
+supervisor landed in the child), this tab's current session stays, and closing this server ends only its own sessions.
+
 ## Parity with Claude and Codex
 
 | | How it works for opencode |
@@ -186,6 +237,38 @@ tools hide behind `execute`, and the Chrome guard with them.
   gets a score pill only once the project writes the file for it.
 - A push's **Allow** and **Deny** read 1.x's dialog on the terminal. They are not checked on OpenCode 2: answer in the tab.
 
+### Which tab a session belongs to
+
+All OpenCode 2 tabs share one database, so any tab's server can run any session's turn: a session prompted from another
+tab (`session.prompt`), an automation, a post to the local API. The hook is started by the server that runs the turn,
+which says nothing about whose tab the session is. The pane that shows a session (`@opencode_session`, set when the tab
+opens it) does:
+
+- **The hook** (`hook.opencode_claims`) reads the panes live from tmux on every top-level event and hands them to
+  `store.opencode_owner`: the firing server's own pane shows the session → its pid and pane, as before; exactly one other
+  pane shows it → that pane and the `opencode serve` under it; several other panes → nothing changes; nobody's pane →
+  the firing server's, but without taking the pane from the session shown there. Only a server whose pane shows the
+  session moves other sessions off its pid ("a terminal reused for a new thread").
+- **SessionEnd** ends (or, for `unloaded`, idles) a session only from its own tab's server. `deleted` counts from
+  anywhere: the session is gone from the shared database.
+- **Every stored event** has `_fired_by` (`pid`, `agent_pid`, `pane` of the process that fired it), so attribution can be
+  checked afterwards in `events.payload`.
+- **The plugin's own flag** (`opencode_elsewhere`) keeps `current` and the SessionEnd at unload right; a session is this
+  tab's when this pane is one of those that show it. The hook decides by the live panes and uses the flag only when tmux
+  can't be asked.
+- **MCP calls:** OpenCode passes MCP servers no call or session id. The Tower's MCP server (a child of the tab's server)
+  takes as caller the session whose PreToolUse for that same tool came from its server and has no PostToolUse yet
+  (`store.find_running_call`); the plugin waits for that hook before an agent-tower tool runs. Limit: two sessions on
+  one server calling the same Tower tool at the same moment can't be told apart (the newer one wins).
+- **Resume picker and reopen** count a session as open when any live pane shows it, whatever the Tower's record says,
+  and go to that tab instead of opening a second one.
+
+**After an update:** hooks and the MCP server pick up new code at once, but each `opencode serve` loads the plugin once,
+at its start (the reload on a file change watches `config/plugins/agent-tower.js`, which an update does not change, and
+is not relied on for the modules it imports). A change to `opencode_plugin.js`
+or `opencode2_plugin.js` therefore applies to a tab only after its OpenCode restarts: close the tab and Resume it.
+`tower-update` lists the servers still running the old plugin when one changed.
+
 ### The Tower's panels in OpenCode's dock (`opencode2_gui/`, `dock.py`)
 
 On the page, the Tower's own panels sit in OpenCode's dock, drawn by OpenCode itself (in its theme, so dark on our
@@ -193,9 +276,9 @@ tabs), as dock tabs beside the chat and, on a phone, as rows of the More… menu
 
 | Panel | What | Offered | Pill above the message box |
 |---|---|---|---|
-| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss. The tab closes itself once the open set is answered or dismissed, wherever (`Layout.ClosePanel`; not after a failed delivery) | always | "3 questions for you" (red: not delivered) |
-| Message drafts | `draft_message`: edit, Stage, Shorter, Done | always | "1 message draft" |
-| Plan | the side-plan steps; Start / Stop planning (off by default, `planning` in config.toml; off: no steps kept or shown, agents told not to send any; on: the agent is messaged to send its list) | always | "Plan 1/5" (red: a step blocked) while planning is on, or the "Needs you" pill opens it |
+| Questions | `ask_user`: pick, You decide, Skip, type; Send; a failed delivery's Send again; Dismiss. The tab closes itself once the open set is answered or dismissed, wherever (`Layout.ClosePanel`; not after a failed delivery) | while a set is open or its answers were not delivered | "3 questions for you" (red: not delivered) |
+| Message drafts | `draft_message`: edit, Stage, Shorter, Done | while there are drafts (staged and failed ones stay until Done) | "1 message draft" |
+| Plan | the side-plan steps; Start / Stop planning (off by default, `planning` in config.toml; off: no steps kept or shown, agents told not to send any; on: the agent is messaged to send its list) | always: its Start planning switch must be in reach before there are steps | "Plan 1/5" (red: a step blocked) while planning is on, or the "Needs you" pill opens it |
 | Sign-in | `agent-tower qr`'s @signin: the page, its QR code for a phone (text in half blocks, light on the dark panel: OpenCode's dock shows no images; `dock.qr_lines`, left out where the panel is too narrow to scan), its code, paste a code, cancel (Ctrl-C) | while there is one | "Sign-in waiting" |
 | Dagu | the session's runs step by step (state, time, last time, what is still to come), a step's last 40 output lines on a click, a plain question or approval answered with Yes / No (stops the run, second tap), Stop run, a link to Dagu's page, Put away an ended run; a question with fields to fill in stays in Dagu (`dagu.detail`, kept on disk once the run ended) | while there are runs | "Dagu waits for you", "Dagu run failed", "Dagu: 1 running" |
 | Score | the session score (browser/score_state.py) and its cards | while the project writes one | "Score 33" |
@@ -224,6 +307,9 @@ labels were cut to "Sc…".
   320 pt more room at its end so a low field can scroll up.
 - A side pane too wide for the panel at 10 pt loses the columns blank on every line beyond two in a row (a table padded
   to an 80-column terminal keeps its alignment and its last column).
+- Questions, answered or dismissed (anywhere), go back to the chat: `Layout.ClosePanel` closes nothing here, so
+  `tools.js` taps OpenCode's Session tab once the panel it saw with "N questions for you" says "No questions for you
+  in this session." One opened empty stays.
 - The photo/mic buttons show only while OpenCode's message row (a button named exactly Send or Stop) does.
 - Known: a tab in the background drops taps (the canvas repaints late); test in a foreground tab. Answers and draft
   edits typed but not sent are lost when the page reloads.
@@ -241,6 +327,11 @@ init.js (OpenCode's plugin VM)  --Server.RpcAsync("agent-tower", "state"|"act")-
 - **No doubles.** Each `state` call touches `<tower home>/dock-seen/<session>`; the browser (`window_bar.dock_shown`)
   leaves out its HTML questions, drafts, score, Dagu and sign-in for a tab whose session's dock asked within 15 s. The
   tab's state dot and line stay. A browser that hasn't enabled the plugin never asks, so it keeps the HTML ones.
+  A page that loads (new tab, reload, laptop waking) asks only once OpenCode's app runs: 2.6 s on the tower, longer
+  over a slow line. So `side-panel.js` doesn't wait for the tower: on a tab whose page is on screen and whose plugin is
+  trusted there (the `rune.plugin_trust:…/agent-tower-dock` key below), it hides those pills and panels and opens none
+  for new items, for 30 s after the page came on screen (or back into view, or the tower last said dock). A dock that
+  never comes in that time gets the HTML ones back.
   (`browser/` changes are live after `browser/install.sh`.)
 - **A GUI plugin** (`plugin.toml`, contract 1.22, `capabilities = ["server-rpc"]`). `prepare()` adds its folder to the
   config's `plugins` (an entry of another checkout is replaced). The 2.6.7 web build loads it although the docs say

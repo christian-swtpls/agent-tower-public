@@ -258,14 +258,19 @@ def last_times(dag: str, run: str, params: str, began: float) -> dict[str, float
     return found
 
 
-def detail(home, dag: str, run: str) -> dict:
+def detail(home, dag: str, run: str, state: str | None = None) -> dict:
     """The run for the dock: every step with its state, its time and last time, in Dagu's order (what has not started is
-    still to come), and the question of the step that waits. A run that ended is kept in a file: it no longer changes."""
+    still to come), and the question of the step that waits. A run that ended is kept in a file: it no longer changes,
+    unless it is retried. A retry keeps the run's id, so `state` (what the watcher sees now) decides: a run that runs
+    again drops its file and is read from Dagu."""
     keep = Path(home) / "dagu-runs" / f"{hashlib.sha256(f'{dag}/{run}'.encode()).hexdigest()[:20]}.json"
-    try:
-        return json.loads(keep.read_text())
-    except (OSError, ValueError):
-        pass
+    if state is not None and state not in ENDED:
+        keep.unlink(missing_ok=True)
+    else:
+        try:
+            return json.loads(keep.read_text())
+        except (OSError, ValueError):
+            pass
     details = api(f"/dag-runs/{urllib.parse.quote(dag)}/{urllib.parse.quote(run)}")["dagRunDetails"]
     nodes = details.get("nodes") or []
     began = min((_when(n.get("startedAt")) for n in nodes if n.get("startedAt")), default=0)
@@ -280,7 +285,10 @@ def detail(home, dag: str, run: str) -> dict:
     for n in nodes:
         step, state = n["step"], n.get("statusLabel") or "not_started"
         name = step.get("name") or step.get("id")
+        start = _when(n.get("startedAt"))
+        # "at": seconds from the run's first start to this step's, for its bar on the timeline
         steps.append({"id": step.get("id") or name, "name": name, "state": state, "took": _secs(n),
+                      "at": round(start - began, 1) if start and began else None,
                       "last": past.get(name), "asks": _human(step)})
         if state == "waiting" and question is None:
             task = step.get("humanTask") or {}
@@ -360,7 +368,9 @@ def follow(conn: sqlite3.Connection, own: sqlite3.Connection, home, row) -> str 
         return None
     settled(conn, row)
     if now["state"] == "waiting":
-        inbox.add(conn, row["session_key"], KIND, f"{name_of(row['dag'], now['params'])} waits for you: {now['step']}", time.time(),
+        # What waits comes first: the tab card shows only the start of this line, and a run name alone looks like
+        # a yellow tab with no reason.
+        inbox.add(conn, row["session_key"], KIND, f"Dagu waits for you: {now['step']} · {name_of(row['dag'], now['params'])}", time.time(),
                   tool=f"run:{row['id']}")
         ping(conn, home, row["session_key"], row["dag"], now)
     return message(row["id"], row["dag"], now) if now["state"] in (*ENDED, "waiting") else None

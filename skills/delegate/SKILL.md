@@ -47,6 +47,11 @@ the window exists but nothing started; read it with `tmux capture-pane`. The new
 (`AGENT_TOWER_PARENT`, from `agent-tower whoami`), so the browser terminal's tab bar groups it after your tab in your
 colour.
 
+**Web app as start page** (`agent-tower web status` says `"start": "web"`): an OpenCode tab opens in the web app's
+sidebar instead (`started: web:<tab-name> (…, OpenCode ses_…, in the web app's sidebar)`), because that sidebar lists
+only the web app's own sessions and a tmux window would run where the user never sees it. It has no tab groups yet, so
+there is no grouping with your tab; write to it by its session key. `DELEGATE_WHERE=tmux` opens a terminal tab anyway.
+
 **Which agent:** the Tower's default (`agent-tower default-agent`): OpenCode, its web page first, when OpenCode 2 is
 installed, Claude only as fallback. `DELEGATE_AGENT=claude` when the user asks for a Claude tab (or `opencode`). An
 OpenCode tab starts as the browser's new-tab form does, with its web page shown first (`DELEGATE_VIEW=terminal` for its TUI),

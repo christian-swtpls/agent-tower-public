@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -137,20 +138,24 @@ def test_dagu_runs_beside_the_session_and_putting_one_away(conn, cfg, monkeypatc
             own.execute("INSERT INTO dagu_panels(session_key,dag,opened_at,run_id,state,total,done,step,params) "
                         "VALUES ('s1',?,1,'r',?,4,2,'approve','ENV=prod')", (dag, state))
     runs = dock.state(conn, "s1", cfg.home)["dagu"]
-    assert [(r["name"], r["state"], r["ended"]) for r in runs] == [("deploy ENV=prod", "waiting", False),
-                                                                    ("health ENV=prod", "failed", True)]
-    assert runs[0]["path"] == "/apps/18095/dags/deploy"
-    assert not dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["ok"]
-    assert dock.act(conn, "s2", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["gone"]
-    assert dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["ok"]
+    # newest first
+    assert [(r["name"], r["state"], r["ended"]) for r in runs] == [("health ENV=prod", "failed", True),
+                                                                    ("deploy ENV=prod", "waiting", False)]
+    assert runs[1]["path"] == "/apps/18095/dags/deploy"
+    assert not dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[1]["id"]}, home=cfg.home)["ok"]
+    assert dock.act(conn, "s2", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["gone"]
+    assert dock.act(conn, "s1", {"panel": "dagu", "action": "dismiss", "id": runs[0]["id"]}, home=cfg.home)["ok"]
     assert [r["name"] for r in dock.state(conn, "s1", cfg.home)["dagu"]] == ["deploy ENV=prod"]
 
 
 def test_score_comes_from_the_projects_state_file(conn, tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "browser"))
+    import score_state
+    monkeypatch.setattr(score_state, "CONFIG", tmp_path / "config.toml")   # no [score]: the default dir
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     assert dock.state(conn, "s1")["score"] is None
-    (tmp_path / "state/lola-objective").mkdir(parents=True)
-    (tmp_path / "state/lola-objective/s1.json").write_text(json.dumps(
+    (tmp_path / "state/tower-score").mkdir(parents=True)
+    (tmp_path / "state/tower-score/s1.json").write_text(json.dumps(
         {"cards": {"CHR-1": {"score": 40, "col": "Building", "next": "wire it"}}, "beat": True, "idle_steps": 2}))
     sc = dock.state(conn, "s1")["score"]
     assert sc["total"] == 38 and sc["groups"][0]["cards"][0]["next"] == "wire it"
@@ -246,6 +251,16 @@ const text = (n) => JSON.stringify(n)
 
 
 @needs_node
+def test_a_session_with_nothing_open_offers_only_the_plan(conn):
+    js = GUI % {"state": json.dumps(dock.state(conn, "ses_abc")), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    enabled = json.loads(r.stdout)["enabled"]
+    assert "plan" not in enabled   # no has(): always offered, for its Start planning switch
+    assert enabled["questions"] is False and enabled["drafts"] is False
+
+
+@needs_node
 def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     questions.ask(conn, "ses_abc", ASK)
     drafts.add(conn, "ses_abc", [DRAFT])
@@ -264,10 +279,24 @@ def test_the_gui_plugin_draws_the_panels_and_pills_from_the_towers_state(conn):
     assert "Reply to Jason" in out["panels"]["drafts"]["body"] and "No plan" in out["panels"]["plan"]["body"]
     assert out["pills"]["questions"]["label"] == "2 questions for you" and out["pills"]["drafts"]["label"] == "1 message draft"
     assert out["rpc"][0] == ["agent-tower", "state", {"session": "ses_abc"}] and out["opened"] == ["questions"]
-    assert out["enabled"] == {"signin": False, "dagu": False, "score": False, "panes": False, "browse": False}   # only with something
+    # only with something (Plan always: its Start planning switch); here a question set and a draft are open
+    assert out["enabled"] == {"questions": True, "drafts": True, "signin": False, "dagu": False, "score": False,
+                              "panes": False, "browse": False}
     assert out["pills"]["needs"] is None and out["pills"]["score"] is None
     for icon in ("question", "draft", "plan", "key", "flow", "score", "bell", "table"):
         assert (SRC / f"opencode2_gui/icons/{icon}.svg").exists()
+
+
+@needs_node
+def test_the_gui_plugin_offers_open_in_slack_before_the_draft_is_staged(conn):
+    """A draft with a channel shows Open in Slack right away (it showed only once staged, with a link)."""
+    drafts.add(conn, "ses_abc", [{**DRAFT, "slack_channel_id": "C0CR1PC4G48", "thread_ts": "1798466214.424339"},
+                                 {**DRAFT, "title": "No channel"}])
+    js = GUI % {"state": json.dumps(dock.state(conn, "ses_abc")), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    body = json.loads(r.stdout)["panels"]["drafts"]["body"]
+    assert body.count("Open in Slack") == 1 and "app_redirect?channel=C0CR1PC4G48" in body
 
 
 @needs_node
@@ -339,6 +368,9 @@ def test_a_dagu_run_step_by_step_its_log_and_the_users_answer(conn, cfg, monkeyp
     dagu.detail(cfg.home, "deploy", "r1")
     asked = len(calls)
     assert dagu.detail(cfg.home, "deploy", "r1")["question"] is None and len(calls) == asked
+    assert dagu.detail(cfg.home, "deploy", "r1", "succeeded")["question"] is None and len(calls) == asked
+    now["statusLabel"] = now["nodes"][2]["statusLabel"] = "running"   # retried: same run id, it runs again
+    assert dagu.detail(cfg.home, "deploy", "r1", "running")["steps"][2]["state"] == "running" and len(calls) > asked
 
 
 def test_dagus_empty_answer_to_an_action_is_no_error(monkeypatch):
@@ -567,3 +599,85 @@ def test_the_same_signin_started_twice_shows_once_and_cancel_ends_both(conn, mon
     assert shown["pane"] == "%12" and shown["also"] == ["%11"]   # the newest, the older one behind it
     assert dock.act(conn, "s1", {"panel": "signin", "action": "cancel", "pane": "%12"})["ok"]
     assert calls == [("send-keys", "-t", "%12", "C-c"), ("send-keys", "-t", "%11", "C-c")]
+
+
+def test_score_line_reads_the_step_line_at_even_ticks():
+    now = 100_000.0
+    to = now // dock._score_round(24) * dock._score_round(24)
+    start = to - 24 * 3600
+    line = dock._score_line([[start - 50, 10], [start + 12 * 3600, 40], [now - 10, 55]], 24, now=now)
+    assert line["from"] == int(start) and line["to"] == int(to)
+    v = line["values"]
+    assert len(v) == dock.SCORE_TICKS + 1
+    assert v[0] == 10 and v[dock.SCORE_TICKS // 2 - 1] == 10 and v[dock.SCORE_TICKS // 2] == 40
+    assert v[-1] == 55   # a change after the rounded end still shows as now
+    assert dock._score_line([], 24, now=now) is None
+
+
+def test_score_line_per_range():
+    now = 1_000_000.0
+    series = [[now - 3 * 86400, 5], [now - 3 * 3600, 20], [now - 1800, 30]]
+    one, six, week = (dock._score_line(series, h, now=now) for h in (1, 6, 168))
+    assert one["to"] - one["from"] == 3600 and one["values"][0] == 20 and one["values"][-1] == 30
+    assert six["values"][0] == 5 and six["values"][-1] == 30
+    assert week["values"][0] == 5 and week["to"] % 1800 == 0
+
+
+def test_done_in_the_plan_panel_clears_what_the_agent_waits_for_and_tells_it(conn, monkeypatch):
+    """The "Needs you" pill opens the Plan panel; its Done resolves the blocker, clears waiting_for, tells the agent."""
+    from agent_tower import messages
+    delivered = []
+    monkeypatch.setattr(messages, "_spawn", delivered.append)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done"})["gone"]   # nothing waits
+    conn.execute("UPDATE agents SET waiting_for='your go' WHERE key='s1'")
+    store.add_blocker(conn, "s1", "Alessio to grant the secrets", ts=2)
+    s = dock.state(conn, "s1")
+    assert s["needs"] == "Alessio to grant the secrets" and s["needs_pane"] is False
+    # The agent changed it after the card was drawn: nothing clears.
+    stale = dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "an older need"})
+    assert stale["gone"] and dock.state(conn, "s1")["needs"] == "Alessio to grant the secrets" and delivered == []
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "Alessio to grant the secrets"})["ok"]
+    assert delivered == ["s1"]
+    text = conn.execute("SELECT text FROM session_messages WHERE to_key='s1'").fetchone()["text"]
+    assert "Alessio to grant the secrets" in text and "marked" in text
+    # Only what the card showed: the agent's waiting_for is next, and Done on it clears it.
+    assert dock.state(conn, "s1")["needs"] == "your go"
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "your go"})["ok"]
+    assert dock.state(conn, "s1")["needs"] is None
+
+
+@needs_node
+def test_the_plan_panel_says_what_the_session_needs_even_with_planning_off(conn, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_PLANNING", "0")
+    store.ingest_hook(conn, hook("SessionStart", "ses_abc"), ts=1)
+    conn.execute("UPDATE agents SET waiting_for='Alessio (Owner) to grant the two secrets' WHERE key='ses_abc'")
+    state = dock.state(conn, "ses_abc")
+    assert state["planning"] is False
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    body = out["panels"]["plan"]["body"]
+    assert out["pills"]["needs"]["icon"] == "bell"
+    assert "Alessio (Owner) to grant the two secrets" in body and "needsdone" in body and "Planning is off" in body
+    # A pane asks as well: both show, Done only for the agent's own need.
+    state.update(needs="paste the code", needs_pane=True)
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    body = json.loads(r.stdout)["panels"]["plan"]["body"]
+    assert "paste the code" in body and "answer it there" in body and "Alessio (Owner)" in body and "needsdone" in body
+    state.update(agent_needs=None)   # only the pane: no Done
+    js = GUI % {"state": json.dumps(state), "init": json.dumps(str(SRC / "opencode2_gui/init.js"))}
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert "needsdone" not in json.loads(r.stdout)["panels"]["plan"]["body"]
+
+
+def test_done_on_a_status_only_block_leaves_the_tab_unblocked(conn, monkeypatch):
+    from agent_tower import messages
+    monkeypatch.setattr(messages, "_spawn", lambda key: None)
+    store.ingest_hook(conn, hook("SessionStart"), ts=1)
+    store.status_update(conn, "s1", status="blocked", waiting_for="your go", ts=2)
+    assert dock.act(conn, "s1", {"panel": "plan", "action": "done", "need": "your go"})["ok"]
+    row = conn.execute("SELECT waiting_for, reported_status FROM agents WHERE key='s1'").fetchone()
+    assert row["waiting_for"] is None and row["reported_status"] == "working"

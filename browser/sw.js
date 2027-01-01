@@ -72,6 +72,18 @@ self.addEventListener('notificationclick', event => {
     })())
     return
   }
+  if (/^\/apps\/\d+\/#tab=/.test(url || '')) {   // a session in a web tower's tab (web_tabs.py): that page shows it
+    event.waitUntil((async () => {
+      const at = new URL(url, self.location.origin)
+      const pages = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+        .filter(page => new URL(page.url).pathname === at.pathname)
+      const tab = new URLSearchParams(at.hash.slice(1))
+      const answers = await Promise.all(pages.map(page => ask(page, { type: 'tower-web-open', tab: tab.get('tab'), panel: tab.get('panel') })))
+      const page = pages.find((p, i) => answers[i])
+      return page ? page.focus() : self.clients.openWindow(url)
+    })())
+    return
+  }
   if ((url || '').startsWith('/push/')) {   // a page of its own (confirm.html), not a tab of the terminal
     event.waitUntil(self.clients.openWindow(url))
     return

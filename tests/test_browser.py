@@ -822,11 +822,30 @@ def test_a_reported_blocker_needs_the_user_only_while_idle(monkeypatch):
     assert window_bar.tab_state("s", "@1")["line"] == "■ need the staging token"
 
 
+def test_a_failed_status_call_keeps_the_last_good_answer_for_a_while(monkeypatch):
+    """A timed-out `agent-tower status` (a busy box) must not blank every tab's lines and groups."""
+    good = json.dumps({"sessions": [{"key": "a", "nav_pane": "%1", "state": "working",
+                                     "notifications": {"open": []}}]})
+    monkeypatch.setattr(window_bar, "_tower_good", 0.0)
+    monkeypatch.setattr(window_bar, "_tower_cache", (0.0, ({}, {})))
+    monkeypatch.setattr(window_bar.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=good))
+    assert window_bar._refresh_tower() == ({}, {"a": "%1"})
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired(a, 3)
+    monkeypatch.setattr(window_bar.subprocess, "run", slow)
+    assert window_bar._refresh_tower() == ({}, {"a": "%1"})
+    assert window_bar.pane_info()["%1"]["key"] == "a"
+    monkeypatch.setattr(window_bar, "_tower_good", window_bar._tower_good - window_bar.TOWER_KEEP_S - 1)
+    assert window_bar._refresh_tower() == ({}, {})      # failing for longer: the tower is gone, show that
+    assert window_bar.pane_info() == {}
+
+
 def test_page_gives_each_browser_tab_a_view_before_ttyd_runs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body><script>ttyd()</script></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css",
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "hover-refs.js", "hover-refs.css",
                  "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text("")
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
@@ -1055,7 +1074,7 @@ def test_page_includes_the_device_tabs(monkeypatch, tmp_path):
     (tmp_path / "terminal.html").write_text("<html><head><title>t</title></head><body></body></html>")
     for name in ("window-bar.css", "chrome-window.css", "device-tabs.css", "window-bar.html", "chrome-window.js",
                  "device-tabs.js", "tower-control.js",
-                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css",
+                 "tower-control.css", "web-tabs.js", "web-tabs.css", "questions-panel.js", "questions-panel.css", "drafts-panel.js", "drafts-panel.css", "speech-panel.js", "speech-panel.css", "score-panel.js", "score-panel.css", "hover-refs.js", "hover-refs.css",
                  "side-panel.js", "dagu-panel.js", "dagu-panel.css", "signin-panel.js", "signin-panel.css", "chat-peek.js", "phone-bar.js", "phone-bar.css", "icons.js", "icons.css"):
         (tmp_path / name).write_text((browser / name).read_text())
     monkeypatch.setattr(window_bar, "ROOT", tmp_path)
@@ -1324,6 +1343,42 @@ def test_tower_parts_come_from_agent_tower(monkeypatch):
     assert window_bar.tower_info("bird")[0] == HTTPStatus.OK
     assert window_bar.tower_info("tokens")[0] == HTTPStatus.OK
     assert seen == [["home", "--json"], ["system", "--json", "--offline"], ["bird", "--json"], ["tokens", "--json"]]
+
+
+def test_tower_control_sets_the_remote_mcp(monkeypatch):
+    import json
+    import subprocess
+    seen = []
+
+    def fake_run(args, **kw):
+        seen.append(args[1:])
+        return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True}), "")
+    monkeypatch.setattr(window_bar.subprocess, "run", fake_run)
+    assert window_bar.tower_info("mcp")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-mode", "read")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-rotate")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-mode", "everything")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "abc")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "--json x y")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-public", "http://x")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-shell", "x")[0] == HTTPStatus.BAD_REQUEST
+    assert window_bar.tower_mcp("mcp-approve", "Ab_3-Ab_3-xyz")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-public", "https://tower-mcp.x.ts.net")[0] == HTTPStatus.OK
+    assert window_bar.tower_mcp("mcp-public", "")[0] == HTTPStatus.OK
+    assert seen == [["mcp-remote", "status", "--json"], ["mcp-remote", "mode", "read", "--json"],
+                    ["mcp-remote", "rotate", "--json"], ["mcp-remote", "approve", "Ab_3-Ab_3-xyz", "--json"],
+                    ["mcp-remote", "public", "https://tower-mcp.x.ts.net", "--json"], ["mcp-remote", "public", "", "--json"]]
+
+
+def test_the_claude_desktop_bundle_is_only_for_an_mcp_address(monkeypatch):
+    import subprocess
+    seen = []
+    monkeypatch.setattr(window_bar.subprocess, "run",
+                        lambda args, **kw: seen.append(args[1:]) or subprocess.CompletedProcess(args, 0, b"PK\x03\x04", b""))
+    assert window_bar.tower_mcp_bundle("https://t.example.ts.net/mcp") == (HTTPStatus.OK, b"PK\x03\x04")
+    for bad in ("", "javascript:alert(1)", "https://t/mcp?x=1", "https://t/other", "https://t/mcp --url x"):
+        assert window_bar.tower_mcp_bundle(bad)[0] == HTTPStatus.BAD_REQUEST
+    assert seen == [["mcp-remote", "bundle", "--url", "https://t.example.ts.net/mcp"]]
 
 
 def test_update_button_runs_tower_update_once(tmp_path, monkeypatch):
@@ -1635,6 +1690,45 @@ def test_voice_stop_presses_escape_only_mid_turn(voice_pane):
     voice_pane["screen"] = "✻ Thinking… (esc to interrupt)\n"
     assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
     assert keys(voice_pane["calls"]) == [("Escape",)]
+
+
+def options(calls):
+    return [args[1:] for args in calls if args[0] == "set-option"]
+
+
+def test_voice_to_an_opencode_page_goes_through_its_plugin(voice_pane, monkeypatch):
+    voice_pane["command"] = "opencode"
+    pending = {"value": ""}
+    fake = window_bar.run_tmux
+
+    def tmux(*args):
+        if args[0] == "show-options":
+            return "1\n" if args[-1] == window_bar.OPENCODE_TAKES else pending["value"]
+        return fake(*args)
+    monkeypatch.setattr(window_bar, "run_tmux", tmux)
+    assert say({"voice": "send", "text": "run the tests, über"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == []
+    (args,) = options(voice_pane["calls"])
+    assert args[:4] == ("-p", "-t", "%5", window_bar.OPENCODE_MESSAGE)
+    sent = json.loads(args[4])
+    assert sent["text"] == "run the tests, über" and sent["id"] and args[4].isascii()
+    pending["value"] = args[4]   # the plugin hasn't taken it yet
+    status, body = say({"voice": "send", "text": "again"})
+    assert status == HTTPStatus.CONFLICT and "waiting" in body["error"]
+    assert len(options(voice_pane["calls"])) == 1
+
+
+def test_voice_to_an_older_opencode_types_into_it(voice_pane):
+    voice_pane["command"] = "opencode"   # no @opencode_takes_messages: a plugin older than hand-offs
+    assert say({"voice": "send", "text": "hello"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("-l", "hello"), ("Enter",)]
+
+
+def test_voice_stop_presses_escape_twice_in_opencode(voice_pane):
+    voice_pane["command"] = "opencode"
+    voice_pane["screen"] = "  ┃  Build · Claude\n   ⬝⬝⬝⬝ esc interrupt      75.6K (17%)\n"
+    assert say({"voice": "interrupt"})[0] == HTTPStatus.OK
+    assert keys(voice_pane["calls"]) == [("Escape",), ("Escape",)]
 
 
 def bottom(voice_pane, in_mode):

@@ -1,0 +1,373 @@
+"""The Tower's remote MCP (mcp_remote.py): the token, the mode, the tools a chat bot gets, and what it writes into tabs."""
+import json
+import os
+import stat
+import time
+
+import pytest
+from conftest import hook
+from starlette.testclient import TestClient
+
+from agent_tower import drafts, mcp_remote, messages, questions, store, tabs, view
+
+OC = "ses_abc"
+
+
+@pytest.fixture
+def tower(conn, monkeypatch):
+    """s1 runs Claude in %5 (tab "planner"), ses_abc OpenCode in %6 ("collections"); workers are only recorded."""
+    panes = {"%5": "claude", "%6": "opencode"}
+    names = {"%5": "planner", "%6": "collections"}
+    store.ingest_hook(conn, hook("SessionStart"), ctx={"tmux_pane": "%5"}, ts=time.time())
+    store.ingest_hook(conn, hook("SessionStart", OC), ctx={"tmux_pane": "%6", "opencode": True, "pid": 77}, ts=time.time())
+    monkeypatch.setattr(view, "pid_alive", lambda pid: pid != 999999999 if pid else None)
+    monkeypatch.setattr(tabs, "agent_in", panes.get)
+    monkeypatch.setattr(view, "tmux_window_names", lambda *a: names)
+    spawned = []
+    monkeypatch.setattr(messages, "_spawn", spawned.append)
+    monkeypatch.setattr(questions, "_spawn", lambda *a: spawned.append(a))
+    monkeypatch.setattr(drafts, "_spawn", lambda *a: spawned.append(a))
+    return spawned
+
+
+@pytest.fixture
+def client(cfg, tower):
+    with TestClient(mcp_remote.app(cfg), base_url="http://tower") as c:
+        yield c
+
+
+def token(cfg):
+    return mcp_remote.settings(cfg.home)["token"]
+
+
+def call(client, cfg, tool, args=None, *, who="Claude Desktop", auth=None):
+    r = client.post(f"/mcp?client={who}", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                 "params": {"name": tool, "arguments": args or {}}},
+                    headers={"Authorization": auth or f"Bearer {token(cfg)}", "Accept": "application/json, text/event-stream"})
+    assert r.status_code == 200, r.text
+    result = r.json()["result"]
+    assert not result.get("isError"), result
+    return json.loads(result["content"][0]["text"])
+
+
+def test_only_the_token_gets_in(cfg, client):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    accept = {"Accept": "application/json, text/event-stream"}
+    assert client.post("/mcp", json=body, headers=accept).status_code == 401
+    assert client.post("/mcp", json=body, headers=accept | {"Authorization": "Bearer atw_wrong"}).status_code == 401
+    r = client.post("/mcp", json=body, headers=accept | {"Authorization": f"Bearer {token(cfg)}"})
+    assert r.status_code == 200
+    assert [t["name"] for t in r.json()["result"]["tools"]] == list(mcp_remote.TOOLS)
+    old = token(cfg)
+    mcp_remote.rotate(cfg.home)
+    assert client.post("/mcp", json=body, headers=accept | {"Authorization": f"Bearer {old}"}).status_code == 401
+    assert stat.S_IMODE(os.stat(cfg.home / mcp_remote.SETTINGS_FILE).st_mode) == 0o600
+
+
+def test_off_refuses_everything_and_read_only_every_action(cfg, client, tower):
+    mcp_remote.set_mode(cfg.home, "off")
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers={"Authorization": f"Bearer {token(cfg)}", "Accept": "application/json"})
+    assert r.status_code == 503
+    mcp_remote.set_mode(cfg.home, "read")
+    assert [s["name"] for s in call(client, cfg, "sessions")["sessions"]] == ["planner", "collections"]
+    out = call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    assert out == {"ok": False, "error": "the Tower's MCP is read-only: the user can change that in Tower control → MCP"}
+    assert tower == [] and not list(cfg.home.glob("prompts/*"))
+
+
+def test_a_message_says_it_is_the_chat_bot_and_not_the_user(conn, cfg, client, tower):
+    out = call(client, cfg, "message", {"to": "collections", "text": "how far are you?"})
+    assert out["ok"] and out["to"] == "collections" and tower == [OC]
+    got = []
+    messages.deliver(conn, cfg.home, OC, type_text=lambda pane, text, **kw: got.append((pane, text)) or True)
+    assert got == [("%6", '[message #1 from "Claude Desktop", the user\'s chat bot over the Tower\'s MCP, not the user; '
+                           'answer in your reply, it reads your last message] how far are you?')]
+    store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt=got[0][1]))
+    assert store.get_agent(conn, OC)["last_prompt"] is None   # no turn of the user
+    sent = call(client, cfg, "recent_messages")["messages"]
+    assert [(m["to_name"], m["state"]) for m in sent] == [("collections", "delivered")]
+
+
+def test_a_failed_message_tells_no_tab(conn, cfg, client, tower):
+    call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    tower.clear()
+    messages.deliver(conn, cfg.home, "s1", type_text=lambda *a, **k: pytest.fail("typed"), spawn=tower.append,
+                     timeout=-1)
+    assert tower == []   # the chat bot reads it with recent_messages
+    assert call(client, cfg, "recent_messages")["messages"][0]["state"] == "failed"
+
+
+def test_wait_for_reply_returns_the_reply_once_the_turn_ended(conn, cfg, client):
+    call(client, cfg, "message", {"to": "planner", "text": "status?"})
+    out = call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
+    assert out["done"] is False and out["reply"] is None
+    now = time.time()
+    conn.execute("UPDATE session_messages SET state='delivered', delivered_at=?", (now - 10,))
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="All green."), ts=now)
+    out = call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
+    assert out["done"] is True and out["reply"] == "All green."
+
+
+def test_questions_and_drafts_wait_on_the_user_and_can_be_answered(conn, cfg, client, tower):
+    asked = questions.ask(conn, "s1", [{"title": "Deploy", "question": "Deploy now?",
+                                        "options": [{"label": "Yes"}, {"label": "No"}]}])
+    drafts.add(conn, OC, [{"title": "Reply to Jo", "to": "DM Jo", "text": "on it"}])
+    waiting = call(client, cfg, "waiting_on_me")
+    assert [(q["session"], q["id"]) for q in waiting["questions"]] == [("planner", asked["id"])]
+    [d] = waiting["drafts"]
+    assert d["session"] == "collections"
+    assert call(client, cfg, "answer_questions", {"id": asked["id"], "answers": [{"picked": [1]}]})["ok"]
+    assert questions.load(conn, asked["id"])["state"] == "answered"
+    assert call(client, cfg, "stage_draft", {"id": d["id"]})["ok"]
+    assert drafts.load(conn, d["id"])["staged_text"] == "on it"
+
+
+def test_every_call_is_logged_with_its_client(cfg, client):
+    call(client, cfg, "sessions", who="LM%20Studio")
+    call(client, cfg, "session", {"to": "nobody"})
+    newest, oldest = mcp_remote.calls(cfg.home)
+    assert (oldest["client"], oldest["tool"], oldest["ok"]) == ("LM Studio", "sessions", True)
+    assert (newest["client"], newest["tool"], newest["ok"]) == ("Claude Desktop", "session", False)
+    assert newest["args"] == '{"to": "nobody"}' and "no session 'nobody'" in newest["error"]
+
+
+@pytest.mark.parametrize("headers, query, name", [
+    ({}, "client=Claude%20Desktop", "Claude Desktop"),
+    ({"x-tower-client": "Cursor"}, "", "Cursor"),
+    ({"user-agent": "node-fetch/1.0 (+x)"}, "", "node-fetch"),
+    ({}, "client=%1b%5b31mbad", "[31mbad"),
+    ({}, "", "chat bot")])
+def test_the_client_names_itself(headers, query, name):
+    assert mcp_remote.client_name(headers, query) == name
+
+
+def test_status_for_tower_control(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("TOWER_STATE", str(tmp_path / "state"))
+    st = mcp_remote.status(cfg)
+    assert st["mode"] == "act" and st["token"].startswith("atw_") and st["running"] is False
+    assert {t["kind"] for t in st["tools"]} == {"read", "act"} and st["path"] == "/mcp"
+
+
+def test_the_claude_desktop_bundle_runs_the_bridge_with_this_tower(cfg):
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(mcp_remote.bundle(cfg, "https://tower.example.ts.net/mcp")))
+    assert {"manifest.json", "server/index.js"} <= set(z.namelist())
+    m = json.loads(z.read("manifest.json"))
+    assert m["manifest_version"] == "0.3" and m["server"]["type"] == "node"
+    assert m["server"]["mcp_config"]["env"] == {"TOWER_URL": "https://tower.example.ts.net/mcp", "TOWER_TOKEN": token(cfg),
+                                                "TOWER_CLIENT": "Claude Desktop"}
+    assert [t["name"] for t in m["tools"]] == list(mcp_remote.TOOLS) and all(t["description"] for t in m["tools"])
+    assert z.read("server/index.js") == mcp_remote.BRIDGE.read_bytes()
+
+
+# ---------------------------------------------------------------- Claude's connectors: OAuth (mcp_oauth.py)
+
+PUBLIC = "https://tower-mcp.example.ts.net"
+CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+
+
+@pytest.fixture
+def public(cfg, tower, monkeypatch):
+    from agent_tower import push
+    pushed = []
+    monkeypatch.setattr(push, "notify", lambda conn, home, body, **kw: pushed.append(body) or {"ok": True})
+    assert mcp_remote.set_public(cfg.home, PUBLIC + "/mcp")["public_url"] == PUBLIC
+    with TestClient(mcp_remote.app(cfg), base_url=PUBLIC) as c:
+        yield c, pushed
+
+
+def sign_in(c, cfg, allow=True):
+    """What Claude does: discover, register, send the user to approve, swap the code for tokens."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    from agent_tower import mcp_oauth
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 401 and f'resource_metadata="{PUBLIC}/.well-known/oauth-protected-resource/mcp"' in r.headers["www-authenticate"]
+    meta = c.get("/.well-known/oauth-protected-resource/mcp").json()
+    assert meta["resource"] == PUBLIC + "/mcp" and meta["authorization_servers"] == [PUBLIC]
+    server = c.get("/.well-known/oauth-authorization-server").json()
+    assert server["registration_endpoint"] == PUBLIC + "/register" and "S256" in server["code_challenge_methods_supported"]
+    client = c.post("/register", json={"client_name": "Claude", "redirect_uris": [CALLBACK],
+                                       "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"],
+                                       "response_types": ["code"]}).json()
+    verifier = "v" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": CALLBACK,
+                                    "code_challenge": challenge, "code_challenge_method": "S256", "state": "st8",
+                                    "resource": PUBLIC + "/mcp"}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith(PUBLIC + "/mcp/approve?id=")
+    rid = parse_qs(urlsplit(r.headers["location"]).query)["id"][0]
+    assert "Approve in your tower" in c.get("/mcp/approve", params={"id": rid}).text
+    waiting = c.get("/mcp/approve/status", params={"id": rid}).json()
+    assert waiting["state"] == "pending" and waiting["client"] == "Claude"
+    [ask] = mcp_oauth.pending(cfg.home)
+    assert ask["code"] == waiting["code"] and ask["id"] == rid
+    assert mcp_oauth.decide(cfg.home, rid, allow)["ok"]
+    back = c.get("/mcp/approve/status", params={"id": rid}).json()
+    query = parse_qs(urlsplit(back["redirect"]).query)
+    assert back["redirect"].startswith(CALLBACK) and query["state"] == ["st8"]
+    assert c.get("/mcp/approve/status", params={"id": rid}).json()["state"] == "done"   # handed back once
+    if not allow:
+        return client, query, None
+    tokens = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                    "client_id": client["client_id"], "code_verifier": verifier})
+    assert tokens.status_code == 200, tokens.text
+    return client, query, tokens.json()
+
+
+def test_claude_signs_in_once_the_user_approves_its_code(cfg, public):
+    c, pushed = public
+    client, query, tokens = sign_in(c, cfg)
+    assert len(pushed) == 1 and "Claude wants to use your tower, code" in pushed[0]
+    auth = {"Authorization": f"Bearer {tokens['access_token']}", "Accept": "application/json, text/event-stream"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sessions", "arguments": {}}},
+               headers=auth)
+    assert r.status_code == 200 and json.loads(r.json()["result"]["content"][0]["text"])["ok"]
+    assert mcp_remote.calls(cfg.home)[0]["client"] == "Claude"
+    # the code works once
+    again = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                   "client_id": client["client_id"], "code_verifier": "v" * 64})
+    assert again.status_code == 400
+    # refresh: new tokens, the old refresh token is spent
+    fresh = c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                   "client_id": client["client_id"]})
+    assert fresh.status_code == 200 and fresh.json()["refresh_token"] != tokens["refresh_token"]
+    assert c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                  "client_id": client["client_id"]}).status_code == 400
+    # the laptop token still works on the same endpoint
+    assert c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                  headers=auth | {"Authorization": f"Bearer {token(cfg)}"}).status_code == 200
+    # revoking the connection stops its tokens at once
+    from agent_tower import mcp_oauth
+    [grant] = mcp_oauth.grants(cfg.home)
+    assert grant["client"] == "Claude" and mcp_oauth.revoke(cfg.home, grant["id"])["ok"]
+    assert c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                  headers=auth | {"Authorization": f"Bearer {fresh.json()['access_token']}"}).status_code == 401
+
+
+def test_a_denied_sign_in_gets_no_code(cfg, public):
+    c, _ = public
+    _, query, _ = sign_in(c, cfg, allow=False)
+    assert query["error"] == ["access_denied"] and "code" not in query
+
+
+def test_only_claudes_callback_may_register(cfg, public):
+    c, _ = public
+    r = c.post("/register", json={"client_name": "x", "redirect_uris": ["https://evil.example/cb"],
+                                  "token_endpoint_auth_method": "none"})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
+
+
+# ---------------------------------------------------------------- Tailscale as the sign-in (tailnet_visitor)
+
+ME = "me@example.com"
+TAILNET = {"Tailscale-User-Login": ME, "Tailscale-User-Name": "Me Myself", "X-Forwarded-For": "127.0.0.1"}
+
+
+def start_sign_in(c):
+    """Claude's half up to the browser landing on /mcp/approve; returns (client, verifier, request id)."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+    client = c.post("/register", json={"client_name": "Claude", "redirect_uris": [CALLBACK],
+                                       "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"],
+                                       "response_types": ["code"]}).json()
+    verifier = "w" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": CALLBACK,
+                                    "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1",
+                                    "resource": PUBLIC + "/mcp"}, follow_redirects=False)
+    return client, verifier, parse_qs(urlsplit(r.headers["location"]).query)["id"][0]
+
+
+def test_over_the_tailnet_the_user_allows_on_the_page_itself(cfg, public, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from agent_tower import mcp_oauth
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    client, verifier, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=TAILNET).text
+    assert "Claude wants to use your tower" in page and "Me Myself" in page and 'value="' + rid + '"' in page
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET | {"Origin": PUBLIC},
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(CALLBACK)
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert query["state"] == ["s1"]
+    tokens = c.post("/token", data={"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": CALLBACK,
+                                    "client_id": client["client_id"], "code_verifier": verifier})
+    assert tokens.status_code == 200, tokens.text
+    [grant] = mcp_oauth.grants(cfg.home)
+    assert grant["by"] == ME
+    # the answer is given once
+    assert c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET).status_code == 400
+
+
+def test_deny_on_the_page_sends_claude_access_denied(cfg, public, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "0"}, headers=TAILNET, follow_redirects=False)
+    assert r.status_code == 303 and parse_qs(urlsplit(r.headers["location"]).query)["error"] == ["access_denied"]
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                                   # no Tailscale at all
+    TAILNET | {"Tailscale-Funnel-Request": "?1"},                         # from the internet, through Funnel
+    {k: v for k, v in TAILNET.items() if k != "X-Forwarded-For"},         # not through the local proxy
+    TAILNET | {"X-Forwarded-For": "172.17.0.1"},                          # a published port / the host's proxy
+    TAILNET | {"Tailscale-User-Login": "someone@else.com"},               # not in TOWER_LOGINS
+])
+def test_anyone_else_gets_the_code_page_and_cannot_decide(cfg, public, monkeypatch, headers):
+    from agent_tower import mcp_oauth
+    monkeypatch.setenv("TOWER_LOGINS", f"{ME}, other@example.com")
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=headers).text
+    assert "Approve in your tower" in page and "approve/decide" not in page
+    assert c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=headers).status_code == 403
+    assert mcp_oauth.request(cfg.home, rid) is not None   # still waiting: nothing was decided
+
+
+def test_a_form_posted_from_another_site_is_refused(cfg, public, monkeypatch):
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"}, headers=TAILNET | {"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
+def test_chrome_posting_origin_null_from_the_page_itself_is_fine(cfg, public, monkeypatch):
+    """What Chrome sent on a real phone when the page had Referrer-Policy: no-referrer."""
+    monkeypatch.delenv("TOWER_LOGINS", raising=False)
+    c, _ = public
+    _, _, rid = start_sign_in(c)
+    page = c.get("/mcp/approve", params={"id": rid}, headers=TAILNET)
+    assert page.headers["referrer-policy"] == "same-origin"
+    r = c.post("/mcp/approve/decide", data={"id": rid, "allow": "1"},
+               headers=TAILNET | {"Origin": "null", "Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(CALLBACK)
+
+
+def test_tower_control_gets_the_add_to_claude_link_and_its_qr(cfg, public):
+    from urllib.parse import parse_qs, urlsplit
+    st = mcp_remote.status(cfg)
+    q = parse_qs(urlsplit(st["add_link"]).query)
+    assert st["add_link"].startswith("https://claude.ai/customize/connectors?")
+    assert q == {"modal": ["add-custom-connector"], "connectorName": ["Agent Tower"], "connectorUrl": [PUBLIC + "/mcp"]}
+    assert st["add_qr"].startswith("<svg")
+
+
+def test_the_public_address_is_an_https_origin(cfg):
+    assert mcp_remote.set_public(cfg.home, "http://x.ts.net")["ok"] is False
+    assert mcp_remote.set_public(cfg.home, "https://x.ts.net:8443")["ok"] is False
+    assert mcp_remote.set_public(cfg.home, "https://tower-mcp.example.ts.net/mcp")["connector_url"] == PUBLIC + "/mcp"
+    assert mcp_remote.set_public(cfg.home, "")["public_url"] == ""

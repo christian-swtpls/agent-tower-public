@@ -92,6 +92,7 @@ AGENTS = ("claude", "codex", "opencode")   # what may run in a job's pane
 JOB_AGENTS = ("claude", "opencode")         # what a job runs: `agent` in jobs.toml
 OPENCODE_SESSION_ID = re.compile(r"^ses_[A-Za-z0-9]{8,64}$")
 OPENCODE_SESSION = "@opencode_session"      # the pane option the Tower's plugin sets to its OpenCode session
+OPENCODE_WEB = "AGENT_TOWER_OPENCODE_VIEW=web "   # an OpenCode tab shows its web page first
 OPENCODE_PROVIDER = "claude-agent"          # a bare model name (sonnet) is Claude Code's, through OpenCode
 OPENCODE_GRACE_S = 120    # an OpenCode tab starts its server and page before the prompt reaches it
 OPENCODE_SESSION_WAIT_S = 180   # how long a run's OpenCode session id is looked for in its pane
@@ -1900,7 +1901,8 @@ def opencode_command(job: Job, prompt_word: str, session: str | None = None) -> 
     server, terminal client and web page) and sends the prompt once the session is ready."""
     title = f"AGENT_TOWER_TITLE={shlex.quote(tab_name(job.name))} " if not session else ""
     resume = f" -s {shlex.quote(session)}" if session else ""
-    return f"{title}agent-tower opencode{resume}{opencode_model(job.model)} --prompt {prompt_word}"
+    # On its web page first, as the new-tab form and Resume open OpenCode (AGENT_TOWER_OPENCODE_VIEW, read by the plugin)
+    return f"{OPENCODE_WEB}{title}agent-tower opencode{resume}{opencode_model(job.model)} --prompt {prompt_word}"
 
 
 def pane_session(pane: str, tmux: Tmux) -> str | None:
@@ -2787,8 +2789,9 @@ def work_brief(name: str, st: dict, f: dict, n: int) -> str:
     return "\n".join(lines)
 
 
-def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> str:
-    """Open the tab of a work session (choose with SESSION): a fresh Claude in the patrol's folder, selected, with the
+def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux, wait: float = OPENCODE_SESSION_WAIT_S) -> str:
+    """Open the tab of a work session (choose with SESSION): a fresh session of the patrol's agent (OpenCode on its web
+    page, or Claude; a job gone from jobs.toml gets the Tower's default) in the patrol's folder, selected, with the
     brief as its first prompt. Records its session, pane and window on the decision. Returns how it went."""
     d = find_decision(home, name, n)
     if d is None or d.get("kind") != SESSION or d.get("status") != "pending":
@@ -2803,9 +2806,19 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
         folder = str(Path.home())
     subject = re.sub(r"^(Reply to|Send your reply to|Answer)\s+", "", f.get("what", "").split(":")[0].strip()) or name
     tab = tab_name(subject)   # "◷ Oleksii": in the patrols' group in the bar, one mark only
-    session = str(uuid.uuid4())
-    command = (f"claude --session-id {session} -n {shlex.quote(tab)} "
-               f"{prompt_arg(home, name + '-work', work_brief(name, st, f, n))}")
+    if job:
+        agent = job.agent
+    else:
+        from .opencode2 import default_agent
+        agent = default_agent() if default_agent() in JOB_AGENTS else "claude"
+    prompt = prompt_arg(home, name + '-work', work_brief(name, st, f, n))
+    if agent == "opencode":   # OpenCode picks the session id: learnt from the tab once it is up
+        session = None
+        command = (f"{OPENCODE_WEB}AGENT_TOWER_TITLE={shlex.quote(tab)} agent-tower opencode"
+                   f"{opencode_model(job.model if job else None)} --prompt {prompt}")
+    else:
+        session = str(uuid.uuid4())
+        command = f"claude --session-id {session} -n {shlex.quote(tab)} {prompt}"
     try:
         session_name = current_session(tmux)
         anchor = cron_anchor(session_name, tmux)   # beside the other patrol tabs
@@ -2822,7 +2835,23 @@ def open_work_session(home: Path, name: str, n: int, tmux: Tmux = run_tmux) -> s
         return "failed"
     _set_decision(home, name, n, status="sent", session=session, pane=pane, window=window, sent_at=time.time())
     write_log(home, name, f"work session #{n} opened in {window} {pane}")
+    if session is None:   # detached already (`agent-tower cron worksession`): waiting here holds up no click
+        found = _wait_for_pane_session(pane, tmux, wait)
+        if found:
+            _set_decision(home, name, n, session=found)
+        else:
+            write_log(home, name, f"work session #{n}: its OpenCode tab {pane} reported no session within {int(wait)} s")
     return "sent"
+
+
+def _wait_for_pane_session(pane: str, tmux: Tmux, wait: float, poll: float = 1.0) -> str | None:
+    """The OpenCode session a tab reports (its @opencode_session), once it is up; None after `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        found = pane_session(pane, tmux)
+        if found or time.monotonic() >= deadline:
+            return found
+        time.sleep(poll)
 
 
 def _reopen_after_session(home: Path, name: str, n: int, why: str) -> None:

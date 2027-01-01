@@ -1,0 +1,108 @@
+# Remote MCP: the tower from your own chat bot
+
+`src/agent_tower/mcp_remote.py`. The agents in the tabs use `agent-tower mcp` (stdio, one per session, tools about the
+calling session). This one is for a client outside the tower, such as Claude Desktop on your laptop. It is not a session,
+so its tools are your view of the tower and a few of your actions.
+
+## Contents
+- [Definitions](#definitions): the terms used here.
+- [Connect](#connect): where the config comes from.
+- [Phone and claude.ai](#phone-and-claudeai): Claude's connectors, OAuth and the approval.
+- [Tools](#tools): what a client can read and do.
+- [How it runs](#how-it-runs): the server, the route, the sign-in.
+- [Safety](#safety): what it never does.
+
+## Definitions
+- **Client**: any MCP client that speaks Streamable HTTP, or a local-only one through `mcp-remote`.
+- **Token**: `atw_…` in `~/.local/share/agent-tower/mcp-remote.json` (mode 600). It is the only sign-in for `/mcp`.
+- **Mode**: `act` (default), `read` (the act tools refuse) or `off` (every request is refused, 503).
+- **Public address**: the https origin on port 443 that reaches this tower's `/mcp` from the internet (Tailscale
+  Funnel), e.g. `https://work.<tailnet>.ts.net`. Claude's connectors sign in with OAuth issued for it.
+- **Connection (grant)**: one connector the user approved. Its tokens last an hour, and its refresh token (60 days)
+  is replaced on every use. Revoke it in Tower control.
+
+## Connect
+Tower control → MCP → Connect a client has one way in per client, with this page's address and the token:
+
+| Client | How |
+|---|---|
+| Claude Desktop | **Download for Claude Desktop**: an MCP Bundle (`agent-tower.mcpb`, `agent-tower mcp-remote bundle --url …`); open it and Claude Desktop asks to install. It runs `assets/mcp_bridge.js`, a dependency-free stdio-to-HTTP bridge, on Claude Desktop's own Node, so the computer needs nothing. By hand: `npx mcp-remote` (needs Node.js). |
+| Cursor, VS Code, LM Studio, Goose | **Add to …** buttons: the app's own install link (`cursor://…/mcp/install`, `vscode:mcp/install`, `lmstudio://add_mcp`, `goose://extension`), with the token in it. VS Code and Goose show it for review first. |
+| Claude Code, Gemini CLI | a command to paste (`claude mcp add --transport http …`, `gemini mcp add -t http …`) |
+| Codex (and the ChatGPT desktop app) | `~/.codex/config.toml` with `http_headers` |
+| Any other | the URL and the header |
+
+The install links and the bundle carry the token, as the copied configs do: treat them like the token.
+Claude's own custom connectors and the phone apps connect from Anthropic's cloud. That cloud can't reach a tailnet, and
+those connectors can't send a header.
+A client names itself with `?client=<name>` (or an `X-Tower-Client` header). The call log and the messages it writes
+show that name.
+
+CLI: `agent-tower mcp-remote [status|mode act|read|off|rotate|calls|serve|bundle --url URL]`.
+
+## Phone and claude.ai
+Claude's custom connectors, and with them the Claude app on the phone, connect from Anthropic's cloud. They need a public
+https address on port 443, and they sign in with OAuth (they can't send a header). `mcp_oauth.py` is the provider
+behind the MCP library's OAuth routes: Dynamic Client Registration (only Claude's callback,
+`https://claude.ai/api/mcp/auth_callback`), PKCE, and the discovery metadata (`/.well-known/…`). The laptop token is
+accepted on the same endpoint.
+
+1. Give the tower a public address: its Tailscale node with Funnel, `./tower-install public <tower> on` on the host
+   ([install.md](install.md#public-mcp-for-claude)). That sets it in the tower too (`agent-tower mcp-remote public https://…`).
+2. In Tower control → MCP, scan the **Add to Claude** QR code with the phone (or press the button on a computer). It
+   is claude.ai's own link that opens Add custom connector with the name and URL filled in
+   (`claude.ai/customize/connectors?modal=add-custom-connector&connectorName=…&connectorUrl=…`); press Add.
+3. Press Connect. Claude sends the browser to `/mcp/approve`:
+   - **With Tailscale on** (the usual case: the tower's name resolves to its tailnet address), Tailscale tells the tower
+     who is visiting (`Tailscale-User-Login`), and the page itself asks "Allow?". One tap and the browser goes back to
+     Claude with the authorization code. Only a login in `TOWER_LOGINS` (any login when empty, as for the page) gets
+     this, only through the tower's own node (the request reaches Caddy from loopback), never through Funnel
+     (`Tailscale-Funnel-Request`, which Tailscale adds to every internet request and a client can't remove). The
+     connection then shows "by <login>" in Tower control.
+   - **Anyone else** sees a code such as `K7P-4QX`, and the tower sends a push. In Tower control → MCP, check that the
+     code matches and press Approve (`agent-tower mcp-remote approve ID`). Deny sends `access_denied`.
+   Your tailnet's policy needs nothing new for this: the page is on the same 443 your devices already reach.
+
+**A Tailscale node inside the container** (when the host has no `tower-install`): Tower control → MCP → **Make
+reachable**, or `agent-tower mcp-remote node setup [--hostname NAME]` (`ts_node.py`). It downloads Tailscale
+(`TS_VERSION`, checked against its published sha256) into `~/.local/share/tower-tailscale`, starts `tailscaled
+--tun=userspace-networking` there, signs the node in with `tag:tower` (Tower control shows Tailscale's sign-in link as
+a QR code), checks the tag and the Funnel permission (and says what the tailnet policy lacks), publishes only `/mcp`,
+`/token`, `/revoke`, `/register`, `/authorize` and the two `/.well-known/oauth-…` paths (never `/`), sets the public
+address, and checks from the internet: `/` must be 404, or Funnel goes off at once. Its `start.sh` is linked into
+`~/.config/agent-tower/start.d/`, which the container runs at every start, so the node comes back after a restart.
+`node status` shows it, `node off` takes it off the internet.
+
+The connector then shows in the Claude app on the phone. Tower control lists connections with when they were last used,
+and Revoke stops one at once.
+
+**Only /mcp goes public**: the container's Caddyfile answers 404 to every request that carries
+`Tailscale-Funnel-Request`, except the MCP and its OAuth paths. Tailscale sets that header on Funnel traffic and strips it
+from what clients send. ttyd's own `GET /token` stays the terminal's; OAuth's token endpoint is `POST /token`.
+Approvals happen on the page over the tailnet or in Tower control: both only for whoever may open the tower's page.
+An agent in the tower runs as the same user and could in principle click Approve in the tower's Chrome, or send a
+request with a made-up Tailscale-User-Login from loopback; no sign-in inside the box changes that (only running the
+MCP server as another user would).
+
+## Tools
+| Read | Act |
+|---|---|
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, optional screen), `waiting_on_me`, `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle), `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+
+## How it runs
+- The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
+  cron scheduler. Code updates restart it with the home pane; no new image is needed.
+- It uses stateless HTTP with JSON answers, so a restart loses nothing.
+- **Container**: `docker/Caddyfile` routes `/mcp` to the socket ahead of the page's sign-in (`order route before
+  basic_auth`), because a client sends only one Authorization header.
+- **Host install**: `browser/Caddyfile` routes `/mcp` inside the Tailscale owner check, so it needs both the tailnet
+  login and the token.
+- Each call is logged to `mcp-remote.jsonl` (the newest 300) with its client, tool, arguments, outcome and time taken.
+- `AGENT_TOWER_MCP_REMOTE=off` in the home pane's environment keeps it from starting.
+
+## Safety
+- What the client writes into a tab starts `[message #N from "<client>", the user's chat bot over the Tower's MCP,
+  not the user; …]`. Agents don't take it as your approval, and the Tower doesn't count it as your turn.
+- A failed message tells no tab; the client sees it in `recent_messages`.
+- There's no tool to kill, close or approve anything (permission prompts, confirmations).
+- A new token (Tower control → MCP → New token) locks out every client that has the old one.

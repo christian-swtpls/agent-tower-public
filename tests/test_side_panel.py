@@ -220,3 +220,50 @@ def test_a_new_item_never_covers_a_phones_page_while_it_has_the_keyboard():
         offer.questions = { B: '1 question' }; items.questions = { B: ['q1'] }; select('B'); say('question came')
         log.push(layout().split(',')[0])
     """, width=390) == ["question came: none", "row 62px"]
+
+
+# An OpenCode tab showing its page, with the Tower's plugin trusted on that page (opencode2_page.js sets the key).
+DOCK_PAGE = """
+    let now = 1e6; Date.now = () => now
+    const trust = {}
+    global.location = { origin: 'https://tower' }
+    global.localStorage = { getItem: k => trust[k] ?? null }
+    trust['rune.plugin_trust:srv:https://tower/apps/4100/agent-tower-dock'] = 'abc'
+    windows = [{ id: 'A' }, { id: 'B', web: '/apps/4100/?token=t&session=ses_b' }]
+    offer.score = { A: 'Score 4', B: 'Score 9' }
+    select('A')
+"""
+
+
+def test_a_loading_opencode_page_leaves_the_panels_to_its_dock_before_the_tower_says_so():
+    assert run(DOCK_PAGE + """
+        web = true; offer.questions = { B: '1 question' }; items.questions = { B: ['q1'] }; select('B')
+        say('page loading'); log.push(row().hidden ? 'no pills' : 'pills')
+        now += 10000; offer.score = { A: 'Score 4' }; offer.questions = {}; items.questions = {}
+        windows = windows.map(w => w.id === 'B' ? { ...w, dock: true } : w); select('B'); say('dock asked')
+        now += 60000; select('B'); say('a minute on, dock still there'); log.push(row().hidden ? 'no pills' : 'pills')
+    """) == ["page loading: none", "no pills", "dock asked: none", "a minute on, dock still there: none", "no pills"]
+
+
+def test_a_dock_that_never_comes_gives_the_pills_back_after_the_grace():
+    assert run(DOCK_PAGE + """
+        web = true; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+        now += 31000; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+        window.sidePanel.open('score'); say('pill clicked')
+    """) == ["no pills", "pills", "pill clicked: score"]
+
+
+def test_without_the_trusted_plugin_or_on_the_terminal_the_pills_show_at_once():
+    assert run(DOCK_PAGE + """
+        delete trust['rune.plugin_trust:srv:https://tower/apps/4100/agent-tower-dock']
+        web = true; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+        trust['rune.plugin_trust:srv:https://tower/apps/4100/agent-tower-dock'] = 'abc'
+        web = false; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+    """) == ["pills", "pills"]
+
+
+def test_coming_back_to_the_page_gives_its_dock_time_again():
+    assert run(DOCK_PAGE + """
+        web = true; select('B'); now += 31000; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+        web = false; select('A'); web = true; select('B'); log.push(row().hidden ? 'no pills' : 'pills')
+    """) == ["pills", "no pills"]

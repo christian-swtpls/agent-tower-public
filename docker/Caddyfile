@@ -4,16 +4,34 @@
 	admin off
 	auto_https off
 	grace_period 2s
+	# The route with the MCP and the sign-in (below) runs before everything else.
+	order route before basic_auth
 }
 
 :{$TOWER_PORT} {
-	import {$TOWER_STATE}/auth.caddy
+	# The Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py) checks its own token, so it goes
+	# past the page's sign-in: a client sends one Authorization header. reverse_proxy ends the route there. With it,
+	# the OAuth sign-in of Claude's connectors (mcp_oauth.py; the library's routes sit at the root).
+	# (ttyd's own GET /token stays the terminal's: OAuth's token endpoint is POST only.)
+	@mcp expression `path('/mcp', '/mcp/*', '/authorize', '/register', '/revoke', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/*') || (path('/token') && method('POST'))`
+	# A public request (Tailscale Funnel adds this header and removes it from anything a client sends) reaches the MCP
+	# and its sign-in only, never the tower's page: that is how only /mcp goes public.
+	@public header Tailscale-Funnel-Request *
+	route {
+		handle @mcp {
+			reverse_proxy unix/{$TOWER_STATE}/mcp.sock {
+				flush_interval -1
+			}
+		}
+		respond @public 404
+		import {$TOWER_STATE}/auth.caddy
+	}
 	# The tower's own pages are never cached. Web tabs (/apps/<port>/) keep their app's own caching: JupyterLab's
 	# ~17 MB of versioned scripts were otherwise fetched in full on every open.
 	@not_app not path_regexp ^/apps/[1-9][0-9]{3,4}/
 	header @not_app Cache-Control "no-store"
 	header X-Frame-Options "DENY"
-	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /score /dagu /signin /signin-qr /tower /system-load /limits /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/*
+	@toolbar path / /icon.svg /tmux-windows /tmux-sessions /resume-sessions /boxes /cron /questions /drafts /speech /score /dagu /signin /signin-qr /tower /system-load /limits /paste-image /client-log /desktop/* /sw.js /manifest.webmanifest /push/* /icon-192.png /icon-badge.png /devices /device/* /issue /hover-refs.js /hover-refs.css
 	# Dagu (dagu.sh; docs/dagu.md) answers only to its own address, so its gate is asked under that one, after the check
 	# it can no longer make: that the request comes from this page and not from another website.
 	@dagu path /apps/18095 /apps/18095/*
@@ -61,6 +79,22 @@
 		}
 		reverse_proxy 127.0.0.1:{re.app.1} {
 			header_down -X-Frame-Options   # the app's own DENY would win over SAMEORIGIN above
+			flush_interval -1
+		}
+	}
+	# The web app (src/agent_tower/web.py, docs/web.md): the tower as one page of OpenCode tabs, at /web/ on port 47900
+	# while the start page is "web" (the window bar runs it). Its session pages are web tabs (/apps/<port>/, above).
+	@web path /web /web/*
+	handle @web {
+		encode zstd gzip {
+			match {
+				header Content-Type text/html*
+				header Content-Type text/css*
+				header Content-Type text/javascript*
+				header Content-Type application/json*
+			}
+		}
+		reverse_proxy 127.0.0.1:47900 {
 			flush_interval -1
 		}
 	}

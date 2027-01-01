@@ -14,6 +14,8 @@
 //             delete with a two-step confirm.
 //             A push of a run's actions opens the job here (#cron=<job>, or the service worker's tower-open-cron).
 //   Changes   skills and other changes of the last days    Repos  the workspace checkouts
+//   MCP       the Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py): on, read-only or off, the
+//             address and token, a config to copy per client, its tools and its recent calls
 //   System    the rows of `agent-tower system`
 // Overview, Changes and Repos come from `agent-tower home --json`, System from `system --json`, the Tokens card from
 // `tokens --json` (/tower?part=…).
@@ -266,16 +268,18 @@
     { id: 'changes', label: 'Changes' },
     { id: 'repos', label: 'Repos' },
     { id: 'system', label: 'System' },
+    { id: 'mcp', label: 'MCP' },
   ]
   let tab = 'overview'
   try { tab = localStorage.getItem('towerControlTab') || tab } catch {}
   if (!TABS.some(t => t.id === tab)) tab = 'overview'
-  const info = { home: null, system: null, tokens: null }          // the other sections' data, with when it was loaded
-  const loaded = { home: 0, system: 0, tokens: 0 }
-  const infoError = { home: '', system: '', tokens: '' }
+  const info = { home: null, system: null, tokens: null, mcp: null }   // the other sections' data, with when it was loaded
+  const loaded = { home: 0, system: 0, tokens: 0, mcp: 0 }
+  const infoError = { home: '', system: '', tokens: '', mcp: '' }
+  const FRESH_MS = { mcp: 8000 }   // the MCP tab's call log follows the calls closely
 
   async function loadInfo(part, force) {
-    if (!force && Date.now() - loaded[part] < 30000) return
+    if (!force && Date.now() - loaded[part] < (FRESH_MS[part] ?? 30000)) return
     loaded[part] = Date.now()
     try {
       const response = await fetch('/tower?part=' + part, { cache: 'no-store' })
@@ -316,6 +320,34 @@
     // The update restarts the window bar and the home pane; the page reloads itself when its files change.
     await loadUpdate()
     draw()
+  }
+  // Start page: what the tower's address opens, the terminal tower or the web app (/web/, web.py). The other stays
+  // reachable: the web app's sidebar links to /?terminal, this row to /web/.
+  let startBusy = ''
+  async function setStart(value) {
+    startBusy = value
+    draw()
+    try {
+      const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start-page', value }) })
+      const body = await response.json().catch(() => ({}))
+      if (response.ok) update = body
+    } catch {}
+    startBusy = ''
+    draw()
+  }
+  function startRows() {
+    if (!update || update.start === undefined) return null
+    const web = update.start === 'web'
+    return [h('dt', {}, 'Start page'), h('dd', {},
+      h('div', { class: 'tc-seg' }, [['terminal', 'Terminal'], ['web', 'Web app']].map(([id, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(update.start === id), disabled: Boolean(startBusy),
+        title: id === 'web' ? 'The address opens the web app: OpenCode tabs in one page, no tmux' : 'The address opens the terminal tower',
+        onclick: () => update.start !== id && setStart(id) }, startBusy === id ? '…' : label))),
+      ' ', web
+        ? h('span', { class: update.web_running ? 'tc-good' : 'tc-muted' }, update.web_running ? '● running · ' : 'starting… · ',
+          h('a', { href: '/web/' }, 'open'))
+        : h('span', { class: 'tc-muted' }, 'the web app runs while this is Web app'))]
   }
   function changeList(changes, limit = 6) {
     if (!changes?.length) return null
@@ -407,7 +439,7 @@
   }
 
   function needs() {
-    return { overview: ['home', 'tokens'], changes: ['home'], repos: ['home'], system: ['system'], cron: [] }[tab]
+    return { overview: ['home', 'tokens'], changes: ['home'], repos: ['home'], system: ['system'], mcp: ['mcp'], cron: [] }[tab]
   }
   function switchTab(id) {
     tab = id
@@ -428,9 +460,10 @@
     const nav = h('nav', { class: 'tc-nav', role: 'tablist' }, TABS.map(t => h('button', {
       type: 'button', role: 'tab', 'aria-current': t.id === tab ? 'page' : null, onclick: () => switchTab(t.id),
     }, t.label, count(t.id) ? h('span', { class: 'tc-count' }, count(t.id)) : null,
-      t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null)))
+      t.id === 'cron' && data && waitingCount() ? h('span', { class: 'tc-badge', title: 'Waiting on you' }, waitingCount()) : null,
+      t.id === 'mcp' && info.mcp?.pending?.length ? h('span', { class: 'tc-badge', title: 'A connection waits for your approval' }, info.mcp.pending.length) : null)))
     const body = { overview: overviewSection, cron: cronSection, changes: changesSection, repos: reposSection,
-      system: systemSection }[tab]()
+      system: systemSection, mcp: mcpSection }[tab]()
     const keep = view.scrollTop
     const oldPeek = view.querySelector('.tc-peek-screen')
     const peekScroll = oldPeek ? { top: oldPeek.scrollTop } : null
@@ -569,6 +602,7 @@
         !update?.available && tower?.update ? [h('dt', {}, 'Release'), h('dd', { class: 'tc-warn' }, `${tower.update.item}: ${tower.update.detail}`)] : null,
         codeUpdateRows(),
         imageRows(),
+        startRows(),
         h('dt', {}, 'Seed'), h('dd', {}, (tower?.seeds ?? []).map(s => `${s.name} @ ${s.ref}`).join(' · ') || 'no seed'),
         h('dt', {}, 'Sign-ins'), h('dd', {}, (home.access ?? []).length ? (home.access).map(a => h('span', {
           class: 'tc-signin ' + (a.level === 'ok' ? 'tc-good' : 'tc-bad-text'), title: a.detail }, (a.level === 'ok' ? '✓ ' : '✗ ') + a.name))
@@ -789,6 +823,229 @@
         h('td', { class: 'tc-muted' }, r.detail, r.updated_at ? ` · ${ago(r.updated_at)}` : ''))))))))
   }
 
+  // ---- MCP: the Tower's MCP for the user's own chat bot (src/agent_tower/mcp_remote.py) --------------------------
+  let mcpShowToken = false
+  let mcpClient = 'claude-desktop'
+  let mcpBusy = ''
+  let mcpCopied = ''
+  let mcpPublicDraft = null   // the public address being typed (null: not editing)
+  let mcpNodeName = 'tower-mcp'   // the Tailscale node's name for "Make reachable"
+  let mcpNodePoll = 0             // a timer while the node's setup runs
+  async function mcpAction(body) {
+    mcpBusy = body.action === 'mcp-mode' ? body.mode : body.action + (body.value || '')
+    draw()
+    try {
+      const response = await fetch('/tower', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body) })
+      const out = await response.json().catch(() => ({}))
+      if (!response.ok) infoError.mcp = out.error || 'The Tower did not answer'
+    } catch (failure) {
+      infoError.mcp = String(failure.message || failure)
+    }
+    mcpBusy = ''
+    await loadInfo('mcp', true)
+  }
+  function copyText(text, what) {
+    navigator.clipboard?.writeText(text).then(() => {
+      mcpCopied = what
+      draw()
+      window.setTimeout(() => { if (mcpCopied === what) { mcpCopied = ''; draw() } }, 1500)
+    })
+  }
+  const MCP_MODES = [
+    { id: 'act', label: 'Read + act', title: 'Your chat bot sees the sessions and can write to tabs, answer their questions, stage drafts, open tabs and notify you' },
+    { id: 'read', label: 'Read only', title: 'It sees the sessions, what waits on you and the patrols; every action is refused' },
+    { id: 'off', label: 'Off', title: 'Every request is refused' },
+  ]
+  // One way in per client, with this page's address and the token: `add` a link that installs it (an app's own install
+  // link, or the Claude Desktop bundle to download and open), `code` what to copy (by hand, or the only way).
+  // `shown` is the token as displayed (masked or not); links always carry the real one.
+  const b64 = text => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+  function mcpClients(url, shown, token) {
+    const at = name => `${url}?client=${encodeURIComponent(name)}`
+    const json = value => JSON.stringify(value, null, 2)
+    const entry = (name, t) => ({ url: at(name), headers: { Authorization: `Bearer ${t}` } })
+    return [
+      { id: 'claude-desktop', label: 'Claude Desktop', where: 'Download, then open agent-tower.mcpb: Claude Desktop asks to install it. Nothing else to install (it runs on Claude\'s own Node).',
+        add: { label: 'Download for Claude Desktop', href: `/tower?part=mcp-bundle&url=${encodeURIComponent(url)}`, download: 'agent-tower.mcpb' },
+        hand: 'Or by hand (Settings → Developer → Edit Config; needs Node.js for npx):',
+        code: json({ mcpServers: { tower: { command: 'npx', args: ['-y', 'mcp-remote', at('Claude Desktop'), '--header', 'Authorization:${TOWER_AUTH}'],
+          env: { TOWER_AUTH: `Bearer ${shown}` } } } }),
+        real: t => json({ mcpServers: { tower: { command: 'npx', args: ['-y', 'mcp-remote', at('Claude Desktop'), '--header', 'Authorization:${TOWER_AUTH}'],
+          env: { TOWER_AUTH: `Bearer ${t}` } } } }) },
+      { id: 'claude-code', label: 'Claude Code', where: 'Paste in a terminal on that computer:',
+        code: `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${shown}"`,
+        real: t => `claude mcp add --transport http --scope user tower "${at('Claude Code')}" --header "Authorization: Bearer ${t}"` },
+      { id: 'cursor', label: 'Cursor', where: 'Opens Cursor\'s MCP settings with the tower filled in.',
+        add: { label: 'Add to Cursor', href: `cursor://anysphere.cursor-deeplink/mcp/install?name=tower&config=${encodeURIComponent(b64(JSON.stringify(entry('Cursor', token))))}` },
+        hand: 'Or by hand, in ~/.cursor/mcp.json:', code: json({ mcpServers: { tower: entry('Cursor', shown) } }),
+        real: t => json({ mcpServers: { tower: entry('Cursor', t) } }) },
+      { id: 'vscode', label: 'VS Code', where: 'Opens VS Code with the tower to review and install.',
+        add: { label: 'Add to VS Code', href: `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'tower', type: 'http', ...entry('VS Code', token) }))}` },
+        hand: 'Or by hand, in .vscode/mcp.json:', code: json({ servers: { tower: { type: 'http', ...entry('VS Code', shown) } } }),
+        real: t => json({ servers: { tower: { type: 'http', ...entry('VS Code', t) } } }) },
+      { id: 'lmstudio', label: 'LM Studio', where: 'Opens LM Studio (0.3.17 or newer) to add the tower.',
+        add: { label: 'Add to LM Studio', href: `lmstudio://add_mcp?name=tower&config=${encodeURIComponent(b64(JSON.stringify(entry('LM Studio', token))))}` },
+        hand: 'Or by hand, in mcp.json (Program → Install → Edit mcp.json):', code: json({ mcpServers: { tower: entry('LM Studio', shown) } }),
+        real: t => json({ mcpServers: { tower: entry('LM Studio', t) } }) },
+      { id: 'goose', label: 'Goose', where: 'Opens Goose\'s extension settings with the tower filled in, to review and save.',
+        add: { label: 'Add to Goose', href: `goose://extension?url=${encodeURIComponent(at('Goose'))}&type=streamable_http&id=tower&name=Agent%20Tower&description=${encodeURIComponent('Your Agent Tower')}&timeout=300&header=${encodeURIComponent(`Authorization=Bearer ${token}`)}` } },
+      { id: 'codex', label: 'Codex', where: 'Add to ~/.codex/config.toml (the ChatGPT desktop app reads it too):',
+        code: `[mcp_servers.tower]\nurl = "${at('Codex')}"\nhttp_headers = { "Authorization" = "Bearer ${shown}" }`,
+        real: t => `[mcp_servers.tower]\nurl = "${at('Codex')}"\nhttp_headers = { "Authorization" = "Bearer ${t}" }` },
+      { id: 'gemini', label: 'Gemini CLI', where: 'Paste in a terminal on that computer:',
+        code: `gemini mcp add --scope user -t http -H "Authorization: Bearer ${shown}" tower "${at('Gemini CLI')}"`,
+        real: t => `gemini mcp add --scope user -t http -H "Authorization: Bearer ${t}" tower "${at('Gemini CLI')}"` },
+      { id: 'other', label: 'Any other', where: 'Any MCP client that speaks Streamable HTTP. Name it with ?client= so the log below shows it; one that starts only local commands goes through mcp-remote, as by hand for Claude Desktop.',
+        code: `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${shown}`, real: t => `URL     ${at('my bot')}\nHeader  Authorization: Bearer ${t}` },
+    ]
+  }
+  function mcpSection() {
+    const st = info.mcp
+    if (!st) return h('div', {}, pending('mcp'))
+    // One address: the public one once there is one (it reaches every client), else this page's own.
+    const url = st.connector_url || (location.origin + (st.path || '/mcp'))
+    const masked = st.token.slice(0, 8) + '•'.repeat(12)
+    const shown = mcpShowToken ? st.token : masked
+    const clients = mcpClients(url, shown, st.token)
+    const client = clients.find(c => c.id === mcpClient) || clients[0]
+    const copied = what => mcpCopied === what ? ' ✓' : ''
+    const status = st.mode === 'off' ? h('span', { class: 'tc-muted' }, 'off: every request is refused')
+      : st.running ? h('span', { class: 'tc-good' }, '● listening', h('span', { class: 'tc-muted' }, st.mode === 'read' ? ' · read only' : ' · read + act'))
+      : h('span', { class: 'tc-bad-text' }, '● not running', h('span', { class: 'tc-muted' },
+        ' · the tower tab (home pane) serves it: restart that tab, or update the tower'))
+    const endpoint = card('Your chat bot', null,
+      h('p', { class: 'tc-muted tc-mcp-lead' }, 'Use the tower from Claude Desktop or any other MCP client: it sees your sessions, ',
+        'what waits on you and the patrols, and can write to a tab for you. What it writes arrives marked as from your chat bot, ',
+        'not from you, so no agent takes it as your yes. It never closes or approves anything.'),
+      h('dl', { class: 'tc-dl' },
+        h('dt', {}, 'Status'), h('dd', {}, status),
+        h('dt', {}, 'Allow'), h('dd', {}, h('div', { class: 'tc-seg' }, MCP_MODES.map(m => h('button', {
+          type: 'button', 'aria-pressed': String(st.mode === m.id), title: m.title, disabled: Boolean(mcpBusy),
+          onclick: () => st.mode !== m.id && mcpAction({ action: 'mcp-mode', mode: m.id }) }, mcpBusy === m.id ? '…' : m.label)))),
+        h('dt', {}, 'Address'), h('dd', {}, h('code', { class: 'tc-mcp-value' }, url), ' ',
+          button('Copy' + copied('url'), () => copyText(url, 'url'), 'tc-small')),
+        h('dt', {}, 'Token'), h('dd', {}, h('code', { class: 'tc-mcp-value' }, shown), ' ',
+          button(mcpShowToken ? 'Hide' : 'Show', () => { mcpShowToken = !mcpShowToken; draw() }, 'tc-small'), ' ',
+          button('Copy' + copied('token'), () => copyText(st.token, 'token'), 'tc-small'), ' ',
+          button(mcpBusy === 'mcp-rotate' ? 'Making…' : 'New token', mcpBusy ? null : () => {
+            if (window.confirm('Make a new token? Every chat bot with the old one is refused until you give it the new one.'))
+              mcpAction({ action: 'mcp-rotate' })
+          }, 'tc-small', 'Every client with the old token is refused from now on'),
+          st.token_at ? h('div', { class: 'tc-muted tc-sub-line' }, `made ${ago(st.token_at)} · it is the sign-in for this address: keep it like a password`) : null)),
+      infoError.mcp ? h('p', { class: 'tc-form-error' }, infoError.mcp) : null)
+    const connect = card('Connect a client', null,
+      h('div', { class: 'tc-seg tc-mcp-clients' }, clients.map(c => h('button', {
+        type: 'button', 'aria-pressed': String(c.id === client.id), onclick: () => { mcpClient = c.id; draw() } }, c.label))),
+      h('p', { class: 'tc-muted tc-mcp-where' }, client.where),
+      client.add ? h('a', { class: 'tc-btn tc-mcp-add', href: client.add.href, download: client.add.download,
+        onclick: () => window.setTimeout(() => loadInfo('mcp', true), 4000) }, client.add.label) : null,
+      client.code && client.hand ? h('p', { class: 'tc-muted tc-mcp-where' }, client.hand) : null,
+      client.code ? h('pre', { class: 'tc-mcp-code' }, client.code) : null,
+      client.code ? h('div', {}, button('Copy' + copied('config'), () => copyText(client.real(st.token), 'config'), 'tc-small'),
+        mcpShowToken ? null : h('span', { class: 'tc-muted' }, ' · copies it with the token')) : null,
+      h('p', { class: 'tc-muted tc-sub-line' }, st.connector_url
+        ? 'This is the tower\'s public address: it works from any computer, with the token.'
+        : 'The computer needs to reach this page\'s address (the same network or tailnet you open it from).'))
+    const kinds = [['read', 'Read'], ['act', 'Act']]
+    const tools = card('Tools', st.mode === 'read' ? 'read only: the act tools refuse' : null,
+      kinds.map(([kind, label]) => h('div', { class: 'tc-mcp-tools' + (kind === 'act' && st.mode !== 'act' ? ' tc-mcp-refused' : '') },
+        h('span', { class: 'tc-muted' }, label + ': '),
+        (st.tools || []).filter(t => t.kind === kind).map(t => h('code', { class: 'tc-mcp-tool' }, t.name)))))
+    const rows = st.calls || []
+    const log = card('Recent calls', rows.length ? `${rows.length} newest` : null,
+      rows.length ? h('table', { class: 'tc-rows tc-mcp-calls' }, h('tbody', {}, rows.map(c => h('tr', {},
+        h('td', { class: 'tc-age', title: new Date(c.at * 1000).toLocaleString() }, ago(c.at)),
+        h('td', {}, c.client),
+        h('td', {}, h('code', { class: 'tc-mcp-tool' + (c.kind === 'act' ? ' tc-mcp-act' : '') }, c.tool)),
+        h('td', { class: 'tc-muted tc-mcp-args', title: c.args }, c.args === '{}' ? '' : c.args),
+        h('td', { class: 'tc-mcp-args', title: c.error || '' }, c.ok ? h('span', { class: 'tc-good' }, '✓') : h('span', { class: 'tc-bad-text' }, '✗ ', c.error || 'failed')),
+        h('td', { class: 'tc-age' }, `${c.ms} ms`)))))
+        : h('p', { class: 'tc-muted' }, 'No calls yet. Connect a client, then ask it what your sessions are doing.'))
+    return h('div', {}, h('div', { class: 'tc-grid' }, h('div', { class: 'tc-stack' }, endpoint, tools),
+      h('div', { class: 'tc-stack' }, connect, mcpPhone(st))), log)
+  }
+
+  // Claude's connectors (claude.ai, and the Claude app on the phone): a sign-in waits for the user's yes here.
+  function mcpApprovals(st) {
+    if (!st.pending?.length) return null
+    return h('div', { class: 'tc-mcp-approve' }, h('h3', { class: 'tc-subhead' }, 'Approve a connection'),
+      h('p', { class: 'tc-muted' }, 'Approve only if this is you connecting now and the code matches the one on your screen.'),
+      st.pending.map(r => h('div', { class: 'tc-mcp-ask' },
+        h('div', {}, h('b', {}, r.client), h('span', { class: 'tc-muted' }, ` wants to use your tower · ${ago(r.created)}`)),
+        h('code', { class: 'tc-mcp-code-big' }, r.code),
+        h('div', { class: 'tc-mcp-ask-buttons' },
+          button(mcpBusy === 'mcp-approve' + r.id ? 'Approving…' : 'Approve', mcpBusy ? null : () => mcpAction({ action: 'mcp-approve', value: r.id }), 'tc-mcp-yes'),
+          button('Deny', mcpBusy ? null : () => mcpAction({ action: 'mcp-deny', value: r.id }))))))
+  }
+  function mcpPhone(st) {
+    const editing = mcpPublicDraft !== null || !st.public_url
+    const address = editing
+      ? h('div', { class: 'tc-mcp-public' },
+        h('input', { type: 'url', class: 'tc-mcp-input', 'data-field': 'mcp-public', placeholder: 'https://tower-mcp.<tailnet>.ts.net',
+          value: mcpPublicDraft ?? st.public_url ?? '', oninput: e => { mcpPublicDraft = e.target.value } }),
+        button(mcpBusy.startsWith('mcp-public') ? 'Saving…' : 'Save', mcpBusy ? null : async () => {
+          const value = (mcpPublicDraft ?? '').trim()
+          await mcpAction({ action: 'mcp-public', value })
+          if (!infoError.mcp) mcpPublicDraft = null
+          draw()
+        }, 'tc-small'),
+        st.public_url ? button('Cancel', () => { mcpPublicDraft = null; draw() }, 'tc-small') : null)
+      : h('div', {}, h('code', { class: 'tc-mcp-value' }, st.connector_url), ' ',
+        button('Copy' + (mcpCopied === 'connector' ? ' ✓' : ''), () => copyText(st.connector_url, 'connector'), 'tc-small'), ' ',
+        button('Change', () => { mcpPublicDraft = st.public_url; draw() }, 'tc-small'))
+    const grants = st.grants || []
+    const node = st.node
+    // The node's setup (agent-tower mcp-remote node setup) runs in the background: follow it every few seconds.
+    if (node?.running && !mcpNodePoll) mcpNodePoll = window.setTimeout(() => { mcpNodePoll = 0; loadInfo('mcp', true) }, 3000)
+    const qr = (svg, alt) => svg ? h('img', { class: 'tc-mcp-qr', alt, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }) : null
+    const nodeBox = node?.running
+      ? h('div', { class: 'tc-mcp-node' },
+        h('p', {}, node.login_url ? 'Sign in to Tailscale: scan this with your phone (or open the link) and approve the node. The setup goes on by itself.'
+          : 'Making the tower reachable…'),
+        node.login_url ? h('div', { class: 'tc-mcp-addclaude' }, qr(node.login_qr, 'QR code: Tailscale sign-in'),
+          h('a', { class: 'tc-btn tc-mcp-add', href: node.login_url, target: '_blank', rel: 'noopener' }, 'Sign in to Tailscale')) : null,
+        h('pre', { class: 'tc-mcp-code' }, (node.lines || []).join('\n')))
+      : !st.public_url ? h('div', { class: 'tc-mcp-node' },
+        h('p', { class: 'tc-muted' }, 'One button makes this tower reachable for Claude: its own Tailscale node, which publishes only the MCP ',
+          'and its sign-in (never the tower\'s page). You approve the node once in Tailscale.'),
+        h('div', { class: 'tc-mcp-public' },
+          h('input', { type: 'text', class: 'tc-mcp-input', 'data-field': 'mcp-node', value: mcpNodeName, title: 'The node\'s name: https://NAME.<tailnet>.ts.net',
+            oninput: e => { mcpNodeName = e.target.value } }),
+          button(mcpBusy.startsWith('mcp-node') ? 'Starting…' : 'Make reachable', mcpBusy ? null
+            : () => mcpAction({ action: 'mcp-node', value: (mcpNodeName || 'tower-mcp').trim().toLowerCase() }), 'tc-small')),
+        node && !node.done && node.lines?.length ? h('pre', { class: 'tc-mcp-code' }, node.lines.join('\n')) : null,
+        h('p', { class: 'tc-muted tc-sub-line' }, 'Or, if the tower already has a public address, enter it below.'))
+      : null
+    return card('Claude app and claude.ai', null,
+      h('p', { class: 'tc-muted tc-mcp-lead' }, 'Claude\'s connectors, and so the Claude app on your phone, reach the tower from Anthropic\'s cloud: ',
+        'they need a public https address on port 443, and sign in with OAuth. Your Tailscale login is the sign-in: ',
+        'nobody else gets past it.'),
+      nodeBox,
+      h('dl', { class: 'tc-dl' }, h('dt', {}, st.public_url ? 'Connector URL' : 'Public address'), h('dd', {}, address,
+        st.public_url ? null : h('div', { class: 'tc-muted tc-sub-line' }, 'The address that reaches this tower\'s /mcp from the internet (Tailscale Funnel). Only /mcp and its sign-in answer there.'))),
+      st.add_link ? h('div', { class: 'tc-mcp-addclaude' },
+        st.add_qr ? h('img', { class: 'tc-mcp-qr', alt: 'QR code: add this tower to Claude',
+          src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(st.add_qr) }) : null,
+        h('div', {},
+          h('a', { class: 'tc-btn tc-mcp-add', href: st.add_link, target: '_blank', rel: 'noopener' }, 'Add to Claude'),
+          h('ol', { class: 'tc-mcp-steps' },
+            h('li', {}, 'Scan the code with your phone\'s camera, or press Add to Claude here. Claude opens with the tower filled in (rename it if you like): Add.'),
+            h('li', {}, 'Press Connect. With Tailscale on, the tower asks "Allow?" right there: tap Allow.',
+              ' Without Tailscale it shows a code instead: it appears here with an Approve button.'),
+            h('li', {}, 'Done: the tower is in Claude on the web, on the desktop and in the phone app.')))) : null,
+      mcpApprovals(st),
+      h('h3', { class: 'tc-subhead' }, 'Connected'),
+      grants.length ? h('table', { class: 'tc-rows' }, h('tbody', {}, grants.map(g => h('tr', {},
+        h('td', {}, h('b', {}, g.client)),
+        h('td', { class: 'tc-muted tc-mcp-grant' }, `approved ${ago(g.approved)}`, g.by ? ` by ${g.by}` : '',
+          g.seen ? ` · last used ${ago(g.seen)}` : ' · waiting for Claude (it can take a minute)'),
+        h('td', {}, button(mcpBusy === 'mcp-revoke' + g.id ? 'Revoking…' : 'Revoke', mcpBusy ? null : () => {
+          if (window.confirm(`Revoke ${g.client}? It has to sign in and be approved again.`)) mcpAction({ action: 'mcp-revoke', value: g.id })
+        }, 'tc-small'))))))
+        : h('p', { class: 'tc-muted' }, 'Nothing connected through OAuth yet.'))
+  }
+
   // ---- Cron: what needs you, one line per job (latest status first), the run log in one line --------------------
   let expanded = new Set()   // jobs whose row is open: prompt, notes, model, runs grouped
   let shownGroups = new Set() // run groups shown run by run ("job|first")
@@ -802,8 +1059,10 @@
   const stop = fn => event => { event.stopPropagation(); fn(event) }
   // Goes to the session's tab while it is open, else brings it back in a new tab.
   // With a job, a reopened session opens as one of the job's tabs: "⏰ <job>", in the cron group.
+  // An OpenCode session (ses_…) reopens in OpenCode, on its web page; any other id is Claude's.
+  const sessionTool = id => String(id).startsWith('ses_') ? 'opencode' : 'claude'
   const sessionLink = (id, text, job) => h('button', { type: 'button', class: 'tc-link',
-    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: 'claude', id, cron: job?.name })) }, text)
+    title: 'Goes to its tab, or opens the session again in a new tab', onclick: stop(() => resumeSession({ tool: sessionTool(id), id, cron: job?.name })) }, text)
   // A run's tab: in your bar once you opened it, else still in the hidden patrol session, brought over on click.
   const openTabOf = job => job.window && (bar.querySelector(`button[data-window="${job.window}"]`)
     || { click: () => document.dispatchEvent(new CustomEvent('phone-tabs:bring', { detail: { window: job.window } })) })

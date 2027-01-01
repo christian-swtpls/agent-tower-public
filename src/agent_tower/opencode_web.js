@@ -26,6 +26,10 @@ const STYLE = `[data-slot="titlebar-v2"]{position:absolute!important;top:0;right
 [data-component="tabs"]:has(>[data-slot="tabs-list"]>[data-value="changes"]):has(>[data-slot="tabs-list"]>[data-value="session"]>[data-selected]){display:none!important}
 @media (min-width:768px){[data-session-title]{padding-right:52px!important}}`
 
+// Issue and PR hover cards (browser/hover-refs.js), from the Tower's window bar at the site's root: after the prefixing
+// above, so its address stays /hover-refs.js.
+const HOVER = `<script src="/hover-refs.js" data-mode="dom" defer></script>`
+
 const same = (a, b) => {
   const [x, y] = [Buffer.from(String(a ?? "")), Buffer.from(String(b))]
   return x.length === y.length && timingSafeEqual(x, y)
@@ -35,7 +39,7 @@ export function rewrite(text, type, prefix) {
   if (type.startsWith("text/html")) {
     return text.replace(/((?:src|href)=")\/(?!\/)/g, `$1${prefix}/`)
       .replace(/<link rel="manifest"[^>]*>/, "")   // fetched without the cookie; the Tower is the app to install
-      .replace("<head>", `<head><script src="${prefix}/${SHIM}"></script><style>${STYLE}</style>`)
+      .replace("<head>", `<head><script src="${prefix}/${SHIM}"></script><style>${STYLE}</style>${HOVER}`)
   }
   const out = text.replace(/(["'`(])\/assets\//g, `$1${prefix}/assets/`)
   if (type.startsWith("text/css")) return out

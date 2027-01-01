@@ -37,6 +37,17 @@
   // chat the bars show ("bars" on the frame).
   const narrow = matchMedia("(max-width:767px)")
   const name = (e) => (e.getAttribute("aria-label") || e.textContent || "").trim()
+  // The Questions panel, once its open set is answered or dismissed (here, in the browser's panel, on another device),
+  // goes back to the chat: the dock closes it with Layout.ClosePanel, which on a phone closes nothing (the panel replaces
+  // the chat under More). Only after this view showed the open set: one opened empty on purpose stays. The words are
+  // init.js's questionsView.
+  let asked = false
+  function questionsDone(doc, chat, away) {
+    if (!away) return void (asked = false)
+    const text = doc.body?.innerText ?? ""
+    if (/\d+ questions? for you\n/.test(text)) asked = true
+    else if (asked && text.includes("No questions for you in this session.")) { asked = false; chat.click() }
+  }
   setInterval(() => {
     const doc = f.contentDocument
     const buttons = [...(doc?.querySelectorAll('button,[role="button"]') ?? [])]
@@ -44,15 +55,39 @@
     const chat = [...(doc?.querySelectorAll('[role="tab"]') ?? [])].find((t) => name(t) === "Session")
     const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
+    if (doc && chat) questionsDone(doc, chat, away)
     // A sheet or dialog over the chat (the narrow page's More menu, "Enable plugin?") covers Send while it keeps its size
     const covered = [...(doc?.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]') ?? [])]
       .some((d) => d.getBoundingClientRect().width > 0)
     // Only beside OpenCode's message box: without one on screen (a dock panel over the chat) they have nothing to paste
     // into, and in the page's corner they would sit on the panel's footer. While listening, always (to stop it).
     bar.style.visibility = (row && !away && !covered) || on ? "visible" : "hidden"
-    besideSend(narrow.matches ? [] : buttons)
+    besideSend(buttons)   // narrow too: the fixed corner spot sat under the message box once the model name was long
     ownLinks()
+    terminalPaste()
+    holdSpace()
   }, 300)
+
+  // Paste into OpenCode's terminal: its Ctrl+V / Cmd+V reads the clipboard through navigator.clipboard.read(), which
+  // waits on a permission prompt (and in a frame, often never shows one), so nothing arrives. Instead the key is kept
+  // from OpenCode, the browser pastes natively (no permission needed), and the text goes in as typed input, the way
+  // the terminal's hidden textarea takes keystrokes.
+  const isTerminal = (el) => el?.tagName === "TEXTAREA" && /^Terminal/.test(el.getAttribute("aria-label") ?? "")
+  function terminalPaste() {
+    const w = f.contentWindow
+    if (!w || w.__towerPaste) return
+    w.addEventListener("keydown", (e) => {
+      if (e.key?.toLowerCase() === "v" && (e.ctrlKey || e.metaKey) && !e.altKey && isTerminal(e.target)) e.stopImmediatePropagation()
+    }, true)
+    w.addEventListener("paste", (e) => {
+      if (!isTerminal(e.target)) return
+      const text = e.clipboardData?.getData("text/plain")
+      e.stopImmediatePropagation(); e.preventDefault()
+      if (text) e.target.dispatchEvent(new w.InputEvent("beforeinput",
+        { inputType: "insertText", data: text.replace(/\r?\n/g, "\r"), bubbles: true, cancelable: true }))
+    }, true)
+    w.__towerPaste = true
+  }
 
   // A Tower page from a dock panel (Open in Dagu): OpenCode opens only full http(s) addresses and tells its plugins no
   // page address, so the panel opens http://tower.invalid/<path> (init.js TOWER) and this page puts its own origin in.
@@ -128,13 +163,50 @@
     s.r.onend = () => {
       if (s.wanted) { try { s.last = ""; return s.r.start() } catch {} }
       on = null; mic.setAttribute("aria-pressed", "false")
-      if (s.text) pasteText(s.text + " ")
+      if (s.text) pasteText(s.text + " ").then(() => { if (s.send) send() })
       say(s.error, s.error ? 4000 : 0)
     }
     try { s.r.start() } catch { on = null; return say("Speech could not start", 4000) }
-    mic.setAttribute("aria-pressed", "true"); say("Listening… tap the mic to finish")
+    mic.setAttribute("aria-pressed", "true"); say(hint)
+    return s
   }
   mic.addEventListener("click", () => on ? stop() : start())
+
+  // Hold Space in the message box to talk, let go to send. A Space held less than HOLD is a plain space (typed then,
+  // on release); a longer one starts listening (before the key repeats, ~500 ms). Leaving the page while holding
+  // stops without sending.
+  const HOLD = 350
+  let hint = "Listening… tap the mic to finish"
+  function send() {
+    setTimeout(() => {
+      const b = [...f.contentDocument.querySelectorAll('button,[role="button"]')].find((e) => name(e) === "Send")
+      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") b.click()
+    }, 80)
+  }
+  function holdSpace() {
+    const w = f.contentWindow
+    if (!w || w.__towerSpace) return
+    let timer = 0, held = null, down = false
+    const plain = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.isComposing
+    w.addEventListener("keydown", (e) => {
+      if (!plain(e)) return
+      if (down || held) return void e.preventDefault()   // the key repeating while held
+      if (on || !isBox(e.target) || !Recognition()) return
+      e.preventDefault(); down = true
+      timer = setTimeout(() => { hint = "Listening… let go of Space to send"; held = start(); hint = "Listening… tap the mic to finish" }, HOLD)
+    }, true)
+    const release = (sending) => {
+      clearTimeout(timer)
+      const s = held; held = null
+      if (!down) return
+      down = false
+      if (!s) return sending && w.document.execCommand("insertText", false, " ")   // a short tap: the space it meant
+      if (on === s) { s.send = sending; stop() }
+    }
+    w.addEventListener("keyup", (e) => { if (e.code === "Space" && (down || held)) { e.preventDefault(); release(true) } }, true)
+    w.addEventListener("blur", () => release(false))
+    w.__towerSpace = true
+  }
 
   // The keyboard belongs to OpenCode's page. The Tower listens for its Ctrl+Alt shortcuts on this window (web-tabs.js).
   addEventListener("focus", () => f.contentWindow.focus())
@@ -147,3 +219,6 @@
     }, true)
   })
 })()
+// Hover cards for issue and PR refs in the chat (browser/hover-refs.js, from the window bar: Caddy's @toolbar). Added
+// here, not in the wrapper's HTML: this file is read at every request, so pages started before an update get it too.
+{ const s = document.createElement("script"); s.src = "/hover-refs.js"; s.dataset.mode = "opencode"; document.head.append(s) }

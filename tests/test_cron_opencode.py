@@ -74,7 +74,8 @@ def test_open_starts_opencode_and_learns_its_session(cfg, tmp_path, monkeypatch)
     what = runner.run(job(folder=str(tmp_path), agent="opencode", model="sonnet"), now=1000.0)
     assert what.startswith("started") and "OpenCode" in what
     [command] = tmux.typed()
-    assert command.startswith("AGENT_TOWER_TITLE='◷ hi' agent-tower opencode -m claude-agent/sonnet --prompt \"$(cat ")
+    assert command.startswith("AGENT_TOWER_OPENCODE_VIEW=web AGENT_TOWER_TITLE='◷ hi' agent-tower opencode"
+                              " -m claude-agent/sonnet --prompt \"$(cat ")
     prompt_file = command.split("cat ")[1].split(";")[0].strip("'")
     assert open(prompt_file).read() == cron.fresh_prompt("hi", "say hi and stop", {})
     st = cron.read_state(cfg.home)["hi"]
@@ -130,5 +131,5 @@ def test_resume_with_the_tab_closed_opens_that_opencode_session(cfg, tmp_path, m
     monkeypatch.setattr(cron, "proc_alive", lambda pid: False)
     what = cron.Runner(cfg.home, cfg.db, tmux).run(job(session=SES, mode="resume", agent="opencode"), now=3000.0)
     assert what.startswith("resumed")
-    assert tmux.typed()[0].startswith(f"agent-tower opencode -s {SES} --prompt \"$(cat ")
+    assert tmux.typed()[0].startswith(f"AGENT_TOWER_OPENCODE_VIEW=web agent-tower opencode -s {SES} --prompt \"$(cat ")
     assert cron.read_state(cfg.home)["hi"]["grace"] == cron.OPENCODE_GRACE_S
