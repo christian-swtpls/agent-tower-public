@@ -72,6 +72,7 @@
   .control-mode #main iframe, .control-mode #chromeview { visibility:hidden !important }
   #menu-btn { display:none }
   #sys { cursor:pointer }
+  #sys b.raised { color:#f5d547 } #sys b.high { color:#ff6b6b }
   .card .badge.speak { border:0; cursor:pointer; background:#2a3340 } .card .badge.speak.is-speaking { background:#3d5a2a } .card .badge.speak.is-blocked { background:#f5d547; color:#20291a }
   .pb-grid .pb-card-peek, .pb-grid .pb-needs pre { white-space:pre-wrap; overflow-wrap:anywhere }
   /* The tower's limits block (window-bar.css .phone-terminal-limits under .tabs-side). */
@@ -263,9 +264,12 @@ function card(t, i) {
 
 function render() {
   const s = state.sys || {}
-  $("#cpu").textContent = s.cpu != null ? s.cpu + "%" : "–"
-  $("#ram").textContent = s.ram != null ? s.ram + "%" : "–"
-  $("#disk").textContent = s.disk != null ? s.disk + "%" : "–"
+  // As the tower's meter (window-bar.html loadSystem): yellow from 75 %, red from 90 %.
+  for (const k of ["cpu", "ram", "disk"]) {
+    const el = $(`#${k}`), v = s[k]
+    el.textContent = v != null ? v + "%" : "–"
+    el.className = v >= 90 ? "high" : v >= 75 ? "raised" : ""
+  }
   const list = $("#list")
   list.innerHTML = ""
   state.tabs.forEach((t, i) => list.append(card(t, i)))
@@ -359,7 +363,7 @@ function show(id) {
   document.body.classList.remove("drawer")
   render()
 }
-function rename(t) { const title = prompt("Tab name", t.title); if (title && title !== t.title) post("rename", { id: t.id, title }) }
+function rename(t) { menu(t, "rename") }   // the tab menu's own form (no browser prompt)
 
 // ---- Chrome: the shared Chrome's live picture (the tower's /desktop/frame), mouse and keys back (/desktop/input) ----
 let chromeOn = false, frameLoop = 0, frameUrl = null
@@ -452,15 +456,31 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") $("#pagelist").hidd
 
 // ---- the tab menu: right-click or long-press a card (as the tower's) ----
 let menuFor = null
-function menu(t) {
+// The menu's modes, as the tower's setMenuMode: options, rename (its form), close (its question, no browser dialog).
+let menuMode = "options"
+function menu(t, mode = "options") {
   menuFor = t.id
+  menuMode = "options"
   drawMenu()
   $("#tabmenu").showModal()
+  if (mode !== "options") setMenuMode(mode)
+}
+function setMenuMode(mode) {
+  const m = $("#tabmenu")
+  menuMode = mode
+  m.dataset.mode = mode
+  m.querySelector(".phone-tab-options").hidden = mode !== "options"
+  m.querySelector(".phone-tab-rename").hidden = mode !== "rename"
+  m.querySelector(".phone-tab-confirm").hidden = mode !== "close"
+  m.dataset.ask = mode === "close" ? "close" : ""
+  if (mode === "rename") { const i = m.querySelector("#tm-name"); i.focus(); i.select() }
+  if (mode === "close") m.querySelector('[data-action="confirm"]').focus()
 }
 function drawMenu() {
   const t = state.tabs.find((x) => x.id === menuFor)
   const m = $("#tabmenu")
   if (!t) { if (m.open) m.close(); return }
+  if (m.open && menuMode !== "options") return   // a redraw would wipe the name being typed, or the question
   const busy = t.status === "busy" || t.status === "waiting"
   const pages = t.chrome || []
   // The tower's tab menu (window-bar.html .phone-tab-menu, its styles): what a web tab can do of it.
@@ -496,18 +516,34 @@ function drawMenu() {
         <button type="button" class="phone-tab-danger" data-action="close"><span>Close tab…</span><kbd>X</kbd></button>
       </div>
     </div>
+    <form class="phone-tab-rename" hidden>
+      <label for="tm-name">Tab name</label>
+      <input id="tm-name" type="text" maxlength="80" required autocomplete="off" value="${esc(t.title)}">
+      <button type="submit">Save name</button>
+    </form>
+    <div class="phone-tab-confirm" hidden>
+      <p>Closing this tab keeps its session (Open… brings it back) and closes the Chrome tabs its agents opened${pages.length ? ` (${pages.length} now)` : ""}.</p>
+      <button type="button" class="phone-tab-danger" data-action="confirm">Close now</button>
+    </div>
     <button class="phone-tab-cancel" type="button" data-cancel><span>Cancel</span><kbd>Esc</kbd></button>
     <p class="phone-tab-esc">Esc or a click outside closes this</p>`
+  m.querySelector(".phone-tab-rename").onsubmit = (e) => {
+    e.preventDefault()
+    const title = m.querySelector("#tm-name").value.trim()
+    m.close()
+    if (title && title !== t.title) post("rename", { id: t.id, title })
+  }
 }
 async function menuAction(a, t) {
   const m = $("#tabmenu")
-  if (a === "rename") { m.close(); rename(t) }
+  if (a === "rename") { if (m.open && menuFor === t.id) setMenuMode("rename"); else menu(t, "rename") }
   else if (a === "new") { m.close(); openNew(undefined, t.id) }
   else if (a === "stop") { m.close(); post("interrupt", { id: t.id }) }
   else if (a === "questions") { m.close(); await post("ask", { id: t.id, kind: "questions" }); show(t.id) }
   else if (a === "learnings") { m.close(); await post("ask", { id: t.id, kind: "learnings" }); show(t.id) }
   else if (a === "chrome-all") post("chromeClose", { id: t.id })
-  else if (a === "close") { m.close(); if (confirm(`Close "${t.title}"? The session stays (Open… brings it back); its Chrome tabs close.`)) post("close", { id: t.id }) }
+  else if (a === "close") { if (m.open && menuFor === t.id) setMenuMode("close"); else menu(t, "close") }
+  else if (a === "confirm") { m.close(); post("close", { id: t.id }) }
 }
 $("#tabmenu").addEventListener("click", (e) => {
   const m = $("#tabmenu")
@@ -521,8 +557,10 @@ $("#tabmenu").addEventListener("click", (e) => {
   else if (b.dataset.action === "open-tab") { m.close(); show(t.id) }
   else menuAction({ "new-form": "new", "chrome-all": "chrome-all" }[b.dataset.action] || b.dataset.action, t)
 })
+$("#tabmenu").addEventListener("close", () => { menuMode = "options" })
 $("#tabmenu").addEventListener("keydown", (e) => {
   const t = state.tabs.find((x) => x.id === menuFor); if (!t || e.ctrlKey || e.metaKey || e.altKey) return
+  if (menuMode !== "options") return   // typing a name, or the close question: its own buttons
   const k = e.key.toLowerCase()
   const a = { r: "rename", n: "new", s: "stop", q: "questions", l: "learnings", x: "close" }[k]
   if (a) { e.preventDefault(); menuAction(a, t) }
