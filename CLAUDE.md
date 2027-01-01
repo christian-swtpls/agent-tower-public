@@ -20,6 +20,10 @@ Read `README.md` for how it works. If you are the **supervisor** (running in the
 
 ## Facts learned the hard way
 
+- **Tests in a worktree:** run `PYTHONPATH=src uv run pytest -q`. Without it, `agent_tower` resolves to the live
+  tower's copy (`~/.local/share/agent-tower/live/src`), so the suite tests the installed code rather than your branch
+  and passes or fails for the wrong reason.
+
 - **Hook payloads:** the schema was checked on Claude Code 2.1.332. Subagent events carry the parent's `session_id` plus `agent_id`. `UserPromptSubmit` also fires for subagent hand-backs, task notifications and messages from other sessions (prompts starting `<agent-message`, `<task-notification`, …). These must not count as user turns (`SYNTHETIC_PROMPT_PREFIXES`).
 - **MCP caller identity:** Claude Code sends `claudecode/toolUseId` in the MCP request `_meta`. The `PreToolUse` hook for our own tools runs synchronously, so `events.tool_use_id` already holds the caller (session or subagent) when the tool runs. Agents get `agent_key` wrong when asked to pass it, so don't rely on it.
 - **`SubagentStop` fires on hand-back,** even if the subagent keeps waiting on background shells.
