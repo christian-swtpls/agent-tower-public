@@ -425,3 +425,41 @@ def test_the_sweep_ends_spares_whose_pane_is_gone_and_only_those():
     finally:
         for p in (lost, kept, other):
             p.kill()
+
+
+HOLDER = """
+import { createServer } from "node:http"
+import { createHmac } from "node:crypto"
+import { startPage } from %s
+// An upstream OpenCode page, and a holder of the shared port whose proof is right but which cannot serve the file.
+const up = createServer((req, res) => {
+  if (/^\\/(\\?|$)/.test(req.url)) return res.writeHead(200, { "content-type": "text/html" }).end('<script src="app.js?v=abc"></script>')
+  if (req.url === "/api/plugin/gui?id=opencode2_gui&include=files") return res.end(JSON.stringify({ data: { files: [] } }))
+  res.writeHead(200, { "content-type": "application/wasm" }).end("bytes")
+})
+await new Promise((r) => up.listen(0, "127.0.0.1", r))
+const holder = createServer((req, res) => {
+  const nonce = req.url.slice(4)
+  if (req.url.startsWith("/ok?")) return res.end(createHmac("sha256", "s").update(`abc ${nonce}`).digest("hex"))
+  res.writeHead(404).end()
+})
+await new Promise((r) => holder.listen(0, "127.0.0.1", r))
+const target = `http://127.0.0.1:${up.address().port}`
+const page = await startPage({ target, password: "secret-pw", secret: "s", assetsPort: holder.address().port })
+await new Promise((r) => setTimeout(r, 100))
+const first = await fetch(`http://127.0.0.1:${page.port}${page.path}&session=ses_1`)
+const cookie = { cookie: first.headers.get("set-cookie").split(";")[0] }
+const got = await fetch(`http://127.0.0.1:${page.port}/apps/${page.port}/app_bg.wasm?v=abc`, { headers: cookie, redirect: "manual" })
+console.log(JSON.stringify({ status: got.status, location: got.headers.get("location"), body: await got.text() }))
+process.exit()
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_tab_serves_the_file_itself_when_the_holder_cannot():
+    js = HOLDER % json.dumps(opencode2.PAGE.as_uri())
+    r = subprocess.run([NODE, "--input-type=module", "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    # A holder that answers its proof but 404s the file must not get the tab redirected to it.
+    assert out == {"status": 200, "location": None, "body": "bytes"}
