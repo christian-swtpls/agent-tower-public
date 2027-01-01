@@ -188,8 +188,8 @@ jobs:
           push: true
           build-args: |
             TOWER_COMMIT=${{ env.TAG }}-${{ github.sha }}
+          # :latest is moved by the next job, only while this is still the newest release.
           tags: |
-            ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ env.TAG }}
           # The smoke jobs just built both platforms natively; reuse their layers instead of emulating arm64.
           cache-from: |
@@ -199,3 +199,35 @@ jobs:
           cache-to: type=gha,mode=max
           # One index + one manifest per platform per release; no attestation manifests cluttering the package.
           provenance: false
+
+  latest:
+    # Two quick merges publish in parallel (up to 90 min each): the older one can finish last. :latest follows the
+    # newest v* tag only, so it never goes back to a release without the later merge.
+    needs: [release, publish]
+    if: always() && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: { group: latest, cancel-in-progress: false }
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.release.outputs.tag || github.ref_name }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point latest at this release if it is the newest
+        run: |
+          newest=$(git ls-remote --tags --refs "https://github.com/${{ github.repository }}.git" 'v*' \
+            | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)
+          if [ "$newest" != "$TAG" ]; then
+            echo "$TAG is not the newest release ($newest): latest stays" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          image="ghcr.io/${{ github.repository }}"
+          docker buildx imagetools create -t "$image:latest" "$image:$TAG"
+          echo "latest -> $TAG" >> "$GITHUB_STEP_SUMMARY"

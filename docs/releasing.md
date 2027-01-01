@@ -59,7 +59,8 @@ Check with `agent-tower doctor --browse --open`. Until the image is out, a tower
 ## Rules learned the hard way
 
 - **Two quick merges can tag out of order.** Each merge's run releases after its own smoke; the later merge's run can
-  finish first. `release` now skips a commit that the newest tag already contains. Before that, v0.7.251 pointed at
+  finish first. `release` now skips a commit that the newest tag already contains. The image can race too (`publish` runs
+  up to 90 min): `:latest` is moved by a last `latest` job, only to the newest `v*` tag. Before that, v0.7.251 pointed at
   #218's commit, after v0.7.250 already had #218 and #220, so towers following "latest" lost #220 until the next
   merge.
 
