@@ -257,6 +257,8 @@ async function bootstrap() {
   for (const id of meta.open) if (!sessions.has(id)) await refresh(id)
   const active = await api("/api/session/active").catch(() => null)
   for (const id of Object.keys(active?.data ?? {})) { const s = sessions.get(id); if (s) s.status = "busy" }   // {id: {type: "running"}}
+  // Subagents already running (their tab's turn may have ended): they keep their tab moving.
+  for (const id of Object.keys(active?.data ?? {})) if (!sessions.has(id)) onSubagent({ type: "session.execution.started" }, { sessionID: id })
   for (const s of sessions.values()) {
     if (!meta.open.includes(s.id)) continue
     await Promise.all([usage(s.id), lastFromHistory(s.id)])
@@ -308,6 +310,17 @@ async function applySubagent(ev, d) {
   if (!s || s.id === d.sessionID) return
   s.subagents = (s.subagents ?? []).filter((x) => x !== d.sessionID)
   if (ev.type === "session.execution.started") s.subagents.push(d.sessionID)
+  changed()
+}
+// A subagent's permission or question waits on you in its tab (OpenCode's own client puts it on the parent too);
+// the pending item keeps the subagent's session, which the reply goes to.
+function onChildPending(ev, d) { shellQueue = shellQueue.then(() => applyChildPending(ev, d)).catch(() => {}) }
+async function applyChildPending(ev, d) {
+  const s = await tabOf(d.sessionID)
+  if (!s || s.id === d.sessionID) return
+  if (ev.type === "permission.asked") addPending(s, { kind: "permission", id: d.id, text: describe(d), session: d.sessionID })
+  else if (ev.type === "form.created") addPending(s, { kind: "question", id: d.id ?? d.formID, text: formText(d), session: d.sessionID })
+  else dropPending(s, d.id ?? d.requestID ?? d.formID)
   changed()
 }
 async function applyShell(ev, d) {
@@ -368,6 +381,7 @@ function onEvent(ev) {
   const s = sessions.get(id)
   if (!s) {
     if (/^session\.execution\.(started|succeeded|failed|interrupted)$/.test(ev.type)) onSubagent(ev, d)
+    if (/^(permission\.(asked|replied)|form\.(created|replied|cancelled))$/.test(ev.type)) onChildPending(ev, d)
     if (/^session\.(renamed|update|execution)/.test(ev.type)) refresh(id)
     return
   }
@@ -516,8 +530,10 @@ const actions = {
   async color({ id, color }) { if (color) meta.colors[id] = color; else delete meta.colors[id]; saveMeta(); changed(); return {} },
   async rename({ id, title }) { await api(`/api/session/${id}`, { title }, "PATCH"); await refresh(id); return {} },
   async permission({ id, request: req, decision }) {
-    await api(`/api/session/${id}/permission/${req}/reply`, { decision })
-    const s = sessions.get(id); if (s) { dropPending(s, req); changed() }
+    const s = sessions.get(id)
+    const asker = s?.pending.find((p) => p.id === req)?.session ?? id   // a subagent's permission: reply to it
+    await api(`/api/session/${asker}/permission/${req}/reply`, { decision })
+    if (s) { dropPending(s, req); changed() }
     return {}
   },
   async interrupt({ id }) { await api(`/api/session/${id}/interrupt`, {}); return {} },
