@@ -482,7 +482,8 @@ module.exports = plugin.defineWindow((ctx) => {
       return ui.col(CARD, { key: `dg${r.id}` }, [
         ui.row({ gap: 8, w: "full" }, [
           ui.text(r.name, H, { grow: 1, shrink: true }),
-          ui.text(r.state || "starting", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
+          // No state yet: opened without --start, the row follows the next run anybody (or the schedule) starts.
+          ui.text(r.state || "no run yet", { size: 12, weight: "semibold", color: DAGU_TONE[r.state] ?? "text-weak" }),
           r.ended ? ui.button({ key: `dx${r.id}`, text: "Put away", variant: "ghost", size: "small",
             onPress: () => daguAct(sid, r, "dismiss") }) : null,
         ].filter(Boolean)),
@@ -506,7 +507,7 @@ module.exports = plugin.defineWindow((ctx) => {
           // /apps/<port>/… on the page's own origin. A markdown link to a bare path goes to OpenCode's file opener ("File
           // not found"): open the full URL in a browser tab instead.
           ui.button({ key: `do${r.id}`, text: "Open in Dagu ↗", variant: "ghost", size: "small", onPress: () => openWeb(r.path) }),
-          !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
+          r.state && !r.ended && !q ? ui.button({ key: `ds${r.id}`, text: sure ? "Tap again to stop" : "Stop run", variant: "ghost",
             size: "small", onPress: () => stopRun(sid, r) }) : null,
         ].filter(Boolean)),
       ].filter(Boolean))
@@ -812,9 +813,13 @@ module.exports = plugin.defineWindow((ctx) => {
         tone: "warning", icon: "flow" }
       if (failed) return { full: `Dagu run ${failed.state}`, phone: "Dagu", short: "!", title: `${failed.name} ${failed.state}`,
         tone: "danger", icon: "flow" }
-      const going = runs.filter((r) => !r.ended).length
-      return going ? { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
-        tone: "accent", icon: "flow" } : null
+      const going = runs.filter((r) => r.state && !r.ended).length
+      if (going) return { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
+        tone: "accent", icon: "flow" }
+      // Opened without a run (no --start): the panel waits for the next one, the chip still leads to it.
+      const idle = runs.filter((r) => !r.ended)
+      return idle.length ? { full: "Dagu", phone: "Dagu", short: "D", title: `${idle.map((r) => r.name).join(", ")}: no run yet`,
+        tone: undefined, icon: "flow" } : null
     } },
     { id: "score", order: 6, panel: "score", make: (d) => {
       const sc = d.score
