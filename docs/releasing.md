@@ -58,6 +58,11 @@ Check with `agent-tower doctor --browse --open`. Until the image is out, a tower
 
 ## Rules learned the hard way
 
+- **Two quick merges can tag out of order.** Each merge's run releases after its own smoke; the later merge's run can
+  finish first. `release` now skips a commit that the newest tag already contains. Before that, v0.7.251 pointed at
+  #218's commit, after v0.7.250 already had #218 and #220, so towers following "latest" lost #220 until the next
+  merge.
+
 - **Never build the image on a shared or busy machine.** CI builds; machines pull. A local `docker build` costs CPU and
   ~5 GB of disk, and its result can differ from CI (next point).
 - **Plain `docker build` leaves `TARGETARCH` empty** (only buildx sets it). Use `dpkg --print-architecture` inside
