@@ -369,9 +369,10 @@ document.addEventListener("tower-control:waiting", (e) => {
 
 const leaveControl = () => document.dispatchEvent(new Event("phone-tabs:terminal"))   // tower-control.js steps aside
 function show(id) {
+  const was = watching()   // before leaving Chrome or Tower control: behind them the tab was not watched
   leaveControl()
   if (chromeOn) stopChrome()
-  if (watching()) markSeen(shown)   // the tab you leave: what ended while you read it is seen
+  if (was) markSeen(shown)   // the tab you leave: what ended while you read it is seen
   shown = id
   markSeen(id)
   localStorage.setItem("tw.shown", id)
