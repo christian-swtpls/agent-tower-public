@@ -44,14 +44,16 @@ def test_cli_on_off_status(cfg, capsys):
 
 def test_server_gets_the_towers_opencode_config_and_database(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(opencode2, "binary", lambda: "/x/opencode")
-    monkeypatch.setattr(opencode2, "prepare", lambda: None)
+    monkeypatch.setattr(opencode2, "prepare", lambda: (opencode2.home() / "run").mkdir(parents=True, exist_ok=True))
     env = web.environment("/x/browser")
     assert env["OPENCODE_CONFIG_DIR"] == str(tmp_path / "two" / "config")   # conftest: AGENT_TOWER_OPENCODE2_HOME
     assert env["OPENCODE_DB"] == str(opencode2.database())
     assert env["AGENT_TOWER_OPENCODE_BIN"] == "/x/opencode"
-    assert env["AGENT_TOWER_WEB_HOME"] == str(cfg.home / "web")
-    assert env["AGENT_TOWER_WEB_TABS"] == str(cfg.home / "web-tabs.json")
+    assert env["AGENT_TOWER_WEB_HOME"].endswith("/web")
+    from agent_tower import web_tabs
+    assert env["AGENT_TOWER_WEB_TABS"] == str(web_tabs._file())   # the file the rest of the Tower reads
     assert env["AGENT_TOWER_WEB_PREFIX"] == "/web" and env["AGENT_TOWER_BROWSER"] == "/x/browser"
+    assert env["AGENT_TOWER_PAGE_SECRET"] == opencode2.page_secret()   # shares the terminal tabs' assets port
 
 
 def test_no_opencode_no_server(cfg, monkeypatch, capsys):

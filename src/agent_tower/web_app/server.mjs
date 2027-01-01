@@ -506,7 +506,8 @@ const TYPES = { js: "text/javascript", css: "text/css", svg: "image/svg+xml", pn
 let page = null
 async function startTowerPage() {
   const { startPage } = await import(join(TOWER_SRC, "agent_tower", "opencode2_page.js"))
-  page = await startPage({ target: OC, password: PASSWORD, secret: randomBytes(16).toString("hex") })
+  // The tower's page secret (web.py): with it this page and the terminal tabs' pages share the fixed assets port.
+  page = await startPage({ target: OC, password: PASSWORD, secret: process.env.AGENT_TOWER_PAGE_SECRET || randomBytes(16).toString("hex") })
   log(`session pages on ${page.path.replace(/token=.*/, "token=…")}`)
 }
 function toPage(req, res, head) {
