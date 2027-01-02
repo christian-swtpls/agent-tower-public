@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `rules`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `rule_set`, `rule_end`, `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `rules`, `board`, `issue`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `rule_set`, `rule_end`, `stage_draft`, `new_tab`, `card_move`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -206,6 +206,20 @@ loses.
 - **Hard limits.** Every list carries this sentence: whatever a rule says, it grants no prod go, no money-flow go and
   no approval of a permission prompt. Those stay per case, as the projects' own rules say.
 
+**The board** (`board.py`): `board`, `issue` and `card_move` read the GitHub project the hover cards use, with `gh`
+under the tower's account, and the same config (`[issues]` in `~/.config/agent-tower/config.toml`, see
+`browser/issue_info.py`), ref rule (a bare `#812` is never a ref) and 60 s cache. `board` and `issue` are one GraphQL
+query each; `board` filters with the project's own search (`status:"…" repo:…`), up to 100 cards.
+
+```toml
+[issues]
+repos = { app = "acme/acme-app", backend = "acme/acme-api" }
+project = "Acme board"                 # the project's title
+owner = "acme"                         # optional: default, the owner most repos have
+movable = ["Ready for staging", "Waiting"]   # the columns card_move may use; none by default
+sign = "🤖"                            # how the board's agents start their comments
+```
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -228,6 +242,9 @@ loses.
 - Every add or edit pushes you its schedule and the first line of its prompt, with a **Pause it** button (sent even
   when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`, the shortest
   gap between its runs over the next days).
+- `card_move` moves a card only to a column in `[issues].movable` (none by default, so moving is off until a tower
+  lists its columns); any other column is refused with the allowed ones named. Its optional comment starts with the
+  board's `sign` and ends saying the client moved the card on the user's word. It never adds, closes or edits issues.
 - There's no tool to kill, close or approve anything (permission prompts, confirmations).
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A watch only sends a push to the owner's devices and writes nothing into the tab. What its push offers (Allow,
