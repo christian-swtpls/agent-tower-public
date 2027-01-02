@@ -246,10 +246,10 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
                 plantmux.open_beside(ctx["open_plan_pane"])
             except Exception:
                 log.exception("opening the plan pane failed")
-        if key and not codex and ev in ("Stop", "Notification", "PermissionRequest"):   # Claude and opencode
+        if key and ev in ("Stop", "Notification", "PermissionRequest"):   # rules: Claude and opencode; watches: all
             try:
                 from . import push
-                push.after_hook(conn, key, ev, payload, t0)
+                push.after_hook(conn, key, ev, payload, t0, rules=not codex)
             except Exception:
                 log.exception("push trigger failed")
         conn.close()

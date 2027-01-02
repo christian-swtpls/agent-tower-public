@@ -8,7 +8,9 @@ A ping rule (`ping_rules`) says when a session wants a push:
   done     the turn finished and nobody answered within delay_s
   blocked  the agent reported a blocker, or status blocked / failed
   run      a training run it reports on ended (finished / failed / stopped)
-session_key '*' applies the rule to every session. Hooks never send anything themselves: they start a detached
+session_key '*' applies the rule to every session. A watch (`push_watches`, set by the remote MCP's chat bot with
+`message(notify_on=...)` or `watch`) is a one-time rule of its own, titled with the client's name: reply (done),
+question (input, and its question sets) or blocked. It never touches the session's ping rules. Hooks never send anything themselves: they start a detached
 `agent-tower push check|fire` so a slow push service can never hold up a session.
 
 Questions (`ask_user`, questions.py) push without a rule: kind `question`, once per set of new questions, with no
@@ -545,6 +547,125 @@ def has_rules(conn) -> bool:
     return conn.execute("SELECT 1 FROM ping_rules LIMIT 1").fetchone() is not None
 
 
+# ---------------------------------------------------------------- watches (the remote MCP's chat bot)
+
+# What a watch is on, in the remote tools' words, and the rule kind each uses.
+WATCH_ON = {"reply": "done", "question": "input", "blocked": "blocked"}
+WATCH_WORD = {kind: word for word, kind in WATCH_ON.items()}
+# The owner is away from the tab, so a watch fires sooner than a ping rule; a short delay still drops a turn that
+# ends only to take the next queued message at once.
+WATCH_DELAY_S = {"done": 5.0, "input": 10.0, "blocked": 0.0}
+WATCH_MAX_H = 72.0
+
+
+def set_watch(conn, session_key: str, on: list[str], client: str, *, hours: float = 24,
+              message_id: int | None = None, now: float | None = None) -> list[dict]:
+    """A one-time push to the owner, titled `client`, when the session ends a turn (reply), asks (question) or is
+    blocked. `message_id`: reply waits for the turn that took that message. Replaces this client's watch of the same
+    kind on that session; `on=[]` removes this client's watches there."""
+    now = now or time.time()
+    bad = [w for w in on if w not in WATCH_ON]
+    if bad:
+        raise ValueError(f"on is some of {', '.join(WATCH_ON)}")
+    hours = min(max(float(hours), 0.05), WATCH_MAX_H)
+    if not on:
+        conn.execute("DELETE FROM push_watches WHERE session_key=? AND client=?", (session_key, client))
+    for word in dict.fromkeys(on):
+        conn.execute(
+            "INSERT INTO push_watches(session_key, kind, client, message_id, created_at, expires_at) VALUES (?,?,?,?,?,?)"
+            " ON CONFLICT(session_key, kind, client) DO UPDATE SET message_id=excluded.message_id,"
+            " created_at=excluded.created_at, expires_at=excluded.expires_at",
+            (session_key, WATCH_ON[word], client, message_id if word == "reply" else None, now, now + hours * 3600))
+    return watches(conn, session_key, now=now)
+
+
+def watches(conn, session_key: str | None = None, now: float | None = None) -> list[dict]:
+    """The active watches (expired ones are dropped), oldest first."""
+    now = now or time.time()
+    conn.execute("DELETE FROM push_watches WHERE expires_at<?", (now,))
+    q, args = "SELECT * FROM push_watches", ()
+    if session_key:
+        q, args = q + " WHERE session_key=?", (session_key,)
+    return [{"session": r["session_key"], "on": WATCH_WORD[r["kind"]], "by": r["client"],
+             **({"message": r["message_id"]} if r["message_id"] else {}),
+             "expires_in_h": round((r["expires_at"] - now) / 3600, 1)}
+            for r in conn.execute(q + " ORDER BY id", args)]
+
+
+def _watch_rows(conn, key: str, kind: str, now: float | None = None) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM push_watches WHERE session_key=? AND kind=? AND expires_at>=? ORDER BY id",
+                        (key, kind, now or time.time())).fetchall()
+
+
+def _watch_waits(conn, w, since: float) -> bool:
+    """A reply watch whose message had not arrived when this turn ended: the turn was an earlier one."""
+    if w["kind"] != "done" or not w["message_id"]:
+        return False
+    m = conn.execute("SELECT state, delivered_at FROM session_messages WHERE id=?", (w["message_id"],)).fetchone()
+    return m is not None and (m["state"] != "delivered" or (m["delivered_at"] or 0) > since)
+
+
+def _watch_body(conn, key: str, kind: str, detail: str | None) -> str:
+    name = tab_of(conn, key).get("name") or key[:8]
+    a = conn.execute("SELECT last_message, observed_wait FROM agents WHERE key=?", (key,)).fetchone()
+    if kind == "done":
+        first = next((line.strip() for line in ((a and a["last_message"]) or "").splitlines() if line.strip()), "")
+        return f"{name} replied: {first}" if first else f"{name} finished its turn"
+    if kind == "input":
+        if detail:
+            return f"{name} asks {detail}"
+        asked = _asked(conn, key)
+        if asked is not None:
+            return f"{name} needs you: {asked[0]}: {asked[1]}"
+        return f"{name} needs you: " + ((a and a["observed_wait"]) or "a prompt is open").split(": ", 1)[-1]
+    return f"{name}: {detail}" if detail else f"{name} is blocked"
+
+
+def fire_watches(conn, home: Path, key: str, kind: str, detail: str | None = None, *, since: float | None = None,
+                 post=_post, now: float | None = None) -> dict:
+    """Send the session's watches of `kind`, one push each, and drop them: a watch pushes once, also when the push was
+    skipped (muted, rate limit, no device). The session's mute and the push limits apply as for any push."""
+    results = []
+    for w in _watch_rows(conn, key, kind, now=now):
+        if w["message_id"] and conn.execute("SELECT 1 FROM session_messages WHERE id=? AND state='failed'",
+                                            (w["message_id"],)).fetchone():
+            conn.execute("DELETE FROM push_watches WHERE id=?", (w["id"],))   # no turn will take it
+            continue
+        if since is not None and _watch_waits(conn, w, since):
+            continue
+        if not conn.execute("DELETE FROM push_watches WHERE id=?", (w["id"],)).rowcount:
+            continue   # another worker sent it
+        body = _watch_body(conn, key, kind, detail)
+        extra = {"actions": [], "panel": "questions"} if kind == "input" and detail else {}
+        results.append(notify(conn, home, body, title=w["client"], session_key=key,
+                              kind="question" if extra else kind, post=post, now=now, **extra))
+    if not results:
+        return {"ok": False, "sent": 0, "reason": f"no {kind} watch due"}
+    return {"ok": any(r.get("ok") for r in results), "sent": sum(r.get("sent", 0) for r in results),
+            "results": results}
+
+
+def check_watch(conn, home: Path, key: str, kind: str, since: float, *, post=_post, now: float | None = None) -> dict:
+    """Run after the watch's delay: push only if the session is still where the event left it (as check())."""
+    a = conn.execute("SELECT status, ended_at FROM agents WHERE key=?", (key,)).fetchone()
+    if a is None or a["ended_at"]:
+        return {"ok": False, "reason": "session gone"}
+    if _moved_on(conn, key, since):
+        return {"ok": False, "reason": "the session moved on"}
+    if kind == "input" and a["status"] != "waiting":
+        return {"ok": False, "reason": "no prompt open any more"}
+    if kind == "done" and a["status"] != "idle":
+        return {"ok": False, "reason": "not idle"}
+    return fire_watches(conn, home, key, kind, since=since, post=post, now=now)
+
+
+def has_watch(conn, key: str, kind: str) -> bool:
+    try:
+        return bool(_watch_rows(conn, key, kind))
+    except sqlite3.OperationalError:   # a DB from before the table (a hook racing the migration)
+        return False
+
+
 def hook_trigger(ev: str, p: dict) -> str | None:
     """Which delayed check a main-session hook event should start, if any."""
     if p.get("agent_id"):
@@ -781,10 +902,15 @@ def spawn(*args: str) -> None:
         log.exception("could not start push %s", args[:1])
 
 
-def after_hook(conn, key: str, ev: str, p: dict, ts: float) -> None:
-    """Called by the hook runner: schedule a delayed check when a rule wants one."""
+def after_hook(conn, key: str, ev: str, p: dict, ts: float, *, rules: bool = True) -> None:
+    """Called by the hook runner: schedule a delayed check when a rule or a watch wants one. rules=False: watches only
+    (Codex, which has no ping rules)."""
     kind = hook_trigger(ev, p)
-    if not kind or not has_rules(conn):
+    if not kind:
+        return
+    if has_watch(conn, key, kind):
+        spawn("watch", key, kind, repr(ts), repr(WATCH_DELAY_S[kind]))
+    if not rules or not has_rules(conn):
         return
     rule = rule_for(conn, key, kind)
     if rule is not None:
@@ -801,6 +927,8 @@ def question_push(conn, home: Path, key: str, body: str, *, post=_post, now: flo
         still_open = None
     if not still_open:
         return {"ok": False, "sent": 0, "reason": "the questions are no longer open"}
+    if has_watch(conn, key, "input"):   # the chat bot watches: its push, titled with its name, instead of the usual
+        return fire_watches(conn, home, key, "input", body or "questions", post=post, now=now)
     return notify(conn, home, body, session_key=key, kind="question", post=post, now=now, actions=[],
                   panel="questions")
 
@@ -814,3 +942,5 @@ def after_report(conn, key: str, kind: str, detail: str) -> None:
     """Called after an MCP report (blocker, failed status, run ended): push now when a rule wants it."""
     if has_rules(conn) and rule_for(conn, key, kind) is not None:
         spawn("fire", key, kind, detail[:BODY_LIMIT])
+    if has_watch(conn, key, kind):
+        spawn("watch-fire", key, kind, detail[:BODY_LIMIT])
