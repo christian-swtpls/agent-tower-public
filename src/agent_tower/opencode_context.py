@@ -5,6 +5,7 @@ Claude Code, and added here to the session's system prompt (through the Tower's 
   * where it runs: a tmux pane the user watches, and which skill is the "side pane" and which the "interactive shell"
   * the guides of the folders above the repo (opencode stops at the repo's root; ~/work/CLAUDE.md is above it)
   * Claude's memory for this folder: the index, with the folder its notes are in
+  * the user's standing rules for this session (rules.py); every prompt brings the current list again
 """
 from __future__ import annotations
 
@@ -102,7 +103,12 @@ def memories(folder: Path, claude: Path) -> list[tuple[Path, str]]:
     return found
 
 
-def build(cwd: str | None, pane: str | None, claude: Path | None = None) -> str:
+def build(cwd: str | None, pane: str | None, claude: Path | None = None, rules: str | None = None) -> str:
+    """`rules`: the user's standing rules (rules.block), last, so the list each prompt brings follows it."""
+    return "\n\n".join(p for p in (_build(cwd, pane, claude), rules) if p)
+
+
+def _build(cwd: str | None, pane: str | None, claude: Path | None = None) -> str:
     claude = claude or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     tmux = TMUX_NOTE.format(pane=pane) if pane else NO_TMUX_NOTE
     if shutil.which("browse") and os.environ.get("TOWER_BROWSE", "on") != "off":

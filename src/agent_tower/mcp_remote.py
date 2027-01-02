@@ -5,12 +5,12 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
 (the sessions, a session's recent timeline (history.py), what waits on the user, patrols) and a few of the user's
 actions (write to a tab, answer its questions, press a patrol's choices, stage its drafts, open a tab, set up and
-change patrols, push a notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch). It
-never kills, closes or approves anything, and what it writes into a tab says it came from the chat bot, not the user
-(messages.REMOTE); so does every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes
-and is pushed to the user with a Pause button when it is added or changed. An answer or choice about prod, money or a
-decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
-(owner_confirm.py); without that yes nothing is delivered.
+change patrols, push a notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch, set
+standing rules). It never kills, closes or approves anything, and what it writes into a tab says it came from the chat
+bot, not the user (messages.REMOTE); so does every run of a patrol it wrote (cron.remote_marker), which runs at most
+every 5 minutes and is pushed to the user with a Pause button when it is added or changed. An answer or choice about
+prod, money or a decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it
+counts (owner_confirm.py); without that yes nothing is delivered.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -459,6 +459,60 @@ def build(cfg):
         if pending:
             out["confirmation"] = pending
         return out
+
+    @tool("read")
+    def rules(scope: str | None = None) -> dict:
+        """The user's standing rules for the agents (set with rule_set): id, scope (all, or a tab or session name),
+        text, state (confirmed by the user, or unconfirmed), who set it, when it ends. scope: only the rules for that
+        name (and those for all)."""
+        from . import rules as standing
+        with conn() as c:
+            found = standing.active(c)
+        if scope:
+            wanted = {" ".join(scope.split()).casefold()}
+            found = [r for r in found if standing.matches(r, wanted)]
+        out = []
+        for r in found:
+            item = standing.public(r)
+            pending = owner_confirm.state(f"rule:{r['id']}")
+            if pending and not r["confirmed_by"]:
+                item["confirmation"] = pending
+            out.append(item)
+        return {"ok": True, "rules": out, "hard_limits": standing.HARD_LIMITS}
+
+    @tool("act")
+    def rule_set(text: str, scope: str = "all", hours: float | None = None) -> dict:
+        """Set a standing rule for the agents, e.g. "my go for staging holds; only ask me for prod, real money or real
+        product decisions". scope: all (default), or a tab or session name (e.g. overseer); hours: it ends by itself
+        after this long (default: until rule_end). The matching sessions see it on their next prompt, and new ones at
+        their start. It stays UNCONFIRMED (agents take it as your message, not the user's word) until the user
+        confirms it with a passkey on their phone (asked right away when a phone is set up). No rule can grant a
+        prod go, a money go or a permission approval. Only set what the user told you to."""
+        from . import rules as standing
+        with conn() as c:
+            out = standing.add(c, text, scope, hours, by=f"chat bot {_client.get()}")
+        if not out["ok"]:
+            return out
+        rule = out["rule"]
+        words = f"Standing rule #{rule['id']} for {'all sessions' if rule['scope'] == 'all' else rule['scope']}" + (
+            f" ({hours:g} h)" if hours else "") + f": {rule['text']}"
+
+        def confirmed():
+            with conn() as c2:
+                return standing.confirm(c2, rule["id"], "passkey")
+        asked = owner_confirm.ask(cfg, f"rule:{rule['id']}", words, confirmed)
+        if asked.get("ok"):
+            return asked | {"rule": rule, "text": "Set, unconfirmed: agents see it marked so. " + asked["text"]}
+        return {"ok": True, "rule": rule, "text": "Set, unconfirmed: agents see it marked so until the user confirms "
+                "it with a passkey, and no phone is set up for that yet: the user runs `agent-tower confirm add` once, "
+                "then `agent-tower rules confirm " + str(rule["id"]) + "`."}
+
+    @tool("act")
+    def rule_end(id: int) -> dict:
+        """End a standing rule (id from `rules`): it leaves every session's list on their next prompt."""
+        from . import rules as standing
+        with conn() as c:
+            return standing.end(c, int(id), f"chat bot {_client.get()}")
 
     @tool("read")
     def recent_messages(limit: int = 20) -> dict:

@@ -373,6 +373,27 @@ MIGRATIONS: list[str] = [
         UNIQUE(session_key, kind, client)
     );
     """,
+    # 24: standing rules from the user for the agents (rules.py), and which list each session was last shown
+    """
+    CREATE TABLE IF NOT EXISTS standing_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: "#3" names it
+        scope TEXT NOT NULL DEFAULT 'all',      -- all, or a tab or session name
+        text TEXT NOT NULL,
+        set_by TEXT NOT NULL,                   -- "chat bot <client>", "cli"
+        set_at REAL NOT NULL,
+        confirmed_by TEXT,                      -- NULL: unconfirmed, else "passkey" | "tower control"
+        confirmed_at REAL,
+        expires_at REAL,                        -- NULL: until ended
+        active INTEGER NOT NULL DEFAULT 1,      -- 0: ended
+        ended_by TEXT,
+        ended_at REAL
+    );
+    CREATE TABLE IF NOT EXISTS standing_rules_seen (
+        session_key TEXT PRIMARY KEY,
+        digest TEXT NOT NULL,                   -- of the list the session was last shown
+        at REAL NOT NULL
+    );
+    """,
 ]
 
 

@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `rules`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `rule_set`, `rule_end`, `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -187,6 +187,25 @@ confirm_words = ["prod", "production", "payment", "refund", "payout", "stripe"]
 confirm_keys = ["<fingerprint from agent-tower confirm keys>"]
 ```
 
+### Standing rules
+`rules.py`. A standing instruction for the agents, such as "my go for staging holds; only ask me for prod, real money
+or real product decisions", is kept in the tower (table `standing_rules`) instead of one message that the next context
+loses.
+- **Set** with `rule_set(text, scope="all", hours?)`, or `agent-tower rules set TEXT [--scope S] [--hours H]`. Scope
+  is `all`, or a tab or session name (the tab's window name, the session title or key; any case), e.g. `overseer`.
+- **Unconfirmed until you say so.** A rule from the chat bot is its standing message, not your yes. Agents get it
+  marked `UNCONFIRMED` until you confirm it: with your passkey (`rule_set` asks your phone right away when one is set
+  up, as above), or `agent-tower rules confirm ID`, which asks the same passkey (any agent can run a command, so
+  the command alone is no yes). Without a phone set up (`agent-tower confirm add`), a rule stays unconfirmed.
+- **Agents see them** in `agent_get_context` (`standing_rules`), and the hook adds a "Standing rules from the user (n)"
+  block to a Claude or Codex session at its start (also after /clear and compaction) and to a prompt only when its
+  list changed since it last saw it. OpenCode gets it in its system prompt at the start (`opencode_context.py`) and
+  with every prompt, since that prompt is rebuilt each turn.
+- **End** with `rule_end(id)` or `agent-tower rules end ID`, or after its hours: the next prompt of every session that
+  had it says the list changed (or that none are left).
+- **Hard limits.** Every list carries this sentence: whatever a rule says, it grants no prod go, no money-flow go and
+  no approval of a permission prompt. Those stay per case, as the projects' own rules say.
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -216,4 +235,6 @@ confirm_keys = ["<fingerprint from agent-tower confirm keys>"]
 - An answer to a question or a patrol choice about prod, money, or one the agent marked `confirm`, is delivered only
   after your passkey yes on the phone ([above](#your-own-yes-for-prod-and-money)). Everything else the client answers
   or presses counts as your click.
+- A standing rule the client sets stays marked unconfirmed for the agents until you confirm it, and no rule grants a
+  prod go, a money go or a permission approval ([Standing rules](#standing-rules)).
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.
