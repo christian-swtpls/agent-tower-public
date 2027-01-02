@@ -242,7 +242,7 @@ const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></s
 //   waiting    blue ring, still: a turn runs but only waits on a shell command that sleeps or waits for a lock
 //              (a load or lock loop: waiting.mjs). Nothing happens, so nothing pulses
 //   long-wait  red, still: the turn failed
-//   background blue, faint slow pulse: the turn is over, a shell, subagent or Dagu run it started runs on and will
+//   background blue, slow pulse (no shrink): the turn is over, a shell, subagent or Dagu run it started runs on and will
 //              wake it (a dev server never ends: it must not look like a turn running)
 //   idle       no dot: nothing runs, nothing waits on you. A finished turn asks nothing of you.
 // The badge "?N": what waits on you without stopping it: ask_user questions and message drafts (asksOf).
