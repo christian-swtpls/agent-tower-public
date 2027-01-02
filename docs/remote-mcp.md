@@ -166,9 +166,11 @@ conversation at every run, too costly to hand out. `patrol_add` refuses a name t
 Some answers must never count on the chat bot's word alone: a voice assistant can mishear. `owner_confirm.py`
 holds them back:
 - **What needs it**: a question the agent asked with `"confirm": true` (`ask_user`), or a question, answer note,
-  focuson or action text that names a confirm word, as a whole word in any case ("prod" matches, "product" does
-  not). The words: config `[mcp_remote].confirm_words`, default `prod, production, live, payment(s), refund(s),
-  payout(s), stripe, money`.
+  focuson or action text that names a confirm word, as a whole word of letters in any case ("prod", "prod_deploy"
+  and "deploy2prod" match, "product" does not: `_` and digits end a word). The words: config
+  `[mcp_remote].confirm_words` (an empty list keeps the defaults), default `prod, production, live, payment(s),
+  refund(s), payout(s), stripe, money, merge, master, release, deploy, delete, send, publish` and in German
+  `Produktion, Prod, Zahlung(en), Auszahlung, Rückerstattung, Erstattung, Geld, Veröffentlichen, löschen`.
 - **What happens**: `answer_questions` or `patrol_choice` returns `{"ok": true, "pending_confirmation": "<id>"}` at
   once and delivers nothing. The tower asks you on your phone through `agent-tower confirm` ([confirm.md](confirm.md))
   with the exact answer text. After your passkey yes it delivers, as if you had clicked. A no, or 15 minutes
@@ -253,7 +255,10 @@ sign = "🤖"                            # how the board's agents start their co
   Deny, Mute) is the owner's tap, as for a ping rule's push.
 - An answer to a question or a patrol choice about prod, money, or one the agent marked `confirm`, is delivered only
   after your passkey yes on the phone ([above](#your-own-yes-for-prod-and-money)). Everything else the client answers
-  or presses counts as your click.
+  or presses is carried out like your click, but the agent is told who did it: `[answers #N] (from "<client>", the
+  user's chat bot over the Tower's MCP, not the user: no go of the user's for anything risky …)`, and a patrol run
+  reads "This was chosen by the user's chat bot … not by the user" instead of "This click is the user's go". After
+  your passkey yes it reads that you confirmed this exact text on your phone.
 - A standing rule the client sets stays marked unconfirmed for the agents until you confirm it, and no rule grants a
   prod go, a money go or a permission approval ([Standing rules](#standing-rules)).
 - `interrupt(to, reason)` is the one tool that stops work. It stops the current turn of a session and nothing more:

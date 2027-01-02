@@ -8,7 +8,8 @@ does not verify does nothing: the panel or focuson stays as it was. The tool ret
 `pending_confirmation`; a thread in the server waits for the phone.
 
 What needs it (`hits`): a question the agent asked with `confirm: true` (ask_user), or any text that names one of the
-words in config `[mcp_remote].confirm_words` (DEFAULT_WORDS), as a whole word, in any case.
+words in config `[mcp_remote].confirm_words` (DEFAULT_WORDS, also for an empty list), as a whole word of letters, in
+any case ("_" and digits end a word, so prod_deploy and deploy2prod count; product and paymentsheet don't).
 
 Which phone counts: every key registered with `agent-tower confirm add`, or only the fingerprints in
 `[mcp_remote].confirm_keys` when set. Trust assumption: registering a key needs a passkey made on a device, but an
@@ -34,7 +35,11 @@ from . import confirm
 log = logging.getLogger("agent_tower.owner_confirm")
 
 DEFAULT_WORDS = ("prod", "production", "live", "payment", "payments", "refund", "refunds", "payout", "payouts",
-                 "stripe", "money")
+                 "stripe", "money", "merge", "master", "release", "deploy", "delete", "send", "publish",
+                 # German
+                 "Produktion", "Prod", "Zahlung", "Zahlungen", "Auszahlung", "Rückerstattung", "Erstattung", "Geld",
+                 "Veröffentlichen", "löschen")
+LETTER = r"[^\W\d_]"   # a word is letters only: "_" and digits part words ("prod_deploy", "deploy2prod")
 WAIT_S = confirm.WAIT_S
 POLL_S = 1.0
 KEEP = 50   # finished confirmations kept for `state`
@@ -50,22 +55,24 @@ def _section(cfg) -> dict:
 
 def words(cfg) -> list[str]:
     """The words that make a step wait for the user's yes: config confirm_words (a list, or one comma-separated
-    string), else DEFAULT_WORDS."""
+    string), else DEFAULT_WORDS (also when the config's list is empty: an empty list must not switch the check off)."""
     given = _section(cfg).get("confirm_words")
     if isinstance(given, str):
         given = given.split(",")
     if not isinstance(given, list):
         return list(DEFAULT_WORDS)
-    return [w for w in (" ".join(str(x).split()) for x in given) if w]
+    return [w for w in (" ".join(str(x).split()) for x in given) if w] or list(DEFAULT_WORDS)
 
 
 def hits(texts, cfg=None, *, word_list: list[str] | None = None) -> list[str]:
-    """The confirm words found in `texts` (whole words, any case), in the order of the list."""
-    found = []
+    """The confirm words found in `texts` (whole words of letters, any case: "_" and digits part words), in the order
+    of the list, each once."""
+    found: list[str] = []
     joined = "\n".join(str(t or "") for t in texts)
     for w in word_list if word_list is not None else words(cfg):
         body = r"\s+".join(re.escape(part) for part in w.split())
-        if re.search(rf"(?<!\w){body}(?!\w)", joined, re.IGNORECASE):
+        if w.casefold() not in {x.casefold() for x in found} and \
+                re.search(rf"(?<!{LETTER}){body}(?!{LETTER})", joined, re.IGNORECASE):
             found.append(w)
     return found
 

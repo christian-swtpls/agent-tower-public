@@ -1663,7 +1663,9 @@ def _decision_line(d: dict) -> str:
         if d.get("kind") == "resolve" else \
         "took it on in a session of their own (while it is open, leave it to them)" if d.get("kind") == SESSION else \
         f"chose {d.get('label')!r} ({d.get('kind')})"
-    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}" + (
+    who = {BY_CHAT_BOT: "the user's chat bot (over the Tower's MCP, not the user: no go for anything risky)",
+           BY_PASSKEY: "the user (confirmed on their phone)"}.get(chooser(d.get("by")), "the user")
+    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: {who} {what}" + (
         f" on focuson {json.dumps(d.get('focuson', d.get('item')))} ({d.get('what', d.get('item_title', ''))})"
         if d.get("focuson", d.get("item")) else "")
     if d.get("instruction"):
@@ -1671,7 +1673,8 @@ def _decision_line(d: dict) -> str:
     if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP) and d.get("kind") != NUDGE:
         line += f" — their note: {d['text']}"
     if d.get("draft") and d.get("status") in ("pending", "queued"):
-        line += (" — the draft: «" + d["draft"] + "»" + (" (stage exactly this text, the user approved it)"
+        approved = "the chat bot picked it, send nothing" if chooser(d.get("by")) == BY_CHAT_BOT else "the user approved it"
+        line += (" — the draft: «" + d["draft"] + "»" + (f" (stage exactly this text, {approved})"
                                                          if d.get("kind") != NUDGE else ""))
     if d.get("yields") and not d.get("result"):
         line += f" — it yields a {d['yields']}: report url= a link where the user can inspect it"
@@ -2689,12 +2692,44 @@ def find_decision(home: Path, name: str, n: int) -> dict | None:
     return next((d for d in clean_decisions(read_state(home).get(name, {}).get("decisions")) if d["n"] == n), None)
 
 
+BY_PASSKEY = "passkey"    # a decision's `by` when the user confirmed its exact text on the phone (owner_confirm)
+BY_CHAT_BOT = "chat bot"  # a decision's `by` when the user's chat bot pressed it over the Tower's MCP
+
+
+def chooser(by) -> str:
+    """Who made a decision: "passkey" (the user confirmed the exact text on the phone), "chat bot", else "user"."""
+    by = str(by or "")
+    return BY_PASSKEY if by.startswith(BY_PASSKEY) else BY_CHAT_BOT if by.startswith(BY_CHAT_BOT) else "user"
+
+
+def _go_line(d: dict, what: str = "This click") -> str:
+    """Whose go a decision is, as the run reads it: a chat bot's press is no go of the user's for anything risky."""
+    who = chooser(d.get("by"))
+    if who == BY_CHAT_BOT:
+        return (f" This was chosen by the user's chat bot ({str(d['by'])[len(BY_CHAT_BOT):].strip() or 'a client'}) "
+                "over the Tower's MCP, not by the user: do exactly that, but it is no go of the user's for anything "
+                "risky (prod, money, deleting, merging, sending): ask the user for that.")
+    if who == BY_PASSKEY:
+        return " The user confirmed this exact text on their phone (passkey): it is their go for exactly that, nothing more."
+    return f" {what} is the user's go for exactly that, nothing more."
+
+
+def _draft_line(d: dict) -> str:
+    who = chooser(d.get("by"))
+    if who == BY_CHAT_BOT:
+        return " The user's chat bot picked this text, not the user: stage exactly it, word for word, and send nothing."
+    if who == BY_PASSKEY:
+        return " The user confirmed this text on their phone: stage exactly it, word for word, no rewording."
+    return " The user read and approved the text: stage exactly it, word for word, no rewording."
+
+
 def decision_message(name: str, d: dict, full: bool = False) -> str:
     """What is typed into the run's session: one line (a newline in an agent's input box can submit it). Too long, it
-    names the command that shows the whole decision."""
+    names the command that shows the whole decision. It says whose go it is (_go_line): the user's click, their
+    passkey yes, or only their chat bot's press."""
     if d.get("action") == FOLLOWUP:
         head = f"[follow-up #{d['n']} · {name}] "
-        tail = (" This is the user's go for exactly that, nothing more; a question gets an answer, not an action. When "
+        tail = (_go_line(d, "This").rstrip(".") + "; a question gets an answer, not an action. When "
                 f'it is done, report again with cron_jobs(action="report", name={json.dumps(name)}, …, url="<a link to '
                 'what you made or changed, e.g. the Slack thread with the draft, the PR; if there is one>").')
         text = " ".join((head + f"The user asks, with this job as context: {d.get('text', '')}" + tail).split())
@@ -2714,16 +2749,16 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
         return " ".join((head + body + " Read the current draft with: "
                          f"agent-tower cron decision {shlex.quote(name)} {d['n']}." + tail).split())
     head = f"[action #{d['n']} · {name}] "
+    writer = "the user's chat bot" if chooser(d.get("by")) == BY_CHAT_BOT else "the user"
     if d.get("action") == OTHER:
-        body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
+        body = f"On your suggested actions {writer} wrote instead: {d.get('text', '')}"
     else:
         body = f"You chose: {d.get('label')}." + (f" Instruction: {d['instruction']}" if d.get("instruction") else "") \
-            + (f" The user's note: {d['text']}" if d.get("text") else "") \
+            + (f" {writer[0].upper() + writer[1:]}'s note: {d['text']}" if d.get("text") else "") \
             + (f" It yields a {d['yields']}: your evidence must link to it (for a Slack draft: the permalink of the "
                "thread or channel it waits in)." if d.get("yields") else "") \
-            + (" The user read and approved the text: stage exactly it, word for word, no rewording." if d.get("draft")
-               else "")
-    tail = (" This click is the user's go for exactly that, nothing more. When it is done, report the evidence: "
+            + (_draft_line(d) if d.get("draft") else "")
+    tail = (_go_line(d) + " When it is done, report the evidence: "
             f'cron_jobs(action="report", name={json.dumps(name)}, decision={d["n"]}, status="ok" (or "fail" if it could '
             'not be done), message="<one line: what you did>", url="<where the user sees it: the thread holding the draft, the PR>", '
             'preview="<the text itself, if you wrote one>"), without focusons unless the picture changed.')
@@ -2731,7 +2766,8 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
     if d.get("draft"):   # its line breaks matter, and a newline typed into the input box would submit it
         if full:
             return text + "\n\nThe text to stage:\n" + d["draft"]
-        return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}, with a draft the user approved. Read "
+        return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}, with a draft "
+                          f"{'the chat bot picked' if writer != 'the user' else 'the user approved'}. Read "
                           f"it and the instruction with: agent-tower cron decision {shlex.quote(name)} {d['n']}"
                           + tail).split())
     if full or len(text) <= TYPED_MAX:

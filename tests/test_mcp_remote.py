@@ -139,7 +139,7 @@ def test_wait_for_reply_returns_the_reply_once_the_turn_ended(conn, cfg, client)
 
 
 def test_questions_and_drafts_wait_on_the_user_and_can_be_answered(conn, cfg, client, tower):
-    asked = questions.ask(conn, "s1", [{"title": "Deploy", "question": "Deploy now?",
+    asked = questions.ask(conn, "s1", [{"title": "Tidy", "question": "Tidy up now?",
                                         "options": [{"label": "Yes"}, {"label": "No"}]}])
     drafts.add(conn, OC, [{"title": "Reply to Jo", "to": "DM Jo", "text": "on it"}])
     waiting = call(client, cfg, "waiting_on_me")

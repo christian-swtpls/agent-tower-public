@@ -9,9 +9,10 @@ tab, set up and change patrols, move a board card to a column the tower allows, 
 push when it replies, asks or is blocked, push.set_watch, set standing rules, stop a working session's turn). It
 never kills, closes or approves anything: `interrupt` stops a turn as Esc would (OpenCode: its API), the agent and its
 tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt). What it writes into a
-tab, or on an issue, says it came from the chat bot, not the user (messages.REMOTE, board.move); so does every run of
-a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the user with a Pause
-button when it is added or changed. An answer or choice about prod, money or a decision the agent marked `confirm`
+tab, or on an issue, says it came from the chat bot, not the user (messages.REMOTE, board.move); so do the answers
+and patrol choices it sends (questions.sender_note, cron.decision_message: no go of the user's for anything risky)
+and every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the user
+with a Pause button when it is added or changed. An answer or choice about prod, money or a decision the agent marked `confirm`
 waits for the user's own passkey yes on their phone before it counts (owner_confirm.py); without that yes nothing is
 delivered.
 
@@ -654,6 +655,7 @@ def build(cfg):
         Only send what the user told you to answer. A list that needs the user's own yes (panel says
         needs_confirmation: prod, money, a product decision) is not sent yet: you get pending_confirmation, the user
         confirms the exact answers on their phone, and only then the agent gets them. Tell the user to confirm."""
+        client = _client.get()
         with conn() as c:
             s = questions.load(c, int(id))
             fit = questions.check(s, answers)
@@ -661,7 +663,7 @@ def build(cfg):
                 return fit
             why = _confirm_reasons(s, fit["answers"])
             if not why:
-                return questions.send(c, int(id), answers)
+                return questions.send(c, int(id), answers, by=f"{questions.BY_CHAT_BOT} {client}")
             name = _session_name(c, s["session_key"])
         text = f"Answer {name}'s questions #{id}: " + " · ".join(
             f"{n}. {q['title']}: {questions.answer_text(q, a)}"
@@ -669,7 +671,7 @@ def build(cfg):
 
         def deliver():
             with conn() as c2:
-                return questions.send(c2, int(id), answers)
+                return questions.send(c2, int(id), answers, by=f"{questions.BY_PASSKEY}, via {questions.BY_CHAT_BOT} {client}")
         return owner_confirm.ask(cfg, f"questions:{int(id)}", text, deliver) | {"why": why}
 
     def _confirm_reasons(s: dict, answers: list[dict]) -> list[str]:
@@ -700,14 +702,15 @@ def build(cfg):
         why = [f"mentions {w!r}" for w in owner_confirm.hits(
             [f.get("what"), f.get("why"), a.get("label"), a.get("instruction"), a.get("draft"), text], cfg)]
 
-        def press():
-            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=who)
+        def press(by: str = who):
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=by)
         if not why:
             return press()
         label = a.get("label") or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
         words = f"Press {label!r} on {f.get('what') or 'its own actions'!r} of patrol {patrol}" + (
             f": {text}" if text else "")
-        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words, press) | {"why": why}
+        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words,
+                                 lambda: press(f"{cron.BY_PASSKEY}, via {who}")) | {"why": why}
 
     @tool("act")
     def stage_draft(id: int, text: str | None = None, shorter: bool = False) -> dict:

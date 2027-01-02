@@ -381,7 +381,7 @@ MIGRATIONS: list[str] = [
         text TEXT NOT NULL,
         set_by TEXT NOT NULL,                   -- "chat bot <client>", "cli"
         set_at REAL NOT NULL,
-        confirmed_by TEXT,                      -- NULL: unconfirmed, else "passkey" | "tower control"
+        confirmed_by TEXT,                      -- NULL: unconfirmed, else "passkey"
         confirmed_at REAL,
         expires_at REAL,                        -- NULL: until ended
         active INTEGER NOT NULL DEFAULT 1,      -- 0: ended
@@ -393,6 +393,11 @@ MIGRATIONS: list[str] = [
         digest TEXT NOT NULL,                   -- of the list the session was last shown
         at REAL NOT NULL
     );
+    """,
+    # 25: who sent a question set's answers: NULL the user (the panel), "chat bot <client>" over the remote MCP,
+    # "passkey …" when the user confirmed the chat bot's answers on their phone (questions.message says which)
+    """
+    ALTER TABLE question_sets ADD COLUMN answered_by TEXT;
     """,
 ]
 
