@@ -18,6 +18,9 @@ it writes into a tab says it came from the chat bot, not the user (messages.REMO
 
 The client names itself with `?client=<name>` on the URL (or an X-Tower-Client header), which the log and the
 messages it writes show; else its User-Agent.
+
+A new tab opens where the user looks: an OpenCode tab in the web app while it is the start page (that app lists only
+the tabs it opened itself), else a tmux window in the tower's session; `where()` says where a session's tab is shown.
 """
 from __future__ import annotations
 
@@ -273,24 +276,29 @@ def build(cfg):
     def sessions() -> dict:
         """The agent sessions open in the tower's tabs: name (the tab's), key, agent (claude, codex, opencode), status
         (working, idle, waiting = needs the user, blocked, background), what it works on, what it waits for, project,
-        branch, seconds since it last did something. Use a name or key with the other tools."""
+        branch, seconds since it last did something, and where the user sees its tab (visible, view, link: a path on
+        the tower's own address; visible=false with a reason when the tower shows it in no tab). `tower` says which
+        tower answered. Use a name or key with the other tools."""
         with conn() as c:
             rows = {r["key"]: r for r in c.execute("SELECT * FROM agents WHERE kind='session' AND ended_at IS NULL")}
             objectives = {r["agent_key"]: r["current"] for r in c.execute("SELECT agent_key, current FROM objectives")}
             out = []
             for s in there(c):
                 r = rows.get(s["key"])
+                at = messages.pane_of(c, s["key"])
                 out.append(s | {k: v for k, v in {
                     "objective": objectives.get(s["key"]),
                     "task": r and r["current_task"], "waiting_for": r and (r["waiting_for"] or r["observed_wait"]),
-                    "last_prompt": r and _clip(r["last_prompt"] or "", 200)}.items() if v})
-        return {"ok": True, "sessions": out}
+                    "last_prompt": r and _clip(r["last_prompt"] or "", 200)}.items() if v}
+                    | (where(at[0]) if at else {"visible": False, "reason": "it is in no tab"}))
+        return {"ok": True, "tower": tower_info(cfg), "sessions": out}
 
     @tool("read")
     def session(to: str, screen: bool = False) -> dict:
         """One session in detail: its objective, task, next step, what it waits for, its last prompt and its last
         reply (what it said when its turn ended), open questions and drafts for the user. screen=true adds the last
-        lines of its tab's terminal (what the user would see there; an OpenCode tab shows its web page instead)."""
+        lines of its tab's terminal (what the user would see there; an OpenCode tab shows its web page instead).
+        Also where the user sees its tab (visible, view, link) and which tower answered (`tower`)."""
         with conn() as c:
             try:
                 s = find(c, to)
@@ -300,7 +308,9 @@ def build(cfg):
             o = c.execute("SELECT current, success_criteria FROM objectives WHERE agent_key=?", (s["key"],)).fetchone()
             q = questions.open_set(c, s["key"])
             d = drafts.open_drafts(c, s["key"])
-            at = messages.pane_of(c, s["key"]) if screen else None
+            pane = messages.pane_of(c, s["key"])
+            at = pane if screen and pane and not pane[0].startswith("web:") else None
+        s = s | (where(pane[0]) if pane else {"visible": False, "reason": "it is in no tab"}) | {"tower": tower_info(cfg)}
         out = s | {k: v for k, v in {
             "objective": o and o["current"], "success_criteria": o and o["success_criteria"],
             "task": r["current_task"], "next_action": r["next_action"], "progress": r["progress_summary"],
@@ -418,7 +428,9 @@ def build(cfg):
                 model: str | None = None) -> dict:
         """Open a new agent tab in the tower with `prompt` as its first prompt. agent: claude or opencode (default:
         the tower's default); folder: where it works (default ~/work, else home); name: the tab's name; model:
-        optional (e.g. sonnet). Returns the tab; its session shows in `sessions` once it has started."""
+        optional (e.g. sonnet). It opens where the user looks (an OpenCode tab in the web app while that is the start
+        page, else a tab in the terminal tower) and returns its link (a path on the tower's own address) to hand to the
+        user; its session shows in `sessions` once it has started."""
         return _new_tab(cfg, prompt, agent, folder, name, model)
 
     @tool("act")
@@ -524,9 +536,92 @@ def _patrols(cfg) -> list[dict]:
 
 
 TAB_NAME = re.compile(r"[^\w .,:+#@()'-]+")
+WEB_LINK_WAIT_S = 8     # how long new_tab waits for a terminal OpenCode tab's page (@web) before it answers without it
+HIDDEN_SESSIONS = ("_patrols", "_signins")   # tmux sessions the tower's page never lists (cron.PATROL_SESSION, sign-ins)
+MARK = "@remote_mcp"    # window option on a tab new_tab opened: the client that asked for it
 
 
-def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str | None, model: str | None) -> dict:
+def tower_info(cfg) -> dict:
+    """Which tower answers: its hostname, its public address (if any) and what its address opens (start page)."""
+    from . import web
+    return {"hostname": socket.gethostname(), "public_url": settings(Path(cfg.home)).get("public_url") or None,
+            "start_page": web.start_page()}
+
+
+def _web_app_up() -> bool:
+    """The web app is the start page and runs (it rewrites web-tabs.json while it does)."""
+    from . import web, web_tabs
+    return web.start_page() == "web" and bool((web_tabs._read().get("server") or {}).get("url"))
+
+
+def _terminal_link(session: str, window: str) -> str:
+    """The terminal tower's address for one tab (as a push's click-through), relative to the tower's address."""
+    from urllib.parse import quote
+
+    from . import web
+    return ("/?terminal&arg=" if web.start_page() == "web" else "/?arg=") + quote(session) + "#window=" + quote(window, safe="@")
+
+
+def where(pane: str) -> dict:
+    """Where the owner sees the tab of `pane`: {"visible", "view" (web app | terminal tower), "link"} or
+    {"visible": False, "reason"}. Links are relative to the tower's own address (the public one serves only /mcp)."""
+    from . import web, web_tabs
+    if web_tabs.is_web(pane):
+        page = web_tabs.page_for(pane[len(web_tabs.PREFIX):])
+        return {"visible": True, "view": "web app", "link": page} if page else \
+            {"visible": False, "reason": "its web app tab is gone (the web app is not running)"}
+    try:
+        line = _tmux("display-message", "-p", "-t", pane, "#{session_name}\t#{window_id}\t#{@web}").rstrip("\n")
+    except (subprocess.SubprocessError, OSError):
+        line = ""
+    parts = line.split("\t")
+    if len(parts) != 3 or not parts[1].startswith("@"):
+        return {"visible": False, "reason": "it has no tmux window (no tab to open)"}
+    session, window, page = parts[0].split("__", 1)[0], parts[1], parts[2]
+    if session in HIDDEN_SESSIONS or session.startswith("_"):
+        return {"visible": False, "reason": f"its window is in the tmux session {session}, which the tower's page does "
+                                            "not list (a patrol run: the user brings it in from the Patrols page)"}
+    out = {"visible": True, "view": "terminal tower", "link": page or _terminal_link(session, window), "window": window}
+    if web.start_page() == "web":
+        out["note"] = "the start page is the web app, which lists this tab only under Open…; the link opens it"
+    return out
+
+
+def _tab_session(cfg) -> str:
+    """The tmux session new tabs go into: $TOWER_SESSION, else the home pane's own (by $TMUX_PANE, so tmux never picks
+    the most recently used session, which may be _patrols), else main. A browser view (main__<id>) counts as its base."""
+    if os.environ.get("TOWER_SESSION"):
+        return os.environ["TOWER_SESSION"]
+    pane = os.environ.get("TMUX_PANE")
+    try:
+        name = _tmux("display-message", "-p", "-t", pane, "#{session_name}").strip() if pane else ""
+    except (subprocess.SubprocessError, OSError):
+        name = ""
+    name = name.split("__", 1)[0]
+    return name if name and name not in HIDDEN_SESSIONS and not name.startswith("_") else "main"
+
+
+def _web_app_new(folder: Path, prompt: str, title: str, model: str | None) -> str:
+    """A new tab in the web app, as its own New tab makes one (POST /web/api/new): its session id."""
+    import urllib.request
+
+    from . import cron, web
+    body = {"folder": str(folder), "prompt": prompt, "title": title}
+    if model:
+        body["model"] = model if "/" in model else f"{cron.OPENCODE_PROVIDER}/{model}"
+    req = urllib.request.Request(f"http://127.0.0.1:{web.PORT}{web.PREFIX}/api/new", data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=20) as answer:
+        data = json.loads(answer.read() or b"{}")
+    if not str(data.get("id") or "").startswith("ses_"):
+        raise OSError(data.get("error") or "the web app made no session")
+    return data["id"]
+
+
+def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str | None, model: str | None,
+             wait: float = WEB_LINK_WAIT_S) -> dict:
+    """Open the tab where the owner looks: an OpenCode tab in the web app while it is the start page (the web app lists
+    only the tabs it opened), else a tmux window in the tower's session, which the tab bar shows on its next poll."""
     from . import cron
     from .opencode2 import default_agent
     prompt = str(prompt or "").strip()
@@ -535,12 +630,23 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
     agent = agent or default_agent()
     if agent not in ("claude", "opencode"):
         return {"ok": False, "error": "agent is claude or opencode"}
-    where = Path(folder or "~/work").expanduser()
-    if not where.is_dir():
+    where_to = Path(folder or "~/work").expanduser()
+    if not where_to.is_dir():
         if folder:
             return {"ok": False, "error": f"no folder {folder}"}
-        where = Path.home()
+        where_to = Path.home()
     tab = " ".join(TAB_NAME.sub(" ", name or "chat bot").split())[:30] or "chat bot"
+    base = {"ok": True, "tab": tab, "agent": agent, "folder": str(where_to), "tower": tower_info(cfg)}
+    fallback = None
+    if agent == "opencode" and _web_app_up():
+        try:
+            key = _web_app_new(where_to, prompt, tab, model)
+            from . import web_tabs
+            return base | {"session": key, "visible": True, "view": "web app",
+                           "link": web_tabs.page_for(key) or f"/web/#tab={key}",
+                           "next": "It is a tab in the web app now; its session shows in `sessions` within a few seconds."}
+        except (OSError, ValueError) as error:   # urllib's errors are OSErrors
+            fallback = f"the web app could not open it ({error}), so it opened in the terminal tower"
     words = cron.prompt_arg(Path(cfg.home), "mcp-remote", prompt)
     if agent == "opencode":
         command = (f"{cron.OPENCODE_WEB}AGENT_TOWER_TITLE={shlex.quote(tab)} agent-tower opencode"
@@ -548,16 +654,39 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
     else:
         command = "claude" + (f" --model {shlex.quote(model)}" if model else "") + f" -n {shlex.quote(tab)} {words}"
     try:
-        session = os.environ.get("TOWER_SESSION") or _tmux("display-message", "-p", "#{session_name}").strip() or "main"
+        session = _tab_session(cfg)
         out = _tmux("new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", f"={session}:", "-n", tab,
-                    "-c", str(where)).strip()
+                    "-c", str(where_to)).strip()
         window, _, pane = out.partition("\t")
+        _tmux("set-option", "-w", "-t", window, MARK, _client.get())
         _tmux("send-keys", "-t", pane, "-l", command)
         _tmux("send-keys", "-t", pane, "Enter")
     except (subprocess.SubprocessError, OSError) as error:
         return {"ok": False, "error": f"the tab could not open: {error}"}
-    return {"ok": True, "tab": tab, "agent": agent, "folder": str(where), "window": window, "pane": pane,
-            "next": "Its session shows in `sessions` under this name within a few seconds."}
+    page = _wait_for_page(window, wait) if agent == "opencode" else ""
+    seen = where(pane)
+    out = base | {"window": window, "pane": pane, "session_tmux": session, **seen}
+    if page:
+        out["link"] = page
+    if agent == "claude" and _web_app_up():
+        out["note"] = "the web app shows OpenCode tabs only: this Claude tab is in the terminal tower (the link)"
+    if fallback:
+        out["note"] = fallback
+    out["next"] = "Its session shows in `sessions` under this name within a few seconds."
+    return out
+
+
+def _wait_for_page(window: str, wait: float, poll: float = 0.5) -> str:
+    """A terminal OpenCode tab's page (its window's @web, set once its server is up), or "" after `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            page = _tmux("show-options", "-wqv", "-t", window, "@web").strip()
+        except (subprocess.SubprocessError, OSError):
+            page = ""
+        if page or time.monotonic() >= deadline:
+            return page
+        time.sleep(poll)
 
 
 def _tmux(*args: str) -> str:
