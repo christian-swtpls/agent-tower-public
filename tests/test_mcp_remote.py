@@ -799,3 +799,120 @@ def test_session_history_is_a_short_timeline_with_a_summary(conn, cfg, client):
         "session started (startup)"]
     assert "working 1m00s" in out["summary"] and "longest idle 14m" in out["summary"]
     assert call(client, cfg, "session_history", {"to": "nobody"})["ok"] is False
+
+
+# ---------------------------------------------------------------- patrols (cron.py) written by the chat bot
+
+
+@pytest.fixture
+def patrol_pushes(monkeypatch):
+    from agent_tower import push
+    sent = []
+    monkeypatch.setattr(push, "notify", lambda conn, home, body, **kw: sent.append((body, kw)) or {"ok": True})
+    return sent
+
+
+def test_the_chat_bot_adds_edits_pauses_resumes_and_removes_a_patrol(cfg, client, patrol_pushes):
+    from agent_tower import cron
+    out = call(client, cfg, "patrol_add", {"name": "overseer watch", "when": "*/5 * * * *",
+                                           "prompt": "Check the overseer.\nNudge it if it idles.", "agent": "claude"})
+    assert out["ok"] and out["job"]["created_by"] == "Claude Desktop" and out["job"]["mode"] == "open"
+    [raw] = cron.read_raw()
+    assert raw["created_by"] == "Claude Desktop" and "edited_by" not in raw
+    [(body, kw)] = patrol_pushes
+    assert body == "Claude Desktop added patrol 'overseer watch', every 5 min: Check the overseer."
+    assert kw["force"] and kw["actions"] == [["patrol-pause", "Pause it"]] and json.loads(kw["about"]) == {
+        "patrol": "overseer watch"}
+    again = call(client, cfg, "patrol_add", {"name": "overseer watch", "when": "0 8 * * *", "prompt": "x"})
+    assert not again["ok"] and "patrol_edit" in again["error"]
+
+    out = call(client, cfg, "patrol_edit", {"name": "overseer watch", "when": "*/10 * * * *"}, who="Cursor")
+    assert out["ok"] and out["job"]["when"] == "*/10 * * * *" and out["job"]["prompt"].startswith("Check the overseer")
+    [raw] = cron.read_raw()
+    assert (raw["created_by"], raw["edited_by"]) == ("Claude Desktop", "Cursor")
+    assert patrol_pushes[-1][0].startswith("Cursor changed patrol 'overseer watch', every 10 min")
+    [listed] = call(client, cfg, "patrols")["patrols"]
+    assert (listed["created_by"], listed["edited_by"]) == ("Claude Desktop", "Cursor")
+
+    assert call(client, cfg, "patrol_pause", {"name": "overseer watch"})["paused"] is True
+    assert cron.load_jobs()[0][0].paused
+    assert call(client, cfg, "patrol_resume", {"name": "overseer watch"})["paused"] is False
+    assert not cron.load_jobs()[0][0].paused
+    assert call(client, cfg, "patrol_remove", {"name": "overseer watch"})["ok"]
+    assert cron.read_raw() == []
+    assert not call(client, cfg, "patrol_edit", {"name": "overseer watch", "prompt": "y"})["ok"]
+
+
+@pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,"])
+def test_a_remote_patrol_runs_at_most_every_5_minutes(cfg, client, patrol_pushes, when):
+    from agent_tower import cron
+    out = call(client, cfg, "patrol_add", {"name": "busy", "when": when, "prompt": "check"})
+    assert out["ok"] is False and cron.read_raw() == [] and patrol_pushes == []
+
+
+def test_the_5_minute_limit_also_holds_for_edits(cfg, client, patrol_pushes):
+    from agent_tower import cron
+    cron.add_job("mine", "* * * * *", "the user's own", folder="~")
+    out = call(client, cfg, "patrol_edit", {"name": "mine", "prompt": "rewritten"})
+    assert not out["ok"] and "5 minutes" in out["error"] and cron.read_raw()[0]["prompt"] == "the user's own"
+    assert call(client, cfg, "patrol_add", {"name": "ok", "when": "*/5 8-18 * * 1-5", "prompt": "check"})["ok"]
+    assert call(client, cfg, "patrol_add", {"name": "hourly", "when": "0 * * * *", "prompt": "check"})["ok"]
+
+
+def test_read_mode_refuses_every_patrol_change(cfg, client, patrol_pushes):
+    from agent_tower import cron
+    cron.add_job("mine", "0 8 * * *", "the user's own", folder="~")
+    mcp_remote.set_mode(cfg.home, "read")
+    for tool, args in (("patrol_add", {"name": "x", "when": "0 9 * * *", "prompt": "p"}),
+                       ("patrol_edit", {"name": "mine", "prompt": "p"}), ("patrol_pause", {"name": "mine"}),
+                       ("patrol_resume", {"name": "mine"}), ("patrol_remove", {"name": "mine"})):
+        assert "read-only" in call(client, cfg, tool, args)["error"]
+    [raw] = cron.read_raw()
+    assert raw == {"name": "mine", "when": "0 8 * * *", "mode": "open", "folder": "~", "prompt": "the user's own"} \
+        and patrol_pushes == []
+    assert call(client, cfg, "patrol_runs", {"name": "mine"}) == {"ok": True, "name": "mine", "runs": []}
+
+
+def test_every_run_of_a_remote_patrol_carries_the_marker(cfg, client, patrol_pushes, tmp_path):
+    from test_cron import FakeTmux
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "*/15 * * * *", "prompt": "Check it.",
+                                     "agent": "claude", "folder": str(tmp_path)})
+    [job] = cron.load_jobs()[0]
+    tmux = FakeTmux()
+    assert cron.Runner(cfg.home, cfg.db, tmux).run(job, now=1000.0).startswith("started")
+    [command] = tmux.typed()
+    text = open(command.split("cat ")[1].split(";")[0].strip("'")).read()
+    first, rest = text.split("\n\n", 1)
+    assert first.startswith('[patrol written by "Claude Desktop", the user\'s chat bot over the Tower\'s MCP, not the '
+                            "user; ") and first.endswith("]")
+    assert rest == cron.fresh_prompt("watch", "Check it.", {}) and cron.unmarked(text) == rest
+    # an edit in Tower control (save_job) or by an agent (add_job) keeps the mark
+    cron.save_job({"old_name": "watch", "name": "watch", "when": "*/15 * * * *", "prompt": "Check it twice.",
+                   "mode": "open", "folder": str(tmp_path)})
+    [job] = cron.load_jobs()[0]
+    assert job.created_by == "Claude Desktop" and cron.remote_marker(job) == first
+    # a resumed job types one line: the marker leads it too
+    resumed, _ = cron.validate({"name": "r", "when": "0 8 * * *", "prompt": "go", "mode": "resume",
+                                "session": "e97b9fa8-df86-4180-9eb2-23706fd7528d", "edited_by": "Cursor"}, 1)
+    assert cron.Runner._resume_prompt(resumed, {}, "scheduled").startswith('[patrol written by "Cursor"')
+    # a job nobody remote wrote gets none
+    plain, _ = cron.validate({"name": "p", "when": "0 8 * * *", "prompt": "go"}, 1)
+    assert cron.marked(plain, "x") == "x"
+
+
+def test_patrol_runs_gives_the_reports_and_cost(conn, cfg, client, patrol_pushes):
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "0 * * * *", "prompt": "Check it."})
+    cron.record_run(cfg.home, "watch", 1000.0, session="sess-a", result="started",
+                    report={"status": "warn", "message": "1 waits on you", "summary": "looked at 3", "at": 1100.0})
+    cron.record_run(cfg.home, "watch", 2000.0, session="sess-b", result="started")
+    conn.execute("INSERT INTO token_usage(tool, session_id, agent_id, hour, model, replies, input, cache_write, "
+                 "cache_write_1h, cache_read, output, thinking) VALUES ('claude', 'sess-a', '', 0, "
+                 "'claude-sonnet-4-6', 1, 1000000, 0, 0, 0, 0, 0)")
+    out = call(client, cfg, "patrol_runs", {"name": "watch", "n": 5})
+    newest, oldest = out["runs"]
+    assert newest["at"] == 2000.0 and "report" not in newest and "cost_usd" not in newest
+    assert oldest["report"] == {"status": "warn", "message": "1 waits on you", "summary": "looked at 3"}
+    assert oldest["cost_usd"] > 0
+    assert not call(client, cfg, "patrol_runs", {"name": "nope"})["ok"]

@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `patrol_runs` (the last runs' reports and cost), `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -159,6 +159,9 @@ Two lines a turn while they fit in 55, else one, else the newest. It is built fr
 agent's MCP reports), `question_sets` and `blockers`. Claude, Codex and OpenCode give the same timeline: OpenCode's
 plugin sends the same turn, tool and permission events (`docs/opencode.md`).
 
+Patrols the client adds are `open` jobs (a fresh session per run) in `jobs.toml`; `resume` jobs load a whole
+conversation at every run, too costly to hand out. `patrol_add` refuses a name that exists (`patrol_edit` changes one).
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -174,6 +177,13 @@ plugin sends the same turn, tool and permission events (`docs/opencode.md`).
 - What the client writes into a tab starts `[message #N from "<client>", the user's chat bot over the Tower's MCP,
   not the user; …]`. Agents don't take it as your approval, and the Tower doesn't count it as your turn.
 - A failed message tells no tab; the client sees it in `recent_messages` and `changes`.
+- A patrol the client adds or edits keeps `created_by` / `edited_by` = the client in `jobs.toml` (Tower control →
+  Cron shows it), and every run of it starts `[patrol written by "<client>", the user's chat bot over the Tower's MCP,
+  not the user; …]` (`cron.remote_marker`), so a run never takes the task as your go for anything risky. The mark
+  stays when the job is edited later in Tower control or by an agent; only editing `jobs.toml` by hand removes it.
+- Every add or edit pushes you its schedule and the first line of its prompt, with a **Pause it** button (sent even
+  when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`, the shortest
+  gap between its runs over the next days).
 - There's no tool to kill, close or approve anything (permission prompts, confirmations).
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A watch only sends a push to the owner's devices and writes nothing into the tab. What its push offers (Allow,

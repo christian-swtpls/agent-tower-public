@@ -4,9 +4,11 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 `agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
 (the sessions, a session's recent timeline (history.py), what waits on the user, patrols) and a few of the user's
-actions (write to a tab, answer its questions, stage its drafts, open a tab, push a notification, watch a tab: one
-push when it replies, asks or is blocked, push.set_watch). It never kills, closes or approves anything, and what it
-writes into a tab says it came from the chat bot, not the user (messages.REMOTE).
+actions (write to a tab, answer its questions, stage its drafts, open a tab, set up and change patrols, push a
+notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch). It never kills, closes or
+approves anything, and what it writes into a tab says it came from the chat bot, not the user (messages.REMOTE); so
+does every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the
+user with a Pause button when it is added or changed.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -60,6 +62,8 @@ WAIT_RECENT_S = 3600   # wait_for_any with no list: the sessions this client wro
 POLL_S = 2
 SCREEN_LINES = 60
 TEXT_CLIP = 4000
+PATROL_MIN_GAP_S = 300   # a patrol a chat bot writes runs at most every 5 min: every run costs tokens like a session
+RUNS_SHOWN = 20
 
 _client: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_remote_client", default="chat bot")
 
@@ -560,6 +564,123 @@ def build(cfg):
         return _new_tab(cfg, prompt, agent, folder, name, model)
 
     @tool("act")
+    def patrol_add(name: str, when: str, prompt: str, agent: str | None = None, model: str | None = None,
+                   folder: str | None = None) -> dict:
+        """Add a patrol: an agent run on a schedule, each run a fresh session that gets `prompt` as its task and
+        reports what needs the user (see `patrols`). when: cron in the tower's local time ("minute hour day-of-month
+        month day-of-week", e.g. "*/10 8-20 * * 1-5"), at most every 5 minutes; agent: claude or opencode (default:
+        the tower's default); model: optional (e.g. sonnet); folder: where it runs (default ~). Every run costs
+        tokens like a normal session: only add what the user asked for. Each run is told the task came from you,
+        not the user, and the user gets a push with a Pause button."""
+        from . import cron
+        client = _client.get()
+        if not isinstance(name, str) or not cron.NAME.match(name):
+            return {"ok": False, "error": "name must be 1-40 letters, digits, spaces, _ . -"}
+        if any(isinstance(r, dict) and r.get("name") == name for r in cron.read_raw()):
+            return {"ok": False, "error": f"a patrol named {name!r} exists already: change it with patrol_edit"}
+        too_often = _too_often(when)
+        if too_often:
+            return {"ok": False, "error": too_often}
+        if agent is not None and agent not in cron.JOB_AGENTS:
+            return {"ok": False, "error": f"agent is {' or '.join(cron.JOB_AGENTS)}"}
+        out = cron.add_job(name, when, prompt, mode="open", folder=folder or "~", model=model or None, agent=agent,
+                           created_by=client)
+        if out.get("ok"):
+            _patrol_push(client, name, False, out["job"])
+        return out
+
+    @tool("act")
+    def patrol_edit(name: str, when: str | None = None, prompt: str | None = None, model: str | None = None) -> dict:
+        """Change a patrol's schedule (when, at most every 5 minutes), task (prompt) or model ("default" for the
+        tower's default); what is left out stays. Its runs are told from then on that you changed it, and the user
+        gets a push with a Pause button."""
+        from . import cron
+        client = _client.get()
+        before = next((r for r in cron.read_raw() if isinstance(r, dict) and r.get("name") == name), None)
+        if before is None:
+            return {"ok": False, "error": f"no patrol named {name!r}"}
+        if when is None and prompt is None and model is None:
+            return {"ok": False, "error": "nothing to change: pass when, prompt or model"}
+        too_often = _too_often(when if when is not None else before.get("when", ""))
+        if too_often:
+            return {"ok": False, "error": too_often}
+        if model is None:
+            model = before.get("model")
+        out = cron.add_job(name, when if when is not None else before.get("when", ""),
+                           prompt if prompt is not None else before.get("prompt", ""), mode=before.get("mode"),
+                           folder=before.get("folder"), session=before.get("session"),
+                           paused=bool(before.get("paused")), model=None if model in (None, "", "default") else model,
+                           actions=before.get("actions"), free_actions=before.get("free_actions"),
+                           notify=before.get("notify"), focusons=before.get("focusons"),
+                           agent=before.get("agent") or "claude", edited_by=client)
+        if out.get("ok"):
+            _patrol_push(client, name, True, out["job"])
+        return out
+
+    @tool("act")
+    def patrol_pause(name: str) -> dict:
+        """Pause a patrol: it doesn't run until patrol_resume."""
+        from . import cron
+        return cron.pause_job(name, True)
+
+    @tool("act")
+    def patrol_resume(name: str) -> dict:
+        """Let a paused patrol run on its schedule again."""
+        from . import cron
+        return cron.pause_job(name, False)
+
+    @tool("act")
+    def patrol_remove(name: str) -> dict:
+        """Remove a patrol, with its notes and open focusons. Only when the user said so; patrol_pause keeps it."""
+        from . import cron
+        return cron.remove_job(name, home=home)
+
+    @tool("read")
+    def patrol_runs(name: str, n: int = 5) -> dict:
+        """A patrol's last n runs (at most 20), newest first: when, what happened, its report (status, message,
+        summary) and what the run cost at API list prices where the tower counted its tokens."""
+        from . import cron, tokens
+        if not any(j.name == name for j in cron.load_jobs()[0]):
+            return {"ok": False, "error": f"no patrol named {name!r}"}
+        runs = list(reversed(cron.clean_runs((cron.read_state(home).get(name) or {}).get("runs"))))
+        runs = runs[:max(1, min(int(n), RUNS_SHOWN))]
+        with conn() as c:
+            used = tokens.by_session(c, {r["session"] for r in runs if r.get("session")})
+        out = []
+        for r in runs:
+            rep = cron.clean_report(r.get("report")) or {}
+            total = used.get(r.get("session"))
+            out.append({k: v for k, v in {
+                "at": r["at"], "result": r.get("result"), "session": r.get("session"),
+                "report": rep and {k: rep.get(k) for k in ("status", "message", "summary") if rep.get(k)},
+                "cost_usd": round(tokens.usd(total), 4) if total else None,
+                "unpriced_tokens": total and total.get("unpriced") or None}.items() if v not in (None, {}, "")})
+        return {"ok": True, "name": name, "runs": out}
+
+    def _too_often(when: str) -> str | None:
+        from . import cron
+        try:
+            gap = cron.shortest_gap_s(when or "")
+        except cron.CronError as error:
+            return f"when {error}"
+        if gap is not None and gap < PATROL_MIN_GAP_S:
+            return (f"{when!r} runs every {int(gap // 60) or 1} min at times: a patrol you write runs at most every "
+                    f"{PATROL_MIN_GAP_S // 60} minutes (e.g. */5), since every run costs tokens like a session")
+        return None
+
+    def _patrol_push(client: str, name: str, edited: bool, job: dict) -> None:
+        from . import cron, push
+        try:
+            text = cron.when_text(cron.parse(job.get("when", "")))
+        except cron.CronError:
+            text = job.get("when", "")
+        try:
+            with conn() as c:
+                push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""))
+        except Exception:   # noqa: BLE001  the patrol is written; a failed push must not hide that
+            log.exception("patrol push failed")
+
+    @tool("act")
     def notify(message: str, title: str | None = None) -> dict:
         """Push a notification to the user's phone and browsers (the tower's notification devices)."""
         from . import push
@@ -848,6 +969,7 @@ def _patrols(cfg) -> list[dict]:
         report = j.get("report") or {}
         out.append({k: v for k, v in {
             "name": j.get("name"), "when": j.get("when"), "paused": j.get("paused"), "next": j.get("next_run"),
+            "created_by": j.get("created_by"), "edited_by": j.get("edited_by"),
             "report": report and {"status": report.get("status"), "message": report.get("message"), "at": report.get("at")},
             "focusons": [{"id": f.get("id"), "what": f.get("what"), "by": f.get("by"), "url": f.get("url")}
                          for f in j.get("focusons") or []]}.items() if v not in (None, [], {})})

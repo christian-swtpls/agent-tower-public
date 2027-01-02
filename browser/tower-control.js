@@ -1757,6 +1757,8 @@
           : h('span', {}, 'resumes ', h('code', {}, job.session_title || job.session?.slice(0, 8)), ' ',
             job.session ? sessionLink(job.session, 'open session', job) : null)),
         h('dt', {}, 'Model'), h('dd', {}, job.model ? h('code', {}, job.model) : 'default'),
+        job.created_by || job.edited_by ? [h('dt', {}, 'Written by'), h('dd', { title: 'over the Tower\'s MCP: every run is told its task is not the user\'s' },
+          [job.created_by && `${job.created_by} (chat bot)`, job.edited_by && `changed by ${job.edited_by}`].filter(Boolean).join(' · '))] : null,
         job.action_types?.length ? [h('dt', {}, 'Actions'), h('dd', {}, h('span', { class: 'tc-types' },
           job.action_types.map(t => h('span', { class: 'tc-type', title: [t.instruction, t.hint].filter(Boolean).join('\n') },
             t.label, h('span', { class: 'tc-muted' }, ` ${t.kind}${t.yields ? ' → ' + t.yields : ''}`)))),

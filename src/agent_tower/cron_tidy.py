@@ -73,7 +73,7 @@ def taken_over(conn: sqlite3.Connection, key: str) -> bool:
     for row in conn.execute("SELECT payload FROM events WHERE agent_key=? AND event_type='UserPromptSubmit'"
                             " ORDER BY id DESC", (key,)):
         try:
-            prompt = str(json.loads(row["payload"]).get("prompt") or "").lstrip()
+            prompt = cron.unmarked(str(json.loads(row["payload"]).get("prompt") or "").lstrip())
         except (TypeError, ValueError, AttributeError):
             return True
         if prompt and not prompt.startswith(SYNTHETIC_PROMPT_PREFIXES):
