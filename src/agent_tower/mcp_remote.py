@@ -8,13 +8,15 @@ few of the user's actions (write to a tab, answer its questions, press a patrol'
 tab, set up and change patrols, move a board card to a column the tower allows, push a notification, watch a tab: one
 push when it replies, asks or is blocked, push.set_watch, set standing rules, stop a working session's turn). It
 never kills, closes or approves anything: `interrupt` stops a turn as Esc would (OpenCode: its API), the agent and its
-tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt). What it writes into a
-tab, or on an issue, says it came from the chat bot, not the user (messages.REMOTE, board.move); so do the answers
-and patrol choices it sends (questions.sender_note, cron.decision_message: no go of the user's for anything risky)
-and every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the user
-with a Pause button when it is added or changed. An answer or choice about prod, money or a decision the agent marked `confirm`
-waits for the user's own passkey yes on their phone before it counts (owner_confirm.py); without that yes nothing is
-delivered.
+tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt) or a permission prompt
+shows. What it writes into a tab (a new tab's first prompt too), or on an issue, says it came from the chat bot, not
+the user (messages.REMOTE, board.move); so do the answers and patrol choices it sends (questions.sender_note,
+cron.decision_message: no go of the user's for anything risky) and every run of a patrol it wrote
+(cron.remote_marker), which runs at most every 5 minutes and is pushed to the user with a Pause button when it is
+added, changed or resumed (it resumes only what a chat bot paused). An answer or choice about prod, money or a
+decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
+(owner_confirm.py); without that yes nothing is delivered, and a patrol choice whose action changed meanwhile is not
+pressed.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
