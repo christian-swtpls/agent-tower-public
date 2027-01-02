@@ -39,9 +39,10 @@ body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-le
 /* The working pulse, for the dots here and the tab strip's (window-bar.css): the one file the terminal tower (inlined by
    window_bar.py) and the web app (web_app/shell.html, without window-bar.css) both load. */
 @keyframes phone-tab-working-pulse { 50% { opacity: .35; transform: scale(.7); } }
-/* Only background work runs on (a shell, subagent or Dagu run after the turn, web app): fainter and slower. */
-.pb-dot[data-state="background"] { background: #7fb3ff; opacity: .45; animation: phone-tab-background-pulse 2.8s ease-in-out infinite; }
-@keyframes phone-tab-background-pulse { 50% { opacity: .15; } }
+/* Only background work runs on (a shell, subagent or Dagu run after the turn, web app): the same blue, slower and
+   without the shrink, so it reads as "still running" (at .45 -> .15 opacity it looked like the grey idle dot). */
+.pb-dot[data-state="background"] { background: #7fb3ff; animation: phone-tab-background-pulse 2.8s ease-in-out infinite; }
+@keyframes phone-tab-background-pulse { 50% { opacity: .3; } }
 /* A turn that only waits on a sleeping or lock-waiting command (web_app/waiting.mjs): a still ring, no pulse. */
 .pb-dot[data-state="waiting"] { background: transparent; box-shadow: inset 0 0 0 2px #7fb3ff; }
 .pb-dot[data-state="needs"] { background: #f5d547; }
