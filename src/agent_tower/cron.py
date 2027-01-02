@@ -449,22 +449,30 @@ def unmarked(prompt: str) -> str:
     return prompt.split(REMOTE_MARK_END, 1)[1].lstrip()
 
 
-def shortest_gap_s(expr: str, now: datetime | None = None, runs: int = 2000, days: int = 8) -> float | None:
-    """The shortest time between two runs of a schedule over its next `runs` runs (at most `days`), in seconds; None
-    if it runs at most once in that time. How often a remote patrol may run is checked with it."""
+GAP_DAYS = 366 * 8 + 2   # consecutive matching days repeat within this (leap years, weekdays)
+
+
+def shortest_gap_s(expr: str, now: datetime | None = None) -> float | None:
+    """The shortest time between two runs of a schedule, in seconds; None only if it runs at most once a day (or
+    never). How often a remote patrol may run is checked with it. The gap comes from the minute and hour fields (the
+    day fields can't make it shorter than a day), so a far-off date ("* * 20 * *") can't hide a run every minute;
+    the one across midnight counts when two days in a row match."""
     s = parse(expr)
-    at = now or datetime.now()
-    end = at + timedelta(days=days)
-    prev, gap = None, None
-    for _ in range(runs):
-        at = s.next_after(at)
-        if at is None or at > end:
+    times = sorted(h * 60 + m for h in s.hours for m in s.minutes)
+    day = (now or datetime.now()).date()
+    ever = consecutive = prev = False
+    for _ in range(GAP_DAYS):
+        ok = s.day_ok(day)
+        ever, consecutive, prev = ever or ok, consecutive or (ok and prev), ok
+        if consecutive:
             break
-        if prev is not None:
-            d = (at - prev).total_seconds()
-            gap = d if gap is None else min(gap, d)
-        prev = at
-    return gap
+        day += timedelta(days=1)
+    if not ever:
+        return None
+    gaps = [(b - a) * 60.0 for a, b in zip(times, times[1:])]
+    if consecutive and len(times) > 1:
+        gaps.append((times[0] + 1440 - times[-1]) * 60.0)
+    return min(gaps) if gaps else None
 
 
 ACTION_TYPE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")

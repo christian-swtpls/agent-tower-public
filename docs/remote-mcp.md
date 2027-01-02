@@ -240,8 +240,9 @@ sign = "🤖"                            # how the board's agents start their co
   not the user; …]` (`cron.remote_marker`), so a run never takes the task as your go for anything risky. The mark
   stays when the job is edited later in Tower control or by an agent; only editing `jobs.toml` by hand removes it.
 - Every add or edit pushes you its schedule and the first line of its prompt, with a **Pause it** button (sent even
-  when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`, the shortest
-  gap between its runs over the next days).
+  when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`; the shortest
+  gap comes from its minute and hour fields, plus the one across midnight when two days in a row match, so a far-off
+  date such as `* * 20 * *` is refused like `* * * * *`).
 - `card_move` moves a card only to a column in `[issues].movable` (none by default, so moving is off until a tower
   lists its columns); any other column is refused with the allowed ones named. Its optional comment starts with the
   board's `sign` and ends saying the client moved the card on the user's word. It never adds, closes or edits issues.

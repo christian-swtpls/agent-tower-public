@@ -58,6 +58,15 @@ def test_next_run_month_and_day_edges():
     assert cron.parse("*/5 * * * *").next_after(datetime(2026, 12, 13, 10, 58)) == datetime(2026, 12, 13, 11, 0)
 
 
+@pytest.mark.parametrize("expr, gap", [
+    ("* * 20 * *", 60), ("* * 1 1 *", 60), ("* * 29 2 *", 60), ("*/5 * * * *", 300), ("0 * * * *", 3600),
+    ("0,59 0,23 * * *", 60),           # 23:59 then 00:00 the next day
+    ("0,59 0,23 1 * *", 59 * 60),      # one day a month: no run across midnight
+    ("0 8,20 * * 1-5", 12 * 3600), ("0 8 * * *", None), ("0 8 1 1 *", None), ("* * 30 2 *", None)])
+def test_the_shortest_gap_ignores_how_far_off_the_day_is(expr, gap):
+    assert cron.shortest_gap_s(expr, datetime(2027, 1, 2, 12, 0)) == gap
+
+
 # ------------------------------------------------------------------ jobs.toml ----
 
 def test_a_bad_entry_is_reported_and_the_others_still_load(tmp_path):

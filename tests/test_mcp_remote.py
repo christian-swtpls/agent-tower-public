@@ -843,7 +843,8 @@ def test_the_chat_bot_adds_edits_pauses_resumes_and_removes_a_patrol(cfg, client
     assert not call(client, cfg, "patrol_edit", {"name": "overseer watch", "prompt": "y"})["ok"]
 
 
-@pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,"])
+@pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,",
+                                  "* * 20 * *", "* * 1 1 *", "* * 29 2 *", "0,59 0,23 * * *"])
 def test_a_remote_patrol_runs_at_most_every_5_minutes(cfg, client, patrol_pushes, when):
     from agent_tower import cron
     out = call(client, cfg, "patrol_add", {"name": "busy", "when": when, "prompt": "check"})
