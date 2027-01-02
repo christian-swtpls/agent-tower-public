@@ -99,7 +99,9 @@ minutes. A cursor it can't read counts as none, and the answer says so (`note`).
 when older ones were cut. It stores nothing: it reads `events` (the hooks' `Stop`, `Notification`,
 `PermissionRequest`, `SessionStart`, `SessionEnd` and the agents' blocker reports), `question_sets`,
 `message_drafts`, `session_messages` and the patrols' state. The cursor is opaque to the client (`c1.` and base64 of
-the largest ids seen, the time, this client's still-queued messages and short hashes of the open focusons).
+the largest ids seen, the time, the newest answer and delivery times its snapshot held, this client's still-queued
+messages and short hashes of the open focusons). Answers and deliveries are found past those times, not past the
+cursor's own time, so one that commits just after the cursor with an older time is still reported.
 
 `sessions` and `session` say which tower answered (`tower`: hostname, public address, start page) and where the user
 sees each tab: `visible`, `view` (`web app` or `terminal tower`) and `link`, a path on the tower's own address (the
@@ -226,7 +228,9 @@ loses.
 **The board** (`board.py`): `board`, `issue` and `card_move` read the GitHub project the hover cards use, with `gh`
 under the tower's account, and the same config (`[issues]` in `~/.config/agent-tower/config.toml`, see
 `browser/issue_info.py`), ref rule (a bare `#812` is never a ref) and 60 s cache. `board` and `issue` are one GraphQL
-query each; `board` filters with the project's own search (`status:"…" repo:…`), up to 100 cards.
+query each; `board` filters with the project's own search (`status:"…" repo:…`), up to 100 cards. `issue` reads
+only the tower's own repos (`[issues].repos`, or any repo of the board's owner), so the tower's gh account can't be
+used to read someone else's.
 
 ```toml
 [issues]

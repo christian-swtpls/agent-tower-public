@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import logging
 import os
@@ -578,7 +579,13 @@ def set_watch(conn, session_key: str, on: list[str], client: str, *, hours: floa
     bad = [w for w in on if w not in WATCH_ON]
     if bad:
         raise ValueError(f"on is some of {', '.join(WATCH_ON)}")
-    hours = min(max(float(hours), 0.05), WATCH_MAX_H)
+    try:
+        hours = float(hours)
+    except (TypeError, ValueError):
+        hours = 24.0
+    if not math.isfinite(hours):   # NaN would store a watch that never ends (NaN compares false)
+        hours = 24.0
+    hours = min(max(hours, 0.05), WATCH_MAX_H)
     if not on:
         conn.execute("DELETE FROM push_watches WHERE session_key=? AND client=?", (session_key, client))
     for word in dict.fromkeys(on):

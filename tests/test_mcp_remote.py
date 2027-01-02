@@ -593,6 +593,19 @@ def test_changes_covers_every_kind(conn, cfg, client, monkeypatch):
     assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
 
 
+def test_changes_keeps_an_answer_and_a_delivery_that_committed_late(conn, cfg, client):
+    q = questions.ask(conn, "s1", [{"title": "Box", "question": "Which box?", "options": [{"label": "test3"}]}])
+    call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    before = time.time() - 2   # the writers took their time before the cursor was made ...
+    cur = call(client, cfg, "changes")["cursor"]
+    # ... and committed after it
+    conn.execute("UPDATE question_sets SET state='answered', answers='[]', answered_at=? WHERE id=?", (before, q["id"]))
+    conn.execute("UPDATE session_messages SET state='delivered', delivered_at=?", (before,))
+    out = call(client, cfg, "changes", {"since": cur})
+    assert sorted(kinds(out)) == [("planner", "message_delivered"), ("planner", "question_answered")]
+    assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
+
+
 def test_changes_stays_small(conn, cfg, client):
     start = call(client, cfg, "changes")["cursor"]
     for i in range(70):
@@ -722,6 +735,13 @@ def test_a_muted_session_gets_no_watch_push_and_the_watch_is_used_up(conn, cfg, 
     assert "less than 60s" in push.fire_watches(conn, cfg.home, "s1", "done", post=svc,
                                                now=t + 20)["results"][0]["reason"]
     assert len(svc.sent) == 1
+
+
+@pytest.mark.parametrize("hours", [float("nan"), float("inf"), "soon"])
+def test_a_watch_for_no_number_of_hours_lasts_24(conn, tower, hours):
+    from agent_tower import push
+    [w] = push.set_watch(conn, "s1", ["reply"], "Claude Desktop", hours=hours, now=1000.0)
+    assert w["expires_in_h"] == 24.0
 
 
 # ---------------------------------------------------------------- waits: wait_for_any, the cap, what a session does

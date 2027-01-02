@@ -1015,8 +1015,9 @@ def _auth(cfg) -> dict:
 #
 # The cursor is opaque to the client: "c1." + base64url of {"e": events.id, "m": session_messages.id,
 # "q": question_sets.id, "d": message_drafts.id, "t": when it was made, "p": this client's messages still queued then,
-# "f": short hashes of the open focusons}. Rows that only ever get added are found by id; answers and deliveries by
-# their time; failures (which have no time) by "p"; a focuson that is new or reworded by its hash.
+# "a"/"l": the newest answered_at / delivered_at its snapshot held, "f": short hashes of the open focusons}. Rows that
+# only ever get added are found by id; answers and deliveries by their time past "a"/"l" (not "t": a late commit may
+# carry an older time); failures (which have no time) by "p"; a focuson that is new or reworded by its hash.
 
 CHANGES_FIRST_S = 15 * 60   # no cursor: this far back
 CHANGES_MAX = 50
@@ -1047,6 +1048,8 @@ def _decode(text) -> dict | None:
     try:
         out = {k: int(cur[k]) for k in ("e", "m", "q", "d")} | {"t": float(cur["t"])}
         out["p"] = [int(x) for x in cur.get("p") or []]
+        out["a"] = float(cur.get("a", out["t"]))   # the newest answered_at / delivered_at seen (older cursors: t)
+        out["l"] = float(cur.get("l", out["t"]))
         out["f"] = [str(x) for x in cur["f"]] if isinstance(cur.get("f"), list) else None
     except (KeyError, ValueError, TypeError):
         return None
@@ -1128,7 +1131,14 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                 "(SELECT COALESCE(MAX(id), 0) FROM session_messages WHERE created_at < ?), "
                 "(SELECT COALESCE(MAX(id), 0) FROM question_sets WHERE created_at < ?), "
                 "(SELECT COALESCE(MAX(id), 0) FROM message_drafts WHERE created_at < ?)", (t0,) * 4).fetchone()
-            cur = {"e": first[0], "m": first[1], "q": first[2], "d": first[3], "t": t0, "p": [], "f": None}
+            cur = {"e": first[0], "m": first[1], "q": first[2], "d": first[3], "t": t0, "p": [], "f": None,
+                   "a": t0, "l": t0}
+        # Answers and deliveries are found by their time, which their writer took before it committed: a row that
+        # commits after this snapshot may carry a time older than `now`. So the next cursor starts at the newest time
+        # this snapshot holds, not at now, and such a row is still newer than it.
+        seen_a, seen_l = conn.execute(
+            "SELECT (SELECT MAX(answered_at) FROM question_sets), "
+            "(SELECT MAX(delivered_at) FROM session_messages WHERE from_key = ?)", (me,)).fetchone()
         out: list[dict] = []
         q = ",".join("?" * len(CHANGE_EVENTS))
         for r in conn.execute(f"SELECT id, ts, agent_key, event_type, summary, payload FROM events WHERE id > ? AND "
@@ -1145,7 +1155,7 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                 n = 0
             out.append({"key": r["session_key"], "kind": "question_opened", "at": r["created_at"], "id": r["id"],
                         "text": f"{n} question{'s' * (n != 1)} for the user (set #{r['id']})"})
-        for r in conn.execute("SELECT id, session_key, answered_at FROM question_sets WHERE answered_at > ?", (cur["t"],)):
+        for r in conn.execute("SELECT id, session_key, answered_at FROM question_sets WHERE answered_at > ?", (cur["a"],)):
             out.append({"key": r["session_key"], "kind": "question_answered", "at": r["answered_at"], "id": r["id"],
                         "text": f"question set #{r['id']} answered"})
         for r in conn.execute("SELECT id, session_key, created_at, title, target FROM message_drafts WHERE id > ? AND "
@@ -1154,13 +1164,13 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                         "text": f"draft #{r['id']} to {r['target']}: {r['title']}"})
         for r in conn.execute("SELECT id, to_key, to_name, created_at, delivered_at, state, error FROM session_messages "
                               "WHERE from_key = ? AND (delivered_at > ? OR (state = 'failed' AND (id > ? OR id IN "
-                              f"({','.join('?' * len(cur['p'])) or 'NULL'}))))", (me, cur["t"], cur["m"], *cur["p"])):
+                              f"({','.join('?' * len(cur['p'])) or 'NULL'}))))", (me, cur["l"], cur["m"], *cur["p"])):
             if r["id"] > top[1]:
                 continue
             if r["state"] == "failed":
                 out.append({"key": r["to_key"], "kind": "message_failed", "at": r["created_at"], "id": r["id"],
                             "text": f"message #{r['id']} not delivered: {r['error'] or 'no reason given'}"})
-            elif (r["delivered_at"] or 0) > cur["t"]:
+            elif (r["delivered_at"] or 0) > cur["l"]:
                 out.append({"key": r["to_key"], "kind": "message_delivered", "at": r["delivered_at"], "id": r["id"],
                             "text": f"message #{r['id']} arrived"})
         pending = [r[0] for r in conn.execute("SELECT id FROM session_messages WHERE from_key = ? AND state = 'queued' "
@@ -1200,6 +1210,7 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
         "text": _clip(" ".join(str(x["text"] or "").split()), CHANGE_CLIP)}.items() if v is not None}
         for x in kept[:CHANGES_MAX]]
     cursor = _encode({"e": top[0], "m": top[1], "q": top[2], "d": top[3], "t": round(now, 3), "p": pending,
+                      "a": max(cur["a"], seen_a or 0), "l": max(cur["l"], seen_l or 0),
                       "f": hashes[:FOCUSON_HASHES] if keys is None else cur["f"]})
     return {"ok": True, "cursor": cursor, "changes": entries, **({"more": True} if len(kept) > CHANGES_MAX else {}),
             **({"note": note} if note else {})}
