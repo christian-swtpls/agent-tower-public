@@ -646,8 +646,12 @@ const actions = {
     if (kind === "learnings") { const s = sessions.get(id); if (s) s.closeAfter = true }
     return {}
   },
-  async move({ id, to }) {
-    meta.open = meta.open.filter((x) => x !== id); meta.open.splice(Math.max(0, Math.min(to, meta.open.length)), 0, id)
+  // before: the tab it goes in front of (null: the end). `to` (an index among the shown tabs) only from older pages:
+  // meta.open can hold tabs that are not shown, so an index can land a place off.
+  async move({ id, to, before }) {
+    meta.open = meta.open.filter((x) => x && x !== id)
+    const at = before === undefined ? Math.max(0, Math.min(to, meta.open.length)) : before === null ? meta.open.length : meta.open.indexOf(before)
+    meta.open.splice(at < 0 ? meta.open.length : at, 0, id)
     saveMeta(); changed(); return {}
   },
   async color({ id, color }) { if (color) meta.colors[id] = color; else delete meta.colors[id]; saveMeta(); changed(); return {} },
