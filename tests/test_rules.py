@@ -33,13 +33,33 @@ STAGING = "My go for staging holds; only ask me for prod, real money or real pro
 def test_a_rule_reaches_the_sessions_its_scope_names(conn):
     start(conn, "s1", "%5")
     start(conn, "s2", "%6")
-    tabs = windows({"%5": "Overseer", "%6": "planner"})
+    open_now = [{"key": "s1", "name": "Overseer"}, {"key": "s2", "name": "planner"}]
     rules.add(conn, STAGING, by="cli")
-    rules.add(conn, "Keep the queue moving", scope="overseer", by="cli")
-    rules.add(conn, "Only for s2", scope="s2", by="cli")
-    assert [r["text"] for r in rules.for_session(conn, "s1", window_name=tabs)] == [STAGING, "Keep the queue moving"]
-    assert [r["text"] for r in rules.for_session(conn, "s2", window_name=tabs)] == [STAGING, "Only for s2"]
-    assert rules.for_session(conn, "nobody", window_name=tabs)[0]["text"] == STAGING
+    rules.add(conn, "Keep the queue moving", scope="overseer", by="cli", sessions=open_now)
+    rules.add(conn, "Only for s2", scope="s2", by="cli", sessions=open_now)
+    assert [r["text"] for r in rules.for_session(conn, "s1")] == [STAGING, "Keep the queue moving"]
+    assert [r["text"] for r in rules.for_session(conn, "s2")] == [STAGING, "Only for s2"]
+    assert rules.for_session(conn, "nobody")[0]["text"] == STAGING
+    assert rules.active(conn)[1]["scope_keys"] == '["s1"]'
+
+
+def test_a_tab_renamed_to_a_rules_scope_later_gets_no_rule(conn):
+    start(conn, "s1", "%5")
+    start(conn, "s2", "%6")
+    rules.add(conn, "Merge when green", scope="overseer", by="cli", sessions=[{"key": "s1", "name": "overseer"}])
+    # s2 renames its tab (and its title) to "overseer": it is not the session the rule was set for
+    conn.execute("UPDATE agents SET title='overseer' WHERE key='s2'")
+    assert rules.for_session(conn, "s2") == [] and len(rules.for_session(conn, "s1")) == 1
+    # a subagent of s1 works for it and gets its rules
+    conn.execute("INSERT INTO agents(key, kind, session_id, parent_key, started_at, last_activity_at) "
+                 "VALUES ('s1/sub', 'subagent', 's1', 's1', 0, 0)")
+    assert len(rules.for_session(conn, "s1/sub")) == 1
+
+
+def test_a_scope_that_names_no_open_tab_is_refused(conn):
+    out = rules.add(conn, "x", scope="overseer", by="cli", sessions=[{"key": "s1", "name": "planner"}])
+    assert out["ok"] is False and '"planner"' in out["error"] and rules.active(conn) == []
+    assert "none is open" in rules.add(conn, "x", scope="overseer", by="cli")["error"]
 
 
 def test_a_rule_ends_after_its_hours(conn):
@@ -79,8 +99,8 @@ def test_a_session_is_told_at_its_start_and_again_only_when_the_list_changed(con
     assert STAGING in rules.for_hook(conn, "s1")             # new since it last looked
     assert rules.for_hook(conn, "s1") is None                # no repeat on every prompt
     assert STAGING in rules.for_hook(conn, "s1", start=True)  # a new context (/clear, compaction) hears it again
-    rules.confirm(conn, one["id"], "tower control")
-    assert "confirmed it in Tower control" in rules.for_hook(conn, "s1")
+    rules.confirm(conn, one["id"], "passkey")
+    assert "confirmed it on their phone" in rules.for_hook(conn, "s1")
     rules.end(conn, one["id"], "cli")
     assert "none now" in rules.for_hook(conn, "s1")
     assert rules.for_hook(conn, "s1") is None and rules.for_hook(conn, "s1", start=True) is None
@@ -129,7 +149,10 @@ def test_the_chat_bot_sets_a_rule_that_stays_unconfirmed_without_a_phone(conn, c
     assert out["rule"]["set_by"] == "chat bot Claude Desktop"
     [r] = call(client, cfg, "rules", {"scope": "Planner"})["rules"]
     assert r["scope"] == "planner" and call(client, cfg, "rules", {"scope": "other"})["rules"] == []
-    assert rules.confirm(conn, r["id"], "tower control")["rule"]["state"] == "confirmed"
+    assert r["scope_keys"] == ["s1"]
+    nobody = call(client, cfg, "rule_set", {"text": STAGING, "scope": "nobody"})
+    assert nobody["ok"] is False and '"planner"' in nobody["error"] and '"collections"' in nobody["error"]
+    assert rules.confirm(conn, r["id"], "passkey")["rule"]["state"] == "confirmed"
     assert call(client, cfg, "rule_end", {"id": r["id"]})["ok"]
     assert call(client, cfg, "rules")["rules"] == [] and not call(client, cfg, "rule_end", {"id": r["id"]})["ok"]
 

@@ -487,14 +487,15 @@ def build(cfg):
     @tool("act")
     def rule_set(text: str, scope: str = "all", hours: float | None = None) -> dict:
         """Set a standing rule for the agents, e.g. "my go for staging holds; only ask me for prod, real money or real
-        product decisions". scope: all (default), or a tab or session name (e.g. overseer); hours: it ends by itself
-        after this long (default: until rule_end). The matching sessions see it on their next prompt, and new ones at
-        their start. It stays UNCONFIRMED (agents take it as your message, not the user's word) until the user
+        product decisions". scope: all (default), or the name of a tab open now (e.g. overseer): it reaches the
+        sessions that name means now, and no session that takes the name later; hours: it ends by itself after this
+        long (default: until rule_end). Those sessions see it on their next prompt (scope all: new ones too, at their
+        start). It stays UNCONFIRMED (agents take it as your message, not the user's word) until the user
         confirms it with a passkey on their phone (asked right away when a phone is set up). No rule can grant a
         prod go, a money go or a permission approval. Only set what the user told you to."""
         from . import rules as standing
         with conn() as c:
-            out = standing.add(c, text, scope, hours, by=f"chat bot {_client.get()}")
+            out = standing.add(c, text, scope, hours, by=f"chat bot {_client.get()}", sessions=there(c))
         if not out["ok"]:
             return out
         rule = out["rule"]

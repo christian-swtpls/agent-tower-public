@@ -201,7 +201,10 @@ confirm_keys = ["<fingerprint from agent-tower confirm keys>"]
 or real product decisions", is kept in the tower (table `standing_rules`) instead of one message that the next context
 loses.
 - **Set** with `rule_set(text, scope="all", hours?)`, or `agent-tower rules set TEXT [--scope S] [--hours H]`. Scope
-  is `all`, or a tab or session name (the tab's window name, the session title or key; any case), e.g. `overseer`.
+  is `all`, or the name of a tab open now (the tab's name, the session title or key; any case), e.g. `overseer`. It
+  is stored as the keys of the sessions that name means when the rule is set (`scope_keys`) and reaches those by key
+  only (and their subagents), so an agent that renames its tab to `overseer` later gets nothing. A scope that names
+  no open tab is refused, with the names there are.
 - **Unconfirmed until you say so.** A rule from the chat bot is its standing message, not your yes. Agents get it
   marked `UNCONFIRMED` until you confirm it: with your passkey (`rule_set` asks your phone right away when one is set
   up, as above), or `agent-tower rules confirm ID`, which asks the same passkey (any agent can run a command, so

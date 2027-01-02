@@ -399,6 +399,11 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE question_sets ADD COLUMN answered_by TEXT;
     """,
+    # 26: the keys of the sessions a standing rule's scope named when it was set (a JSON list; NULL for all): it
+    # reaches those by key only, so renaming a tab to a rule's scope later gets no rule (rules.is_for)
+    """
+    ALTER TABLE standing_rules ADD COLUMN scope_keys TEXT;
+    """,
 ]
 
 

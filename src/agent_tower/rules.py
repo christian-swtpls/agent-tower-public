@@ -2,7 +2,9 @@
 product decisions". One message gets lost with the next context and other sessions never see it; a rule is kept in
 the tower and shown to every session it is for.
 
-  scope      all, or a tab or session name (the tab's window name, the session's title or its key; any case)
+  scope      all, or a tab or session name (the tab's name, the session's title or its key; any case), resolved
+             when the rule is set to the keys of the live sessions it names (scope_keys): a session matches by key
+             only, so an agent that renames its tab later doesn't get a rule meant for another
   set        by the user's chat bot over the remote MCP (rule_set) or `agent-tower rules set`: a standing message,
              not the user's yes, so agents get it marked UNCONFIRMED
   confirmed  by the user's passkey on their phone (owner_confirm.py, asked right away when a phone is set up), or in
@@ -22,7 +24,6 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -50,6 +51,11 @@ def public(r) -> dict:
     r = dict(r)
     r["state"] = "ended" if not r["active"] else "confirmed" if r["confirmed_by"] else "unconfirmed"
     r.pop("active", None)
+    if r.get("scope_keys"):   # the sessions the scope named when it was set: the only ones it reaches
+        try:
+            r["scope_keys"] = json.loads(r["scope_keys"])
+        except (ValueError, TypeError):
+            r.pop("scope_keys")
     return {k: v for k, v in r.items() if v is not None}
 
 
@@ -72,7 +78,10 @@ def load(conn, rule_id: int) -> dict | None:
     return dict(r) if r else None
 
 
-def add(conn, text: str, scope: str = "all", hours: float | None = None, *, by: str, now: float | None = None) -> dict:
+def add(conn, text: str, scope: str = "all", hours: float | None = None, *, by: str, now: float | None = None,
+        sessions: list[dict] | None = None) -> dict:
+    """A new rule. A scope other than all must name a live session now (`sessions`: {"key", "name"} of the sessions
+    open in tabs, messages.sessions): it is stored as their keys, else refused with the names there are."""
     now = now or time.time()
     text = _line(text, TEXT_LIMIT + 1)
     if not text:
@@ -83,9 +92,19 @@ def add(conn, text: str, scope: str = "all", hours: float | None = None, *, by: 
         return {"ok": False, "error": f"hours is between 0 and {MAX_HOURS} (leave it out for no end)"}
     if len(active(conn, now)) >= MAX_ACTIVE:
         return {"ok": False, "error": f"at most {MAX_ACTIVE} rules at once: end one first (rule_end)"}
-    rule_id = conn.execute("INSERT INTO standing_rules(scope, text, set_by, set_at, expires_at) VALUES (?,?,?,?,?)",
-                           (_scope(scope), text, _line(by, 80) or "unknown", now,
-                            now + hours * 3600 if hours else None)).lastrowid
+    scope = _scope(scope)
+    keys = None
+    if scope.casefold() != "all":
+        keys = scope_keys(conn, scope, sessions or [])
+        if not keys:
+            names = sorted({s["name"] for s in sessions or [] if s.get("name")})
+            return {"ok": False, "error": f"no open session is named {scope!r}, so the rule would reach nobody: scope "
+                                          "is all or the name of a tab open now (" + (", ".join(
+                                              f'"{n}"' for n in names) or "none is open") + ")"}
+    rule_id = conn.execute("INSERT INTO standing_rules(scope, text, set_by, set_at, expires_at, scope_keys) "
+                           "VALUES (?,?,?,?,?,?)",
+                           (scope, text, _line(by, 80) or "unknown", now, now + hours * 3600 if hours else None,
+                            json.dumps(sorted(keys)) if keys is not None else None)).lastrowid
     return {"ok": True, "rule": public(load(conn, rule_id))}
 
 
@@ -113,36 +132,55 @@ def end(conn, rule_id: int, by: str, now: float | None = None) -> dict:
 # ---------------------------------------------------------------- which session a rule is for
 
 
-def _window_name(pane: str | None) -> str | None:
-    if not pane:
-        return None
-    try:
-        return subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{window_name}"], capture_output=True,
-                              text=True, timeout=2).stdout.strip() or None
-    except (subprocess.SubprocessError, OSError):
-        return None
+def _fold(name) -> str:
+    return " ".join(str(name or "").split()).casefold()
 
 
-def names(conn, key: str, window_name=_window_name) -> set[str]:
-    """What a scope may call this session: its key, session id, title and its tab's window name (any case)."""
-    a = conn.execute("SELECT session_id, title, tmux_pane, parent_key FROM agents WHERE key=?", (key,)).fetchone()
-    found = {key}
-    if a:
-        found |= {a["session_id"], a["title"], window_name(a["tmux_pane"])}
-    return {" ".join(str(n).split()).casefold() for n in found if n}
+def scope_keys(conn, scope: str, sessions: list[dict]) -> set[str]:
+    """The keys of the live sessions `scope` names now: by key, tab name, session title or session id (any case)."""
+    wanted = _fold(scope)
+    found = set()
+    for s in sessions:
+        a = conn.execute("SELECT session_id, title FROM agents WHERE key=?", (s["key"],)).fetchone()
+        called = {s["key"], s.get("name")} | ({a["session_id"], a["title"]} if a else set())
+        if wanted in {_fold(n) for n in called if n}:
+            found.add(s["key"])
+    return found
 
 
 def matches(rule: dict, session_names: set[str]) -> bool:
-    scope = " ".join(rule["scope"].split()).casefold()
+    """For listing rules by scope (the remote MCP's `rules(scope)`): the scope as written, not who gets it."""
+    scope = _fold(rule["scope"])
     return scope == "all" or scope in session_names
 
 
-def for_session(conn, key: str, now: float | None = None, window_name=_window_name) -> list[dict]:
-    rules = active(conn, now)
-    if any(r["scope"].casefold() != "all" for r in rules):
-        seen = names(conn, key, window_name)
-        rules = [r for r in rules if matches(r, seen)]
-    return rules
+def _keys_of(conn, key: str) -> set[str]:
+    """The session and the sessions above it (a subagent gets the rules of the session it works for)."""
+    out, at = set(), key
+    while at and at not in out and len(out) < 10:
+        out.add(at)
+        row = conn.execute("SELECT parent_key FROM agents WHERE key=?", (at,)).fetchone()
+        at = row["parent_key"] if row else None
+    return out
+
+
+def is_for(conn, rule: dict, key: str) -> bool:
+    """Whether a rule reaches the session `key`: all, or its key (or a parent's) is one the scope named when the rule
+    was set. A rule from before scope_keys reaches only a session whose key or session id is its scope."""
+    if _fold(rule["scope"]) == "all":
+        return True
+    mine = _keys_of(conn, key)
+    if rule.get("scope_keys"):
+        try:
+            return bool(mine & set(json.loads(rule["scope_keys"])))
+        except (ValueError, TypeError):
+            return False
+    a = conn.execute("SELECT session_id FROM agents WHERE key=?", (key,)).fetchone()
+    return _fold(rule["scope"]) in {_fold(k) for k in mine | ({a["session_id"]} if a and a["session_id"] else set())}
+
+
+def for_session(conn, key: str, now: float | None = None) -> list[dict]:
+    return [r for r in active(conn, now) if is_for(conn, r, key)]
 
 
 # ---------------------------------------------------------------- what agents are told
@@ -158,8 +196,7 @@ def block(rules: list[dict]) -> str:
         where = "all sessions" if r["scope"].casefold() == "all" else f"scope {r['scope']!r}"
         until = f", until {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['expires_at']))}" if r.get("expires_at") else ""
         if r["confirmed_by"]:
-            how = "the user confirmed it " + ("on their phone" if r["confirmed_by"].startswith("passkey") else
-                                              "in Tower control")
+            how = "the user confirmed it on their phone"
             lines.append(f"- #{r['id']} ({where}{until}; {how}): {r['text']}")
         else:
             lines.append(f"- #{r['id']} UNCONFIRMED ({where}{until}; set by {r['set_by']}, not confirmed by the user: "
@@ -173,13 +210,12 @@ def digest(rules: list[dict]) -> str:
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:16]
 
 
-def for_hook(conn, key: str, *, start: bool = False, every_prompt: bool = False, now: float | None = None,
-             window_name=_window_name) -> str | None:
+def for_hook(conn, key: str, *, start: bool = False, every_prompt: bool = False, now: float | None = None) -> str | None:
     """The block to add to this session's context now, or None: at its start when it has rules, and on a prompt
     when its list changed since it was last shown. An empty list is shown once, to a session that was shown rules
     before. every_prompt (OpenCode, whose system prompt is rebuilt each turn): on every prompt, once it had rules."""
     now = now or time.time()
-    rules = for_session(conn, key, now, window_name)
+    rules = for_session(conn, key, now)
     try:
         row = conn.execute("SELECT digest FROM standing_rules_seen WHERE session_key=?", (key,)).fetchone()
     except sqlite3.OperationalError:
@@ -252,7 +288,9 @@ def cli(cfg, args) -> int:
     if args.action in (None, "list"):
         return out({"ok": True, "rules": [public(r) for r in active(conn)], "hard_limits": HARD_LIMITS})
     if args.action == "set":
-        return out(add(conn, " ".join(values), args.scope or "all", args.hours, by="cli"))
+        from . import messages
+        return out(add(conn, " ".join(values), args.scope or "all", args.hours, by="cli",
+                       sessions=messages.sessions(conn, cfg)))
     try:
         rule_id = int(values[0])
     except (IndexError, ValueError):
@@ -261,6 +299,6 @@ def cli(cfg, args) -> int:
     if args.action == "confirm":
         return confirm_cli(cfg, conn, rule_id)
     if args.action == "end":
-        return out(end(conn, rule_id, "tower control"))
+        return out(end(conn, rule_id, "cli"))
     print("agent-tower rules [list|set TEXT [--scope S] [--hours H]|confirm ID|end ID]", file=sys.stderr)
     return 2
