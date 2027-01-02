@@ -395,8 +395,6 @@ body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-curr
 @media (prefers-reduced-motion: reduce) { .phone-tabs button.phone-tab-working .phone-tab-dot { animation: none; } }
 /* On the open (light green) tab the dots need darker colours to stay visible. */
 .phone-tabs button[aria-current].phone-tab-working .phone-tab-dot { background: #2f5f9e; }
-.phone-tabs button.phone-tab-unread > span:first-child { font-weight: 800; color: #ffffff; }
-.phone-tabs button.phone-tab-unread > span:first-child small { opacity: .9; }
 body:not(.chrome-mode, .device-mode, .control-mode) .phone-tabs button[aria-current] > span:first-child :is(small, .phone-tab-doing) { opacity: .85; }
 .phone-tabs button.phone-tab-needs-input:not([aria-current]) { color: #eaedf2; }
 /* The tower tab (home pane): pinned first, logo only; an amber dot when a newer tower release is out. */
@@ -591,8 +589,7 @@ body.tabs-side { --side-width: clamp(210px, 17vw, 290px); box-sizing: border-box
   contain: inline-size;   /* a long line is cut, it never widens the columns (the name's) above it */
 }
 .tabs-side .phone-tabs button > span:first-child :is(small, .phone-tab-doing) { max-width: 100%; }
-/* The state bar is a short upright mark inside the tab's left edge: yellow needs input, red waiting long. (No bar
-   for unread: its bold name is enough.) */
+/* The state bar is a short upright mark inside the tab's left edge: yellow needs input, red waiting long. */
 .tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait) { position: relative; --tab-state: 0 0 #0000; }
 .tabs-side .phone-tabs button:is(.phone-tab-needs-input, .phone-long-wait):not(.phone-tab-home)::after {
   content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px;

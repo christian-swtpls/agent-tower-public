@@ -41,7 +41,6 @@ body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-le
 @keyframes phone-tab-working-pulse { 50% { opacity: .35; transform: scale(.7); } }
 .pb-dot[data-state="needs"] { background: #f5d547; }
 .pb-dot[data-state="long-wait"] { background: #ff5c57; }
-.pb-dot[data-state="unread"] { background: #ffffff; }
 .pb-dot[data-state="idle"] { background: #6b717b; }
 @media (prefers-reduced-motion: reduce) { .pb-dot[data-state="working"] { animation: none; } }
 .pb-meter { width: 44px; padding: 0 0 11px; display: flex; justify-content: center; align-items: flex-end; gap: 3px; }

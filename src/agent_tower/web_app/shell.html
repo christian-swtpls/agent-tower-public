@@ -213,7 +213,6 @@ const COLORS = { violet: "#a371f7", pink: "#f778ba", cyan: "#39c5cf", orange: "#
 const frames = new Map()
 let state = { tabs: [], others: [], sys: {}, now: Date.now() }
 let shown = localStorage.getItem("tw.shown")
-const seen = JSON.parse(localStorage.getItem("tw.seen") || "{}")
 // A short message at the bottom of the sidebar, as the tower's status line.
 function toast(text) {
   let el = document.getElementById("toast")
@@ -232,18 +231,15 @@ const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></s
 //   needs     still: a permission or question waits on you (also a subagent's)
 //   working   pulses: a turn runs
 //   long-wait still: the turn failed
-//   unread    still: it finished a turn you haven't looked at
 //   working   pulses: the turn is over, a shell, subagent or Dagu run it started runs on and will wake it
 //             (also a turn or subagent running in its terminal tab's own OpenCode server: elsewhere.mjs)
 //   idle      still: nothing new; it waits for your next prompt
-// A failure or an unread answer wins over a shell running on: a dev server or `tail -f` never ends, and would hide
-// them for good. Once read, the tab pulses again.
+// A dot asks for you (yellow, red) or shows work going on (blue); a finished turn shows none: it asks nothing of you.
 const onScreen = (id) => id === shown && !chromeOn && !document.body.classList.contains("control-mode")
 function tabState(t) {
   if (t.pending?.length) return "needs"
   if (t.status === "busy" || t.elsewhere?.busy) return "working"
   if (t.status === "error") return "long-wait"
-  if (t.done && !onScreen(t.id) && t.done > (seen[t.id] || 0)) return "unread"
   return t.shells?.length || t.subagents?.length || t.elsewhere?.subagents?.length || t.dagu?.length ? "working" : "idle"
 }
 function activity(t) {
@@ -294,23 +290,12 @@ function card(t, i) {
   return el
 }
 
-// A turn you watched end is seen: the tab on screen (not behind Chrome or Tower control, the window not hidden) keeps
-// its seen time at its last turn's end. Before, seen moved only when you switched to a tab, so the tab you were reading
-// got the unread dot as soon as you left it.
-const watching = () => shown && onScreen(shown) && !document.hidden
-function markSeen(id) {
-  const done = state.tabs.find((x) => x.id === id)?.done || 0
-  if (!id || (seen[id] || 0) >= done) return   // both on the server's clock: no skew with the browser's
-  seen[id] = done
-  localStorage.setItem("tw.seen", JSON.stringify(seen))
-}
 // The cards are drawn anew at every state update (several a second while a tab works): a new dot would start its
 // pulse from the first frame each time and never visibly pulse. Each one joins the same 1.4 s beat of the clock instead.
 function pulseInStep() {
   for (const dot of document.querySelectorAll('.pb-dot[data-state="working"]')) dot.style.animationDelay = `-${Date.now() % 1400}ms`
 }
 function render() {
-  if (watching()) markSeen(shown)
   const s = state.sys || {}
   // As the tower's meter (window-bar.html loadSystem): yellow from 75 %, red from 90 %.
   for (const k of ["cpu", "ram", "disk"]) {
@@ -401,12 +386,9 @@ document.addEventListener("tower-control:waiting", (e) => {
 
 const leaveControl = () => document.dispatchEvent(new Event("phone-tabs:terminal"))   // tower-control.js steps aside
 function show(id) {
-  const was = watching()   // before leaving Chrome or Tower control: behind them the tab was not watched
   leaveControl()
   if (chromeOn) stopChrome()
-  if (was) markSeen(shown)   // the tab you leave: what ended while you read it is seen
   shown = id
-  markSeen(id)
   localStorage.setItem("tw.shown", id)
   document.body.classList.remove("drawer")
   render()
@@ -447,7 +429,6 @@ async function showChrome(page) {
 }
 function stopChrome() { chromeOn = false; frameLoop++ }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && watching()) { markSeen(shown); render() }   // back to the window: the tab on screen is seen
   if (chromeOn && !document.hidden) { frameLoop++; pullFrames(frameLoop) }
 })
 
@@ -1012,7 +993,7 @@ grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
 // One answer everywhere: tabState (above).
 const cardState = tabState
-const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", unread: "Finished a turn", idle: "Idle" }
+const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
 const colorCls = (t) => { const i = Object.keys(COLORS).indexOf(t.color); return i >= 0 ? ` pb-color pb-color-${i}` : "" }
