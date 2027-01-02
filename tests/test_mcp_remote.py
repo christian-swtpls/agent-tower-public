@@ -784,3 +784,18 @@ def test_the_desktop_bridge_outlasts_the_longest_wait():
     import re
     ms = int(re.search(r"const TIMEOUT_MS = (\d+)", mcp_remote.BRIDGE.read_text())[1])
     assert ms > mcp_remote.WAIT_LIMIT_RANGE[1] * 1000
+
+
+def test_session_history_is_a_short_timeline_with_a_summary(conn, cfg, client):
+    now = time.time()
+    store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt="plan the collections"), ctx={"opencode": True},
+                      ts=now - 900)
+    store.ingest_hook(conn, hook("Stop", OC, last_assistant_message="Planned.\nDetails below."), ctx={"opencode": True},
+                      ts=now - 840)
+    out = call(client, cfg, "session_history", {"to": "collections", "since_minutes": 20})
+    assert out["ok"] and (out["name"], out["agent"]) == ("collections", "opencode")
+    assert [line[6:] for line in out["timeline"]] == [   # the fixture's tab opened before: the last line
+        "▶ from the user: plan the collections", "■ turn ended after 1m00s, 0 tools: Planned.", "· idle 14m",
+        "session started (startup)"]
+    assert "working 1m00s" in out["summary"] and "longest idle 14m" in out["summary"]
+    assert call(client, cfg, "session_history", {"to": "nobody"})["ok"] is False

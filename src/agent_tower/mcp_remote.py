@@ -3,10 +3,10 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 
 `agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
-(the sessions, what waits on the user, patrols) and a few of the user's actions (write to a tab, answer its
-questions, stage its drafts, open a tab, push a notification, watch a tab: one push when it replies, asks or is
-blocked, push.set_watch). It never kills, closes or approves anything, and what it writes into a tab says it came
-from the chat bot, not the user (messages.REMOTE).
+(the sessions, a session's recent timeline (history.py), what waits on the user, patrols) and a few of the user's
+actions (write to a tab, answer its questions, stage its drafts, open a tab, push a notification, watch a tab: one
+push when it replies, asks or is blocked, push.set_watch). It never kills, closes or approves anything, and what it
+writes into a tab says it came from the chat bot, not the user (messages.REMOTE).
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -354,6 +354,24 @@ def build(cfg):
                 except (subprocess.SubprocessError, OSError):
                     pass
         return out
+
+    @tool("read")
+    def session_history(to: str, since_minutes: int = 60) -> dict:
+        """A session's timeline over the last since_minutes (default 60, at most 1440), oldest first, one HH:MM line
+        each: prompts and who sent them, turns with their length, tool calls and first line of the reply, permission
+        prompts and questions and when they were answered, what it said it waits for, blockers, idle gaps over 5 min.
+        The summary says how long it worked, waited on the user and sat idle, and what came before its longest idle
+        gap. Use it for "why did X stall?"."""
+        from . import history
+        from .cron import CLOCKS
+        with conn() as c:
+            try:
+                s = find(c, to)
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            patrol = next((s["name"][len(m):].strip() for m in CLOCKS if s["name"].startswith(m)), None)
+            out = history.build(c, s["key"], max(1, min(int(since_minutes), 1440)), patrol=patrol)
+        return {"ok": True, "name": s["name"], "key": s["key"], "agent": s.get("agent")} | out
 
     @tool("read")
     def waiting_on_me() -> dict:
