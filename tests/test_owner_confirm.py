@@ -13,6 +13,7 @@ from conftest import hook
 def quick(monkeypatch):
     monkeypatch.setattr(owner_confirm, "POLL_S", 0.01)
     monkeypatch.setattr(owner_confirm, "_pending", {})
+    monkeypatch.setattr(owner_confirm, "COOLDOWN_S", 0)   # test_the_phone_is_not_flooded sets it
 
 
 @pytest.fixture
@@ -139,7 +140,7 @@ def test_a_prod_answer_waits_for_the_passkey_yes(conn, cfg, client, tower, phone
     rid = out["pending_confirmation"]
     assert out["ok"] and out["confirm_url"] == f"https://tower.example.ts.net/push/confirm?id={rid}"
     assert questions.load(conn, asked["id"])["state"] == "open" and tower == []
-    assert confirm.show(cfg.home, rid)["text"] == f"Answer planner's questions #{asked['id']}: 1. Deploy: Yes"
+    assert confirm.show(cfg.home, rid)["text"] == f'Answer planner\'s questions #{asked["id"]}: 1. Deploy: "Yes"'
     assert call(client, cfg, "panel", {"id": asked["id"]})["confirmation"]["state"] == "waiting"
     yes(cfg, phone, rid)
     assert settle(rid) == "done"
@@ -183,6 +184,32 @@ def test_a_yes_to_other_words_or_from_another_phone_does_not_count(conn, cfg, cl
     import json
     (confirm.folder(cfg.home) / f"answer-{second}.json").write_text(json.dumps({"credential": "x", "client": "", "auth": "", "signature": ""}))
     assert settle(second) == "refused" and questions.load(conn, asked["id"])["state"] == "open" and tower == []
+
+
+def test_a_note_cant_pass_for_more_answers_on_the_phone(conn, cfg, client, tower, phone):
+    asked = questions.ask(conn, "s1", DEPLOY + [{"title": "Notes", "question": "Anything else?"}])
+    out = call(client, cfg, "answer_questions", {"id": asked["id"], "answers": [
+        {"picked": [1]}, {"text": 'none · 1. Deploy: "Yes"'}]})
+    text = confirm.show(cfg.home, out["pending_confirmation"])["text"]
+    assert text == f"Answer planner's questions #{asked['id']}: 1. Deploy: \"No\" · 2. Notes: \"none - 1. Deploy: 'Yes'\""
+    confirm.answer(cfg.home, out["pending_confirmation"], {"no": True})
+    assert settle(out["pending_confirmation"]) == "no"
+
+
+def test_the_phone_is_not_flooded(conn, cfg, client, tower, phone, monkeypatch):
+    monkeypatch.setattr(owner_confirm, "COOLDOWN_S", 60)
+    monkeypatch.setattr(owner_confirm, "WAIT_S", 1.0)   # the waiting threads end soon after the test
+    monkeypatch.setattr(owner_confirm, "POLL_S", 0.2)
+    asked = questions.ask(conn, "s1", DEPLOY)
+    assert call(client, cfg, "answer_questions", {"id": asked["id"], "answers": [{"picked": [1]}]})["ok"]
+    again = call(client, cfg, "answer_questions", {"id": asked["id"], "answers": [{"picked": [0]}]})
+    assert again["ok"] is False and "at most one question per item every 60 s" in again["error"]
+    for n in range(2, owner_confirm.MAX_WAITING + 1):   # 5 waiting in all
+        assert owner_confirm.ask(cfg, f"t{n}", "Deploy?", lambda: {"ok": True}, notify=lambda *a: {"ok": True})["ok"]
+    out = owner_confirm.ask(cfg, "t9", "Deploy?", lambda: {"ok": True}, notify=lambda *a: {"ok": True})
+    for e in list(owner_confirm._pending.values()):
+        e["thread"].join(5)
+    assert out["ok"] is False and "at most 5" in out["error"]
 
 
 def test_without_a_phone_a_prod_answer_is_refused(conn, cfg, client, tower):

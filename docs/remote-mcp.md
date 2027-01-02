@@ -179,6 +179,9 @@ holds them back:
   than the phone shows: refused, choose in Tower control). If the action's text, draft or state changed, or a newer
   run started, between the question and your yes, nothing is pressed. A choice that is already stale (the patrol
   moved on since it was offered) is not asked at all: choose it in Tower control.
+- **Not flooded**: one question per panel, rule or action every 60 s (`COOLDOWN_S`) and at most 5 waiting on the
+  phone at once (`MAX_WAITING`); beyond that the tool says so and asks nothing. Each answer on the phone is quoted,
+  and a `·` or `"` in a note is replaced, so a note can't pass for more answers.
 - **Which phone**: every key registered with `agent-tower confirm add`, or only the fingerprints in
   `[mcp_remote].confirm_keys`. Without a key the step is refused: answer in Tower control.
 - **What it assumes**: an agent that drives a browser with a software authenticator could register a key of its own,

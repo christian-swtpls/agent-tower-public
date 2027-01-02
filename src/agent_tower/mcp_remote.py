@@ -665,8 +665,10 @@ def build(cfg):
             if not why:
                 return questions.send(c, int(id), answers, by=f"{questions.BY_CHAT_BOT} {client}")
             name = _session_name(c, s["session_key"])
+        # each answer quoted, and no "·" or quote of the chat bot's own, so a note can't pass for more answers
         text = f"Answer {name}'s questions #{id}: " + " · ".join(
-            f"{n}. {q['title']}: {questions.answer_text(q, a)}"
+            f"{n}. {q['title']}: " + '"' + " ".join(questions.answer_text(q, a).replace("·", "-")
+                                                     .replace('"', "'").split()) + '"'
             for n, (q, a) in enumerate(zip(s["questions"], fit["answers"]), 1))
 
         def deliver():

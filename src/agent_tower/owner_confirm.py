@@ -43,6 +43,8 @@ LETTER = r"[^\W\d_]"   # a word is letters only: "_" and digits part words ("pro
 WAIT_S = confirm.WAIT_S
 POLL_S = 1.0
 KEEP = 50   # finished confirmations kept for `state`
+COOLDOWN_S = 60    # one question per target this often: a chat bot can't flood the phone with pushes
+MAX_WAITING = 5    # confirmations waiting on the phone at once, over all targets
 
 _lock = threading.Lock()
 _pending: dict[str, dict] = {}   # request id -> {"id", "target", "text", "state", "at", "result"?}
@@ -110,7 +112,8 @@ def state(target: str) -> dict | None:
 def ask(cfg, target: str, text: str, do: Callable[[], dict], *, notify=None, wait: float | None = None,
         poll: float | None = None) -> dict:
     """Ask the user on the phone whether `text` may happen, and run `do()` after a verified yes. Returns at once:
-    {"ok": True, "pending_confirmation": id, ...}, or ok False when no phone can answer or the text is too long."""
+    {"ok": True, "pending_confirmation": id, ...}, or ok False when no phone can answer, the text is too long, the
+    same target was asked less than COOLDOWN_S ago, or MAX_WAITING questions already wait."""
     home = Path(cfg.home)
     keys = accepted(cfg)
     if not keys:
@@ -122,10 +125,22 @@ def ask(cfg, target: str, text: str, do: Callable[[], dict], *, notify=None, wai
                 "error": f"this needs the user's own yes, and its text is longer than the phone shows "
                          f"({confirm.TEXT_LIMIT} characters): shorten the notes, or let the user answer in Tower control"}
     wait = WAIT_S if wait is None else wait
-    rid, nonce = confirm.create(home, "ask", text, wait=wait, allow=[k["credential"] for k in keys.values()])
-    until = time.time() + wait
-    entry = {"id": rid, "target": target, "text": text, "state": "waiting", "at": time.time()}
     with _lock:
+        now = time.time()
+        last = max((e["at"] for e in _pending.values() if e["target"] == target), default=None)
+        if last is not None and now - last < COOLDOWN_S:
+            return {"ok": False, "needs_confirmation": True, "retry_after_s": int(COOLDOWN_S - (now - last)) + 1,
+                    "error": f"the user was asked about this {int(now - last)} s ago: at most one question per item "
+                             f"every {COOLDOWN_S} s, so the phone isn't flooded. Wait for their answer (`panel`)"}
+        waiting = [e for e in _pending.values() if e["state"] == "waiting" and e["target"] != target]
+        if len(waiting) >= MAX_WAITING:
+            return {"ok": False, "needs_confirmation": True,
+                    "error": f"{len(waiting)} questions already wait on the user's phone (at most {MAX_WAITING}): "
+                             "wait until they answer them, or let them answer in Tower control"}
+        # still under the lock, so two calls at once can't both pass the checks
+        rid, nonce = confirm.create(home, "ask", text, wait=wait, allow=[k["credential"] for k in keys.values()])
+        until = time.time() + wait
+        entry = {"id": rid, "target": target, "text": text, "state": "waiting", "at": time.time()}
         for old in _pending.values():   # one question per target: a newer answer replaces the one still asked
             if old["target"] == target and old["state"] == "waiting":
                 old["state"] = "replaced"
