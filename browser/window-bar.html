@@ -1545,7 +1545,6 @@
       else button.removeAttribute('aria-current')
       button.classList.toggle('phone-tab-needs-input', Boolean(window.needs_input))
       button.classList.toggle('phone-long-wait', Boolean(window.long_wait))
-      button.classList.toggle('phone-tab-unread', Boolean(window.unread) && !window.active)
       // The dot: blue and pulsing while it works, background work included (needs input is the class above); none otherwise.
       button.classList.toggle('phone-tab-working', window.state === 'working' && !window.needs_input)
       const runningText = (window.running ?? []).length ? window.running.join('\n') : [window.tools ? `${window.tools} tool call${window.tools > 1 ? 's' : ''} or background shell${window.tools > 1 ? 's' : ''} running` : '',
@@ -1554,8 +1553,7 @@
         window.context_tokens ? `${window.context_tokens} tokens in context` : '', window.long_wait ? 'Waiting for your input for a long time'
         : window.needs_input ? 'Needs your input'
         : { working: window.background ? 'Background work running, resumes by itself' : 'Working', idle: 'Idle, waiting for your next message',
-            stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? '',
-        window.unread && !window.active ? 'Finished a turn since you last looked' : ''].filter(Boolean).join('\n')
+            stale: 'No activity for a while', dead: 'Agent process gone' }[window.state] ?? ''].filter(Boolean).join('\n')
       const sibling = bar.children[index]
       if (sibling !== button) bar.insertBefore(button, sibling || tabsEnd)
     })
@@ -1627,7 +1625,6 @@
       chip.classList.toggle('phone-tab-needs-input', folded.some(other => other.needs_input))
       chip.classList.toggle('phone-long-wait', folded.some(other => other.long_wait))
       chip.classList.toggle('phone-tab-working', folded.some(other => other.state === 'working'))
-      chip.classList.toggle('phone-tab-unread', folded.some(other => other.unread))
       if (!button.title.includes('Supervises'))
         button.title = [button.title, `Supervises ${tab.group_size} ${what}`].filter(Boolean).join('\n')
     }

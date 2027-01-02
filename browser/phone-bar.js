@@ -41,11 +41,11 @@
   const tabButton = id => strip.querySelector(`button[data-window="${CSS.escape(id)}"]`)
   const model = window => (window.models ?? []).filter(name => !name.startsWith('🌐')).map(name => name.replace(/^Claude /, '').replace(/ \| (\d+K)$/, '')).join(' · ')
   const state = window => window.long_wait ? 'long-wait' : window.needs_input ? 'needs' : window.state === 'working' ? 'working'
-    : window.unread ? 'unread' : 'idle'
+    : 'idle'   // a finished turn asks nothing of you: no dot
   // A tab's colour (its own, or its group's), as on the strip: 0 violet, 1 pink, 2 cyan, 3 orange, 4 green.
   const colorOf = window => window.group_color ?? window.color
   const colorClass = window => Number.isInteger(colorOf(window)) ? ` pb-color pb-color-${colorOf(window)}` : ''
-  const STATE_WORDS = { 'long-wait': 'Waiting on you a long time', needs: 'Needs you', working: 'Working', unread: 'Finished a turn', idle: 'Idle' }
+  const STATE_WORDS = { 'long-wait': 'Waiting on you a long time', needs: 'Needs you', working: 'Working', idle: 'Idle' }
   function go(id) {
     tabButton(id)?.click()
   }
