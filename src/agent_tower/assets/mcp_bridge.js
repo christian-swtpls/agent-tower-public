@@ -9,7 +9,7 @@ const readline = require('readline')
 
 const url = process.env.TOWER_URL
 const token = process.env.TOWER_TOKEN
-const TIMEOUT_MS = 180000
+const TIMEOUT_MS = 930000   // above the longest wait the tower allows (mcp_remote.WAIT_LIMIT_RANGE, 900 s)
 
 const out = message => process.stdout.write(JSON.stringify(message) + '\n')
 const fail = (id, text) => id !== undefined && id !== null && out({ jsonrpc: '2.0', id, error: { code: -32000, message: text } })
