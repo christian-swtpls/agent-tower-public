@@ -308,7 +308,8 @@ def _dagu(home: Path, key: str) -> list[dict]:
     for r in runs:
         row = {"id": r["id"], "name": dagu.name_of(r["dag"], r["params"]), "state": r["state"], "done": r["done"],
                "total": r["total"], "step": r["step"], "path": r["path"],
-               "ended": r["state"] in dagu.ENDED, "steps": [], "question": None}
+               "ended": r["state"] in dagu.ENDED, "superseded": r.get("superseded", False), "steps": [],
+               "question": None}
         if r["run"]:
             try:   # the run step by step: Dagu restarts or is busy, and the row says what the watcher last saw
                 row.update({k: v for k, v in dagu.detail(home, r["dag"], r["run"], r["state"]).items() if k in ("steps", "question")})

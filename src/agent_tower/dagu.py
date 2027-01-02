@@ -147,12 +147,29 @@ def by_session(home) -> dict[str, list[dict]]:
         return {}
     with closing(store_in(home)) as own:
         rows = own.execute("SELECT * FROM dagu_panels WHERE closed_at IS NULL ORDER BY id").fetchall()
+        keys = sorted({r["session_key"] for r in rows})
+        every = own.execute(f"SELECT * FROM dagu_panels WHERE session_key IN ({','.join('?' * len(keys))})",
+                            keys).fetchall() if keys else []
     found: dict[str, list[dict]] = {}
     for r in rows:
         found.setdefault(r["session_key"], []).append(
             {"id": r["id"], "dag": r["dag"], "run": r["run_id"], "state": r["state"], "done": r["done"], "total": r["total"],
-             "step": r["step"], "params": r["params"] or "", "path": f"{path}/dags/{r['dag']}"})
+             "step": r["step"], "params": r["params"] or "", "path": f"{path}/dags/{r['dag']}",
+             "superseded": superseded(r, every)})
     return found
+
+
+def superseded(row, rows) -> bool:
+    """A run that did not go well and no longer says how things stand: another run of the same workflow with the same
+    values, beside the same session (also one put away), is going now, or went well after it ended. Two starts seconds
+    apart, where the second stops at "target busy" while the first succeeds, are the usual case."""
+    if row["state"] not in ENDED or row["state"] in ("succeeded", "partially_succeeded"):
+        return False
+    same = [o for o in rows if o["id"] != row["id"] and o["session_key"] == row["session_key"] and o["dag"] == row["dag"]
+            and (o["params"] or "") == (row["params"] or "")]
+    ended = row["ended_at"] or 0
+    return any(o["state"] not in ENDED and o["run_id"] and o["id"] > row["id"] for o in same) or any(
+        o["state"] in ("succeeded", "partially_succeeded") and (o["ended_at"] or 0) >= ended for o in same)
 
 
 def open_for(conn: sqlite3.Connection, own: sqlite3.Connection, key: str, dag: str, *, start: bool = False, params=()) -> dict:
