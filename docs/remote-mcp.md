@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -148,6 +148,16 @@ claude.ai) let one tool call run before they give up; a longer wait would only e
 `timeout_s` and `wait_limit_s` 900, and see when the connector gives up), write the number here and set
 `wait_limit_s` a little below it. A real callback to the client isn't possible (stateless HTTP, and connectors don't
 show server notifications); for waits longer than the cap, a watch (`notify_on`, above) pushes the owner's phone.
+
+**`session_history(to, since_minutes=60)`** answers "why did X stall?" (`history.py`). Oldest first, one `HH:MM`
+line each: `▶` a prompt and who sent it (the user, a tab, the chat bot, a patrol, the questions panel, a background
+task), `■` the turn's end with its length, tool calls and the first line of its reply (`… still working` for a running
+one), `?` a permission prompt, the agent's question or a question set and when it was answered, `⧗` what the agent said
+it waits for, `⛔` a blocker, `·` an idle gap of more than 5 minutes. The summary adds up working, waiting on the user
+(open prompts, questions and reported waits) and idle time, and names the longest idle gap and what came before it.
+Two lines a turn while they fit in 55, else one, else the newest. It is built from the `events` table (hooks and the
+agent's MCP reports), `question_sets` and `blockers`. Claude, Codex and OpenCode give the same timeline: OpenCode's
+plugin sends the same turn, tool and permission events (`docs/opencode.md`).
 
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
