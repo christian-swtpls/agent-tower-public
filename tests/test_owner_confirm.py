@@ -242,13 +242,52 @@ def test_a_money_choice_waits_for_the_passkey_yes(cfg, client, patrol, phone):
     out = call(client, cfg, "patrol_choice", {"patrol": "hi", "focuson": "refund", "action": action["id"]})
     rid = out["pending_confirmation"]
     assert out["why"] == ["mentions 'refund'"] and patrol == []
-    assert confirm.show(cfg.home, rid)["text"] == "Press 'Refund Ana' on 'Ana wants her deposit back' of patrol hi"
+    assert confirm.show(cfg.home, rid)["text"] == ("Press 'Refund Ana' on 'Ana wants her deposit back' of patrol hi. "
+                                                   "Instruction: Refund 50 EUR")
     [job] = [p for p in call(client, cfg, "patrols")["patrols"] if p["name"] == "hi"]
     assert next(f for f in job["focusons"] if f["id"] == "refund")["actions"][0]["confirmation"]["state"] == "waiting"
     yes(cfg, phone, rid)
     assert settle(rid) == "done" and patrol == [("deliver", "hi", "1")]
     typed = cron.decision_message("hi", cron.find_decision(cfg.home, "hi", 1))
     assert "The user confirmed this exact text on their phone (passkey)" in typed and "chat bot" not in typed
+
+
+def refund_action(client, cfg):
+    [job] = [p for p in call(client, cfg, "patrols")["patrols"] if p["name"] == "hi"]
+    return next(f for f in job["focusons"] if f["id"] == "refund")["actions"][0]["id"]
+
+
+def test_a_confirmed_choice_is_refused_when_the_patrol_moved_on_meanwhile(cfg, client, patrol, phone):
+    rid = call(client, cfg, "patrol_choice", {"patrol": "hi", "focuson": "refund", "action": refund_action(client, cfg),
+                                              "confirm": True})["pending_confirmation"]
+    cron.record_run(cfg.home, "hi", 1200.0, session="sess2", result="started", mode="open")   # a newer run
+    yes(cfg, phone, rid)
+    assert settle(rid) == "failed" and pending(rid)["result"]["changed"] and patrol == []
+
+
+def test_a_confirmed_choice_is_refused_when_its_draft_changed(cfg, client, patrol, phone):
+    cron.report(cfg.home, "hi", "warn", "1 thing", now=1100.0, focusons=[
+        {"id": "pay", "what": "Pay Jo back", "actions": [{"label": "Tell Jo", "kind": "do", "instruction": "Stage it",
+                                                          "yields": "draft", "draft": "Jo, the payment is on its way"}]}])
+    [job] = [p for p in call(client, cfg, "patrols")["patrols"] if p["name"] == "hi"]
+    aid = next(f for f in job["focusons"] if f["id"] == "pay")["actions"][0]["id"]
+    out = call(client, cfg, "patrol_choice", {"patrol": "hi", "focuson": "pay", "action": aid})
+    assert "Text to stage: «Jo, the payment is on its way»" in confirm.show(cfg.home, out["pending_confirmation"])["text"]
+    assert cron.set_drafts(cfg.home, "hi", [{"focuson": "pay", "id": aid, "draft": "Jo, the payment and 500 more"}])["ok"]
+    yes(cfg, phone, out["pending_confirmation"])
+    assert settle(out["pending_confirmation"]) == "failed" and patrol == []
+
+
+def test_a_stale_or_too_long_money_choice_is_not_asked(cfg, client, patrol, phone):
+    aid = refund_action(client, cfg)
+    cron.report(cfg.home, "hi", "warn", "1 thing", now=1100.0, focusons=[
+        {"id": "refund", "what": "Ana wants her deposit back",
+         "actions": [{"label": "Refund Ana", "kind": "do", "instruction": "Refund 50 EUR. " + "x" * 1000}]}])
+    out = call(client, cfg, "patrol_choice", {"patrol": "hi", "focuson": "refund", "action": aid})
+    assert out["ok"] is False and "longer than the phone shows" in out["error"] and owner_confirm._pending == {}
+    cron.record_run(cfg.home, "hi", 1200.0, session="sess2", result="started", mode="open")
+    out = call(client, cfg, "patrol_choice", {"patrol": "hi", "focuson": "refund", "action": aid, "confirm": True})
+    assert out["ok"] is False and out["stale"] and owner_confirm._pending == {} and patrol == []
 
 
 def test_decisions_say_whose_go_they_are():

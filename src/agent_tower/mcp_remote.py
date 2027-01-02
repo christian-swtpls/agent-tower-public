@@ -691,26 +691,50 @@ def build(cfg):
         is "Something else…"; "resolve" marks the focuson done, "session" opens a tab to work on it. When the patrol
         moved on since the action was offered you get stale=true: ask the user, then call again with confirm=true.
         An action about prod or money needs the user's own yes on their phone (pending_confirmation), as in
-        answer_questions. Only press what the user told you to."""
+        answer_questions: the phone shows the action's instruction and draft too, and the press is refused if the
+        action changed or the patrol moved on before the user's yes. Only press what the user told you to."""
+        from . import confirm as phone
         from . import cron
-        who = f"chat bot {_client.get()}"
-        st = cron.read_state(home).get(patrol)
-        if not isinstance(st, dict):
-            return {"ok": False, "error": f"no patrol {patrol!r} (names from `patrols`)"}
-        f, a = cron.find_action(st, focuson, action)
-        f, a = f or {"id": focuson}, a or {}
-        why = [f"mentions {w!r}" for w in owner_confirm.hits(
-            [f.get("what"), f.get("why"), a.get("label"), a.get("instruction"), a.get("draft"), text], cfg)]
+        who = f"{cron.BY_CHAT_BOT} {_client.get()}"
 
-        def press(by: str = who):
-            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=by)
+        def snapshot() -> dict | None:   # what the user's yes is about: it must still be so when the yes comes
+            st = cron.read_state(home).get(patrol)
+            if not isinstance(st, dict):
+                return None
+            f, a = cron.find_action(st, focuson, action)
+            rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+            return {"what": (f or {}).get("what"), "why": (f or {}).get("why"), "label": (a or {}).get("label"),
+                    "instruction": (a or {}).get("instruction"), "draft": (a or {}).get("draft"),
+                    "offered": (a or {}).get("offered", rep.get("at")), "state": (a or {}).get("state"),
+                    "stale": cron.stale_reason(st, cron._num((a or {}).get("offered", rep.get("at"))))}
+        before = snapshot()
+        if before is None:
+            return {"ok": False, "error": f"no patrol {patrol!r} (names from `patrols`)"}
+        why = [f"mentions {w!r}" for w in owner_confirm.hits(
+            [before["what"], before["why"], before["label"], before["instruction"], before["draft"], text], cfg)]
         if not why:
-            return press()
-        label = a.get("label") or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
-        words = f"Press {label!r} on {f.get('what') or 'its own actions'!r} of patrol {patrol}" + (
-            f": {text}" if text else "")
-        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words,
-                                 lambda: press(f"{cron.BY_PASSKEY}, via {who}")) | {"why": why}
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=who)
+        if before["stale"] and action not in (cron.RESOLVE, cron.SESSION):
+            return {"ok": False, "stale": True, "why": why,
+                    "text": f"State changed since this was offered ({before['stale']}): this needs the user's own yes, "
+                            "and a stale one can't be confirmed from the phone. Let the user choose in Tower control."}
+        label = before["label"] or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
+        words = f"Press {label!r} on {before['what'] or 'its own actions'!r} of patrol {patrol}" + (
+            f". Instruction: {before['instruction']}" if before["instruction"] else "") + (
+            f". Text to stage: «{before['draft']}»" if before["draft"] else "") + (f". Note: {text}" if text else "")
+        if len(words) > phone.TEXT_LIMIT:
+            return {"ok": False, "needs_confirmation": True, "why": why,
+                    "error": f"this needs the user's own yes, and the action with its instruction and draft is longer "
+                             f"than the phone shows ({phone.TEXT_LIMIT} characters): let the user choose in Tower control"}
+
+        def confirmed() -> dict:
+            now = snapshot()
+            if now != before:
+                return {"ok": False, "changed": True,
+                        "error": "the action changed after the user's yes was asked (its text, draft, state, or a newer "
+                                 "run): nothing was pressed. Ask again"}
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=False, by=f"{cron.BY_PASSKEY}, via {who}")
+        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words, confirmed) | {"why": why}
 
     @tool("act")
     def stage_draft(id: int, text: str | None = None, shorter: bool = False) -> dict:

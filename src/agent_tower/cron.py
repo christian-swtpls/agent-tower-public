@@ -2456,6 +2456,18 @@ def _item_id(fid) -> str:
     return JOB_ITEM if fid in (None, "", JOB_ITEM) else str(fid)
 
 
+def stale_reason(st: dict, offered: float) -> str | None:
+    """Why the job moved on since an action was offered at `offered` (a newer run started, or the notes were edited
+    by hand), else None."""
+    newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > offered]
+    if newer:
+        return f"a newer run started {_stamp(_num(newer[-1]['at']))}"
+    notes = clean_notes(st.get("notes"))
+    if notes and notes["by"] == "hand" and notes["at"] > offered:
+        return f"the notes were edited by hand {_stamp(notes['at'])}"
+    return None
+
+
 def choose(home: Path, name: str, item, action_id: str, text: str | None = None, confirm: bool = False,
            now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None,
            draft: str | None = None) -> dict:
@@ -2524,11 +2536,8 @@ def choose(home: Path, name: str, item, action_id: str, text: str | None = None,
             return {"ok": False, "gone": True, "text": f"Already decided: {action['label']!r}. Nothing more was done."
                     if action["state"] == "chosen" else f"That action is {action['state']}. Nothing was done."}
         offered = _num(action.get("offered"))
-        newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > offered]
-        notes = clean_notes(st.get("notes"))
-        if not confirm and (newer or (notes and notes["by"] == "hand" and notes["at"] > offered)):
-            why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
-                f"the notes were edited by hand {_stamp(notes['at'])}"
+        why = stale_reason(st, offered)
+        if not confirm and why:
             return {"ok": False, "stale": True, "text": f"State changed since this was offered ({why}). Still do it?"}
         if action_id != OTHER and action["kind"] != "link":
             stored.update(state="chosen", chosen_at=now, by=by)

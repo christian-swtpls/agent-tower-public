@@ -175,6 +175,10 @@ holds them back:
   once and delivers nothing. The tower asks you on your phone through `agent-tower confirm` ([confirm.md](confirm.md))
   with the exact answer text. After your passkey yes it delivers, as if you had clicked. A no, or 15 minutes
   without an answer, delivers nothing and the panel stays open. `panel` and `patrols` show how it stands.
+- **Patrol choices**: the phone shows the action's label, focuson, instruction and the draft it would stage (longer
+  than the phone shows: refused, choose in Tower control). If the action's text, draft or state changed, or a newer
+  run started, between the question and your yes, nothing is pressed. A choice that is already stale (the patrol
+  moved on since it was offered) is not asked at all: choose it in Tower control.
 - **Which phone**: every key registered with `agent-tower confirm add`, or only the fingerprints in
   `[mcp_remote].confirm_keys`. Without a key the step is refused: answer in Tower control.
 - **What it assumes**: an agent that drives a browser with a software authenticator could register a key of its own,
