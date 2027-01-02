@@ -284,10 +284,13 @@ sign = "🤖"                            # how the board's agents start their co
   - when the session isn't working (idle: nothing to stop; waiting: a prompt or question is open, and Esc would
     answer it);
   - a second time for the same session within 2 minutes (`mcp-remote-interrupts.json`);
-  - while a tool call of the session or its subagents still runs (a PreToolUse with no PostToolUse yet) and names a
+  - while a tool call of the session, its subagents or a child session (an OpenCode child `ses_…`, a session
+    registered under it) still runs (a PreToolUse in the last 6 hours with no PostToolUse yet) and names a
     word of `[mcp_remote].no_interrupt` in `config.toml`, e.g. `no_interrupt = ["deploy", "migrate"]` (default:
     `deploy`, `migrate`, `migration`, `release`, `directus-deploy apply`; any case, anywhere in the command). A
-    half-finished deploy is worse than a slow one: only the user stops those, in the tab.
+    half-finished deploy is worse than a slow one: only the user stops those, in the tab;
+  - when a permission prompt shows in a Claude or Codex pane right before the Esc would go (the screen is read
+    first): Esc would answer it, and that is the user's to answer.
   Each stop pushes a note to the user: "<client> stopped <tab>: <reason>". OpenCode 1.x tabs are not supported (no
   server to ask); the tool says so.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

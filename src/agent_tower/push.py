@@ -70,6 +70,15 @@ SGR = re.compile(r"\x1b\[[0-9;]*m")
 OPENCODE_OPTIONS = ("Allow once", "Allow always", "Reject")
 
 
+CODEX_PROMPT_OPEN = re.compile(r"Would you like to (run|make|apply|allow)")   # Codex's approval dialog
+
+
+def permission_on_screen(screen: str) -> bool:
+    """A permission prompt is open on a pane's screen (Claude's, Codex's or OpenCode's dialog): Esc there answers it."""
+    plain = SGR.sub("", screen or "")
+    return bool(PROMPT_OPEN.search(plain) or CODEX_PROMPT_OPEN.search(plain) or opencode_dialog(plain))
+
+
 def opencode_dialog(screen: str) -> list[str] | None:
     """The lines of opencode's open permission dialog: from its last "Permission required" through the row of its
     three options. None when there is no such block (no dialog, or a layout that splits the options, as on a

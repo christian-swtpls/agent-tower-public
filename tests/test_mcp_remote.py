@@ -961,8 +961,9 @@ def stops(conn, cfg, tower, monkeypatch):
     now = time.time()
     store.ingest_hook(conn, hook("UserPromptSubmit", prompt="build it"), ts=now)
     store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt="build it"), ts=now)
-    done = {"keys": [], "api": [], "pushed": []}
-    monkeypatch.setattr(mcp_remote, "_tmux", lambda *a: done["keys"].append(a) or "")
+    done = {"keys": [], "api": [], "pushed": [], "screen": "✻ Working… (esc to interrupt)"}
+    monkeypatch.setattr(mcp_remote, "_tmux", lambda *a: done["screen"] if a[0] == "capture-pane"
+                        else done["keys"].append(a) or "")
     server = {"url": "http://127.0.0.1:4100", "password": "pw"}
     monkeypatch.setattr(mcp_remote, "opencode_servers", lambda: [{"url": "http://127.0.0.1:4000", "password": "x"},
                                                                   server])
@@ -1015,6 +1016,29 @@ def test_interrupt_refuses_while_a_deploy_runs(conn, cfg, client, tower, stops):
     store.ingest_hook(conn, hook("PostToolUse", tool_name="Bash", tool_use_id="t1",
                                  tool_input={"command": "npx directus-deploy apply --target staging"}), ts=time.time())
     assert call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})["ok"]
+
+
+def test_interrupt_refuses_while_a_subagent_or_child_session_deploys_even_for_long(conn, cfg, client, tower, stops):
+    cfg.in_tool_max_s = 60   # the guard has its own look-back: a deploy may run for hours
+    store.ingest_hook(conn, hook("PreToolUse", tool_name="Bash", tool_use_id="t2", agent_id="a1",
+                                 tool_input={"command": "./release.sh"}), ts=time.time() - 3 * 3600)
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="and the docs"), ts=time.time())   # working now
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})
+    assert not out["ok"] and "'release'" in out["error"] and stops["keys"] == []
+    # an OpenCode child session with its own ses_ id, under collections
+    store.ingest_hook(conn, hook("PreToolUse", "ses_child", tool_name="bash", tool_use_id="t3",
+                                 tool_input={"command": "npm run migrate"}), ctx={"opencode": True}, ts=time.time())
+    conn.execute("UPDATE agents SET parent_key=? WHERE key='ses_child'", (OC,))
+    out = call(client, cfg, "interrupt", {"to": "collections", "reason": "too slow"})
+    assert not out["ok"] and "'migrate'" in out["error"] and not any(p.endswith("/interrupt") for _, p, _ in stops["api"])
+
+
+def test_interrupt_sends_no_esc_onto_a_permission_prompt(conn, cfg, client, tower, stops):
+    stops["screen"] = "Bash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No"
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "stop"})
+    assert not out["ok"] and "permission prompt is open" in out["error"] and stops["keys"] == [] and tower == []
+    stops["screen"] = "Would you like to run the following command?\n  $ make deploy"
+    assert "permission prompt" in call(client, cfg, "interrupt", {"to": "planner", "reason": "stop"})["error"]
 
 
 def test_no_interrupt_words_come_from_the_config(cfg):

@@ -1399,21 +1399,42 @@ def no_interrupt_words(cfg) -> list[str]:
     return [w for w in (" ".join(str(x).split()).casefold() for x in words) if w]
 
 
-def guarded_call(conn, cfg, session_id: str, words: list[str], now: float | None = None) -> str | None:
-    """A tool call of the session (or one of its subagents) that still runs (PreToolUse, no PostToolUse yet) and
-    names one of `words`: its summary, else None. A half-finished deploy is worse than a slow one."""
+GUARD_LOOK_BACK_S = 6 * 3600   # how far back guarded_call looks for a call still running: a deploy can take hours
+
+
+def _family(conn, key: str, session_id: str) -> tuple[set[str], set[str]]:
+    """(session ids, agent keys) of a session and everything under it: its subagents (session_id/agent_id, same
+    session id) and child sessions with their own id (an OpenCode child ses_…, a session registered under it)."""
+    ids, keys, todo = {session_id}, {key}, [key]
+    while todo and len(keys) < 200:
+        for r in conn.execute("SELECT key, session_id FROM agents WHERE parent_key=?", (todo.pop(),)).fetchall():
+            if r["key"] not in keys:
+                keys.add(r["key"])
+                ids.add(r["session_id"])
+                todo.append(r["key"])
+    return {i for i in ids if i}, keys
+
+
+def guarded_call(conn, cfg, session_id: str, words: list[str], now: float | None = None,
+                 key: str | None = None) -> str | None:
+    """A tool call of the session, one of its subagents or a child session (key: the session's) that still runs
+    (PreToolUse, no PostToolUse yet, in the last GUARD_LOOK_BACK_S) and names one of `words`: its summary, else
+    None. A half-finished deploy is worse than a slow one."""
     now = time.time() if now is None else now
     if not words:
         return None
-    rows = conn.execute("SELECT id, agent_key, tool_use_id, summary, payload FROM events WHERE session_id=? AND "
-                        "event_type='PreToolUse' AND ts>=? ORDER BY id DESC LIMIT ?",
-                        (session_id, now - cfg.in_tool_max_s, CALLS_LOOKED_AT)).fetchall()
+    ids, keys = _family(conn, key or session_id, session_id)
+    qi, qk = ",".join("?" * len(ids)), ",".join("?" * len(keys))
+    rows = conn.execute(f"SELECT id, session_id, agent_key, tool_use_id, summary, payload FROM events WHERE "
+                        f"(session_id IN ({qi}) OR agent_key IN ({qk})) AND event_type='PreToolUse' AND ts>=? "
+                        "ORDER BY id DESC LIMIT ?",
+                        (*ids, *keys, now - GUARD_LOOK_BACK_S, CALLS_LOOKED_AT)).fetchall()
     for r in rows:
         post = "event_type IN ('PostToolUse','PostToolUseFailure')"
         ended = (f"SELECT 1 FROM events WHERE tool_use_id=? AND {post} LIMIT 1", (r["tool_use_id"],)) \
             if r["tool_use_id"] else (   # no call id: any later end of the same agent's call counts
                 f"SELECT 1 FROM events WHERE session_id=? AND agent_key IS ? AND id>? AND {post} LIMIT 1",
-                (session_id, r["agent_key"], r["id"]))
+                (r["session_id"], r["agent_key"], r["id"]))
         if conn.execute(*ended).fetchone():
             continue
         try:
@@ -1480,9 +1501,18 @@ def opencode_interrupt(session_id: str, servers: list[dict] | None = None, api=N
 
 
 def _stop_turn(pane: str, agent: str, session_id: str) -> str | None:
-    """Claude Code and Codex: Esc in the pane (what stops their turn by hand). OpenCode: its API, no keystrokes."""
+    """Claude Code and Codex: Esc in the pane (what stops their turn by hand), unless a permission prompt shows
+    there right then: Esc would answer it (deny), which is the user's to do. OpenCode: its API, no keystrokes."""
+    from . import push
     if agent == "opencode":
         return opencode_interrupt(session_id)
+    try:
+        screen = _tmux("capture-pane", "-p", "-t", pane)
+    except (subprocess.SubprocessError, OSError) as error:
+        return f"its screen could not be read, so no key was sent: {error}"
+    if push.permission_on_screen(screen):
+        return ("a permission prompt is open in its tab right now, and Esc would answer it: that is the user's to "
+                "answer. Tell the user")
     try:
         _tmux("send-keys", "-t", pane, "Escape")
     except (subprocess.SubprocessError, OSError) as error:
@@ -1507,7 +1537,7 @@ def _interrupt(c, cfg, s: dict, client: str, reason: str, now: float | None = No
     at = messages.pane_of(c, s["key"])
     if row is None or at is None:
         return {"ok": False, "error": f"{name} can't be reached in a tab"}
-    if hit := guarded_call(c, cfg, row["session_id"], no_interrupt_words(cfg), now):
+    if hit := guarded_call(c, cfg, row["session_id"], no_interrupt_words(cfg), now, key=s["key"]):
         return {"ok": False, "error": f"{name} runs a guarded step right now: {hit}. Stopping that half-way is worse "
                                       "than waiting, so only the user stops it, in the tab"}
     home = Path(cfg.home)
