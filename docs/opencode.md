@@ -310,13 +310,17 @@ labels were cut to "Sc…".
 - Questions, answered or dismissed (anywhere), go back to the chat: `Layout.ClosePanel` closes nothing here, so
   `tools.js` taps OpenCode's Session tab once the panel it saw with "N questions for you" says "No questions for you
   in this session." One opened empty stays.
-- The photo/mic buttons show only while OpenCode's message row (a button named exactly Send or Stop) does.
-- Hold Send to talk (`tools.js`, the phone's counterpart of holding Space): a transparent button of ours (`#hold`,
-  `touch-action: none`) lies over OpenCode's Send while Send (not Stop) shows. A press longer than 450 ms starts
-  listening (with a short vibration), letting go pastes the words and sends; let go more than 48 px off Send and they
-  are pasted unsent. A short tap clicks OpenCode's Send through its accessible element. Listening on OpenCode's own
-  page did nothing on a phone: its canvas-drawn buttons keep the touches. Safari starts speech only from a tap: there it
-  starts at the release, and the next tap on Send sends. The mic button still ends any of these unsent.
+- The photo/mic buttons show only while OpenCode's message row (its Send or Stop, found as below) does.
+- Voice from the Tower's own buttons (`tools.js` `towerVoice`, called by the web app, `web_app/shell.html`): on a
+  phone, hold the logo (450 ms) and speak, let go to paste the words into the message box and send, let go more than
+  48 px off it to paste them unsent; a short tap still opens Tower control. On a desktop the sidebar's mic button (where
+  the terminal-tower link was; Tower control → Start page links to `/?terminal` now) starts on a click and pastes unsent
+  on the next, or works the same as the logo when held. Safari starts speech only from a tap: there it starts at the
+  release, and the next tap sends. Nothing of OpenCode's is pressed except its Send, after the words are in.
+- `tools.js` finds OpenCode's Send by what it does, not by its name (OpenCode follows the user's language: "Senden"):
+  the rightmost button in the rows under the message box's cursor that is disabled while the box is empty. Its name is
+  remembered; whatever stands on its spot during a turn (Stop) is the row's action button. The photo/mic buttons and
+  the hold-Space send use it.
 - Known: a tab in the background drops taps (the canvas repaints late); test in a foreground tab. Answers and draft
   edits typed but not sent are lost when the page reloads.
 

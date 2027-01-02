@@ -322,7 +322,7 @@
     draw()
   }
   // Start page: what the tower's address opens, the terminal tower or the web app (/web/, web.py). The other stays
-  // reachable: the web app's sidebar links to /?terminal, this row to /web/.
+  // reachable: this row links to /web/ and to /?terminal (the web app's sidebar has the mic button there now).
   let startBusy = ''
   async function setStart(value) {
     startBusy = value
@@ -346,7 +346,7 @@
         onclick: () => update.start !== id && setStart(id) }, startBusy === id ? '…' : label))),
       ' ', web
         ? h('span', { class: update.web_running ? 'tc-good' : 'tc-muted' }, update.web_running ? '● running · ' : 'starting… · ',
-          h('a', { href: '/web/' }, 'open'))
+          h('a', { href: '/web/' }, 'open'), ' · ', h('a', { href: '/?terminal' }, 'terminal tower'))
         : h('span', { class: 'tc-muted' }, 'the web app runs while this is Web app'))]
   }
   function changeList(changes, limit = 6) {

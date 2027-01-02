@@ -30,8 +30,28 @@
   const pasteText = (text) => paste((d) => d.setData("text/plain", text))
   const pasteImage = async (file) => { const bytes = await file.arrayBuffer()
     await paste((d, w) => d.items.add(new w.File([bytes], file.name || "photo.jpg", { type: file.type }))) }
-  // On a narrow page the buttons sit in opencode's own row, between "!" and Send: shown only while that row is (its
-  // button is named exactly Send or Stop; a panel's "Send answers" is not it).
+  // On a narrow page the buttons sit in opencode's own row, between "!" and Send: shown only while that row is.
+  // OpenCode's Send is found by what it does, not by its name (OpenCode speaks the user's language: "Senden"): the
+  // rightmost button in the rows just under the message box's cursor that is disabled while the box is empty. Its name
+  // is remembered, so a panel's "Send answers" is never taken for it; while a turn runs, whatever button stands on its
+  // spot (Stop, in any language) is the row's action button.
+  let sendName = "", sendSpot = null
+  const shown = (e) => e.getBoundingClientRect().width > 0
+  const middle = (r) => r.top + r.height / 2
+  function composer(buttons) {
+    const caret = box()?.getBoundingClientRect()
+    if (caret) {
+      const idle = buttons.filter((b) => (b.disabled || b.getAttribute("aria-disabled") === "true") && shown(b) &&
+        middle(b.getBoundingClientRect()) > caret.top - 20 && middle(b.getBoundingClientRect()) < caret.top + 260)
+        .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0]
+      if (idle && name(idle)) sendName = name(idle)
+    }
+    const send = sendName ? buttons.find((b) => name(b) === sendName && shown(b)) : null
+    if (send) sendSpot = send.getBoundingClientRect()
+    const near = (r) => sendSpot && Math.abs(r.right - sendSpot.right) < 8 && Math.abs(middle(r) - middle(sendSpot)) < 8
+    const action = send ?? (sendSpot ? buttons.find((b) => shown(b) && near(b.getBoundingClientRect())) : null)
+    return { send, action }
+  }
   // The frame crops OpenCode's bars (opencode2_page.js). On a narrow page the cropped bar holds Session | Changes |
   // More, the only way back from a view that replaces the chat (a panel of the More menu, Changes): away from the
   // chat the bars show ("bars" on the frame).
@@ -51,7 +71,8 @@
   setInterval(() => {
     const doc = f.contentDocument
     const buttons = [...(doc?.querySelectorAll('button,[role="button"]') ?? [])]
-    const row = buttons.some((b) => /^(Send|Stop)$/.test(name(b)) && b.getBoundingClientRect().width > 0)
+    const { action } = composer(buttons)
+    const row = !!action
     const chat = [...(doc?.querySelectorAll('[role="tab"]') ?? [])].find((t) => name(t) === "Session")
     const away = narrow.matches && chat?.getAttribute("aria-selected") === "false"
     if (f.classList.contains("bars") !== away) f.classList.toggle("bars", away)
@@ -62,12 +83,10 @@
     // Only beside OpenCode's message box: without one on screen (a dock panel over the chat) they have nothing to paste
     // into, and in the page's corner they would sit on the panel's footer. While listening, always (to stop it).
     bar.style.visibility = (row && !away && !covered) || on ? "visible" : "hidden"
-    besideSend(buttons)   // narrow too: the fixed corner spot sat under the message box once the model name was long
+    besideSend(buttons, action)   // narrow too: the fixed corner spot sat under the message box once the model name was long
     ownLinks()
     terminalPaste()
     holdSpace()
-    holdShown = row && !away && !covered
-    placeHold()
   }, 300)
 
   // Paste into OpenCode's terminal: its Ctrl+V / Cmd+V reads the clipboard through navigator.clipboard.read(), which
@@ -110,13 +129,16 @@
   // its real positions. Without room there (a long model name), just above the message box's right corner. Without a
   // message box, the page's corner (the CSS).
   const GAP = 6
-  function besideSend(buttons) {
-    const send = buttons.find((b) => /^(Send|Stop)$/.test(name(b)))?.getBoundingClientRect()
+  function besideSend(buttons, action) {
+    const send = action?.getBoundingClientRect()
     if (!send?.width) { bar.style.left = bar.style.top = bar.style.right = bar.style.bottom = ""; return }
     const frame = f.getBoundingClientRect(), width = bar.offsetWidth || 88, height = bar.offsetHeight || 44
-    const model = buttons.find((b) => /^Choose model/.test(name(b)))?.getBoundingClientRect()
+    // the nearest button left of Send in its row (the model picker on a wide page)
+    const model = buttons.map((b) => b.getBoundingClientRect())
+      .filter((r) => r.width && r.right <= send.left && Math.abs(middle(r) - middle(send)) < 8)
+      .sort((a, b) => b.right - a.right)[0]
     let left = send.left - GAP - width, top = send.top + send.height / 2 - height / 2
-    if (model?.width && model.right + GAP > left) {
+    if (model?.width && model.right + 2 > left) {   // 2 px: the narrow row leaves "!" just 3 px short of GAP
       const box = f.contentDocument.querySelector('form[aria-label="Prompt"]')?.getBoundingClientRect()
       left = send.right - width
       top = (box?.height ? box.top : send.top - 40) - GAP - height
@@ -181,7 +203,7 @@
   let hint = "Listening… tap the mic to finish"
   function send() {
     setTimeout(() => {
-      const b = [...f.contentDocument.querySelectorAll('button,[role="button"]')].find((e) => name(e) === "Send")
+      const b = sendButton()
       if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") b.click()
     }, 80)
   }
@@ -210,78 +232,20 @@
     w.__towerSpace = true
   }
 
-  // Hold Send to talk (a phone has no Space to hold, and the mic button is small): a press on Send longer than PRESS
-  // starts listening, letting go sends; let go away from Send (more than SLIDE px) and the words are pasted unsent. A
-  // short tap sends as before. OpenCode draws its buttons itself and may keep or cancel touches on them, so the press
-  // lands on a button of our own laid over Send (`#hold`, touch-action none: no scroll, menu or cancel takes it over);
-  // a short tap clicks OpenCode's Send through its accessible element, as the hold-Space send does.
-  // Safari starts speech only from a tap: there it starts at the release, and the next tap on Send sends.
-  const PRESS = 450, SLIDE = 48
-  const hold = Object.assign(document.createElement("div"), { id: "hold", hidden: true })
-  hold.setAttribute("aria-hidden", "true")
-  hold.style.cssText = "position:fixed;z-index:5;touch-action:none;user-select:none;-webkit-user-select:none;" +
-    "-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;background:transparent"
-  document.body.append(hold)
-  const sendButton = () => [...(f.contentDocument?.querySelectorAll('button,[role="button"]') ?? [])]
-    .find((e) => name(e) === "Send" && e.getBoundingClientRect().width > 0)
-  function clickSend() {
-    const b = sendButton()
-    if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") b.click()
+  // For the Tower's own page around this one (web_app/shell.html): the phone's logo held, the desktop's mic button.
+  // start() returns false when speech would not start (Safari, outside a tap); finish(true) pastes the words and sends.
+  const sendButton = () => composer([...(f.contentDocument?.querySelectorAll('button,[role="button"]') ?? [])]).send
+  window.towerVoice = {
+    start(text) {
+      if (on) return true
+      hint = text || hint
+      const s = start()
+      hint = "Listening… tap the mic to finish"
+      return !!s
+    },
+    finish(sending) { const s = on; if (!s) return; s.send = sending; stop() },
+    get listening() { return !!on },
   }
-  // Lies over Send while Send shows (not Stop: that one stays OpenCode's) and nothing covers it; follows it every frame
-  // (and from the 300 ms loop, as a background tab gets no frames)
-  let holdShown = false
-  function placeHold() {
-    const b = holdShown || latched || press ? sendButton() : null
-    const r = b?.getBoundingClientRect(), frame = f.getBoundingClientRect()
-    if (!r) { if (!press) hold.hidden = true }
-    else {
-      Object.assign(hold.style, { left: `${frame.left + r.left}px`, top: `${frame.top + r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
-      hold.hidden = false
-    }
-  }
-  const followSend = () => { placeHold(); requestAnimationFrame(followSend) }
-  let timer = 0, press = null, latched = null
-  const listen = (text) => { hint = text; const s = start(); hint = "Listening… tap the mic to finish"; return s }
-  const finish = (s, sending) => { if (s && on === s) { s.send = sending; stop() } }
-  const latch = (s) => { latched = s; if (s) say("Listening… tap Send to send, the mic to keep it unsent") }
-  hold.addEventListener("pointerdown", (e) => {
-    e.preventDefault()   // keeps the message box focused (and the keyboard up)
-    if (!e.isPrimary || e.button > 0) return
-    try { hold.setPointerCapture(e.pointerId) } catch {}
-    clearTimeout(timer)
-    if (press?.s && on === press.s) latched = press.s   // a press whose release never came
-    press = null
-    if (latched) { const s = latched; latched = null; return finish(s, true) }   // the tap that ends a latched recording
-    const r = hold.getBoundingClientRect()
-    press = { id: e.pointerId, r, live: false, s: null }
-    if (on || !Recognition()) return
-    timer = setTimeout(() => {
-      if (!press) return
-      press.live = true
-      navigator.vibrate?.(30)
-      press.s = listen("Listening… let go to send, slide away to keep it unsent")
-    }, PRESS)
-  })
-  const inside = (r, x, y, pad) => x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
-  hold.addEventListener("pointerup", (e) => {
-    const p = press
-    if (!p || e.pointerId !== p.id) return
-    clearTimeout(timer); press = null
-    if (!p.live) return inside(p.r, e.clientX, e.clientY, SLIDE) && clickSend()   // a short tap: OpenCode's Send
-    if (!p.s) return latch(listen("Listening…"))   // speech would not start without a tap: this release is one
-    finish(p.s, inside(p.r, e.clientX, e.clientY, SLIDE))
-  })
-  hold.addEventListener("pointercancel", (e) => {
-    const p = press
-    if (!p || e.pointerId !== p.id) return
-    clearTimeout(timer); press = null
-    if (p.s && on === p.s) latch(p.s)
-  })
-  hold.addEventListener("contextmenu", (e) => e.preventDefault())
-  // A stop from elsewhere (the mic button, an error) ends the latch too
-  setInterval(() => { if (latched && on !== latched) latched = null }, 500)
-  requestAnimationFrame(followSend)
 
   // The keyboard belongs to OpenCode's page. The Tower listens for its Ctrl+Alt shortcuts on this window (web-tabs.js).
   addEventListener("focus", () => f.contentWindow.focus())
