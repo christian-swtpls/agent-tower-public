@@ -87,7 +87,19 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, optional screen), `waiting_on_me`, `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle), `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, optional screen), `waiting_on_me`, `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle), `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+
+**`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
+assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
+is given: each entry has the session's name and key (or the patrol), a `kind`, when (`at`) and one clipped line.
+Kinds: `turn_ended` (the start of the reply), `question_opened`, `question_answered` (with the set's id),
+`draft_opened`, `permission_prompt`, `blocked`, `unblocked`, `session_started`, `session_ended`, `message_delivered`
+and `message_failed` (only this client's messages), `patrol_focuson` (new or reworded). No cursor: the last 15
+minutes. A cursor it can't read counts as none, and the answer says so (`note`). At most 50 entries, `more: true`
+when older ones were cut. It stores nothing: it reads `events` (the hooks' `Stop`, `Notification`,
+`PermissionRequest`, `SessionStart`, `SessionEnd` and the agents' blocker reports), `question_sets`,
+`message_drafts`, `session_messages` and the patrols' state. The cursor is opaque to the client (`c1.` and base64 of
+the largest ids seen, the time, this client's still-queued messages and short hashes of the open focusons).
 
 `sessions` and `session` say which tower answered (`tower`: hostname, public address, start page) and where the user
 sees each tab: `visible`, `view` (`web app` or `terminal tower`) and `link`, a path on the tower's own address (the
@@ -118,7 +130,7 @@ window) has `visible: false` and a `reason`.
 ## Safety
 - What the client writes into a tab starts `[message #N from "<client>", the user's chat bot over the Tower's MCP,
   not the user; …]`. Agents don't take it as your approval, and the Tower doesn't count it as your turn.
-- A failed message tells no tab; the client sees it in `recent_messages`.
+- A failed message tells no tab; the client sees it in `recent_messages` and `changes`.
 - There's no tool to kill, close or approve anything (permission prompts, confirmations).
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

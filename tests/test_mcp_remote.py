@@ -488,3 +488,102 @@ def test_when_the_web_app_fails_the_tab_opens_in_the_terminal_tower(cfg, tower, 
     monkeypatch.setenv("TOWER_SESSION", "main")
     out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
     assert out["ok"] and out["window"] and "refused" in out["note"]
+
+
+# ---------------------------------------------------------------- changes: what happened since a cursor
+
+
+def kinds(out):
+    return [(x.get("session") or x.get("patrol"), x["kind"]) for x in out["changes"]]
+
+
+def test_changes_round_trip_and_an_empty_result(conn, cfg, client):
+    first = call(client, cfg, "changes")
+    assert first["ok"] and first["cursor"].startswith("c1.") and "note" not in first
+    assert ("planner", "session_started") in kinds(first)   # the fixture's sessions started in the last 15 min
+    again = call(client, cfg, "changes", {"since": first["cursor"]})
+    assert again["changes"] == [] and "more" not in again
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Deployed to test3.\nAll green."))
+    out = call(client, cfg, "changes", {"since": again["cursor"]})
+    [turn] = out["changes"]
+    assert (turn["session"], turn["key"], turn["kind"], turn["text"]) == ("planner", "s1", "turn_ended",
+                                                                          "Deployed to test3. All green.")
+    assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
+
+
+def test_changes_takes_a_garbled_cursor_as_none_and_says_so(cfg, client):
+    for bad in ("nonsense", "c1.!!!", "c1.e30", mcp_remote._encode({"e": "x"})):
+        out = call(client, cfg, "changes", {"since": bad})
+        assert out["ok"] and "not understood" in out["note"] and out["cursor"].startswith("c1.")
+
+
+def test_changes_covers_every_kind(conn, cfg, client, monkeypatch):
+    from agent_tower import cron
+    now = time.time()
+    state = {"inbox": {"focusons": [{"id": "t1", "what": "Reply to Jo", "state": "open", "raised_at": now - 5000,
+                                     "at": now - 5000}]}}
+    monkeypatch.setattr(cron, "read_state", lambda home: state)
+    start = call(client, cfg, "changes")["cursor"]
+    # hook events
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Which box?"), ts=now + 1)
+    store.ingest_hook(conn, hook("PermissionRequest", OC, tool_name="Bash", tool_input={"command": "rm -rf x"}),
+                      ctx={"opencode": True, "pid": 77, "tmux_pane": "%6"}, ts=now + 2)
+    store.ingest_hook(conn, hook("Notification", OC, notification_type="permission_prompt",
+                                 message="Claude needs your permission to use Bash"),
+                      ctx={"opencode": True, "pid": 77, "tmux_pane": "%6"}, ts=now + 3)   # the same prompt: one entry
+    store.add_blocker(conn, "s1", "needs the staging key", ts=now + 4)
+    store.resume(conn, "s1", "got it", ts=now + 5)
+    store.ingest_hook(conn, hook("SessionStart", "s9", source="startup"), ts=now + 6)
+    store.ingest_hook(conn, hook("SessionEnd", "s9", reason="prompt_input_exit"), ts=now + 7)
+    store.ingest_hook(conn, hook("SessionStart", "s1", source="compact"), ts=now + 7.5)   # no new session
+    # questions, drafts, messages
+    q = questions.ask(conn, "s1", [{"title": "Box", "question": "Which box?", "options": [{"label": "test3"}]}])
+    drafts.add(conn, OC, [{"title": "Reply to Jo", "to": "DM Jo", "text": "on it"}])
+    call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    call(client, cfg, "message", {"to": "collections", "text": "hi"})
+    call(client, cfg, "message", {"to": "planner", "text": "hi"}, who="Cursor")   # another client's: not listed
+    mid = call(client, cfg, "changes", {"since": start})
+    got = kinds(mid)
+    for want in [("planner", "turn_ended"), ("collections", "permission_prompt"), ("planner", "blocked"),
+                 ("planner", "unblocked"), ("s9", "session_started"), ("s9", "session_ended"),
+                 ("planner", "question_opened"), ("collections", "draft_opened")]:
+        assert want in got, (want, got)
+    assert got.count(("collections", "permission_prompt")) == 1 and ("planner", "session_started") not in got
+    assert not any(k.startswith("message_") or k == "patrol_focuson" for _, k in got)   # still queued; an old focuson
+    assert mid["changes"] == sorted(mid["changes"], key=lambda x: -x["at"])   # newest first
+    # later: an answer, a delivery, a failure, a reworded focuson
+    questions.send(conn, q["id"], [{"picked": [0]}])
+    conn.execute("UPDATE session_messages SET state='delivered', delivered_at=? WHERE to_key='s1' AND from_key=?",
+                 (time.time(), mcp_remote.sender_key("Claude Desktop")))
+    conn.execute("UPDATE session_messages SET state='failed', error='that session has ended' WHERE to_key=?", (OC,))
+    state["inbox"]["focusons"][0]["what"] = "Reply to Jo today"
+    out = call(client, cfg, "changes", {"since": mid["cursor"]})
+    assert sorted(kinds(out)) == sorted([("planner", "question_answered"), ("planner", "message_delivered"),
+                                         ("collections", "message_failed"), ("inbox", "patrol_focuson")])
+    fail = next(x for x in out["changes"] if x["kind"] == "message_failed")
+    assert "that session has ended" in fail["text"] and fail["id"]
+    assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
+
+
+def test_changes_stays_small(conn, cfg, client):
+    start = call(client, cfg, "changes")["cursor"]
+    for i in range(70):
+        store.ingest_hook(conn, hook("Stop", last_assistant_message=f"turn {i} " + "x" * 500), ts=time.time() + i)
+    out = call(client, cfg, "changes", {"since": start})
+    assert len(out["changes"]) == mcp_remote.CHANGES_MAX and out["more"] is True
+    assert out["changes"][0]["text"].startswith("turn 69") and all(len(x["text"]) <= mcp_remote.CHANGE_CLIP
+                                                                   for x in out["changes"])
+
+
+def test_changes_is_quick_on_a_busy_tower(conn, cfg, tower):
+    now = time.time()
+    for n in range(20):
+        for i in range(500):
+            store.insert_event(conn, ts=now - 3600 + i, agent=f"s{n}", session_id=f"s{n}", event_type="PreToolUse",
+                               source="hook", summary="Bash: ls", payload={})
+    cur = mcp_remote._changes(conn, cfg, None, "Claude Desktop")["cursor"]
+    for n in range(20):
+        store.ingest_hook(conn, hook("Stop", f"s{n}", last_assistant_message="done"))
+    started = time.perf_counter()
+    out = mcp_remote._changes(conn, cfg, cur, "Claude Desktop")
+    assert len(out["changes"]) == 20 and time.perf_counter() - started < 0.2
