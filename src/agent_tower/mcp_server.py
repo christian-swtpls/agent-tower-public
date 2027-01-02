@@ -278,6 +278,9 @@ def ask_user(ctx: Context, questions: list[dict | str], replace: bool = False, a
     "why": one line the user needs to decide, "options": [{"label", "detail", "recommended": true}], "multi": false}.
     They can always type their own answer, skip, ask for more context or leave it to you, so don't add such options; no options makes it a
     text question. Recommend at most one option (several with multi), and only if you mean it.
+    Add "confirm": true to a question whose answer must be the user's own yes (a go for prod, real money, a real product
+    decision): answered from their chat bot over the Tower's remote MCP, it reaches you only after they confirmed it on
+    their phone. The Tower also does this by itself for questions that name prod or money words.
     Calling again while questions are open adds to them; replace=true starts over, with [] it withdraws them (do that
     when the user answered in the chat)."""
     from . import questions as q

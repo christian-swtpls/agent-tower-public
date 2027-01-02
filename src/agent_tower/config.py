@@ -83,6 +83,10 @@ class Config:
     log_watch: list | None = None   # None = logwatch.DEFAULT_WATCHES
     log_glob: str | None = None
     log_scan_s: float = 15.0
+    # [mcp_remote] (owner_confirm.py): confirm_words = the words that make an answer over the remote MCP wait for the
+    # user's passkey yes (default owner_confirm.DEFAULT_WORDS); confirm_keys = the key fingerprints that may give it
+    # (default: every key `agent-tower confirm add` registered).
+    mcp_remote: dict = field(default_factory=dict)
 
     @property
     def watches(self) -> list:

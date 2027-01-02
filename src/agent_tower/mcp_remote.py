@@ -4,11 +4,13 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 `agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
 (the sessions, a session's recent timeline (history.py), what waits on the user, patrols) and a few of the user's
-actions (write to a tab, answer its questions, stage its drafts, open a tab, set up and change patrols, push a
-notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch). It never kills, closes or
-approves anything, and what it writes into a tab says it came from the chat bot, not the user (messages.REMOTE); so
-does every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the
-user with a Pause button when it is added or changed.
+actions (write to a tab, answer its questions, press a patrol's choices, stage its drafts, open a tab, set up and
+change patrols, push a notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch). It
+never kills, closes or approves anything, and what it writes into a tab says it came from the chat bot, not the user
+(messages.REMOTE); so does every run of a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes
+and is pushed to the user with a Pause button when it is added or changed. An answer or choice about prod, money or a
+decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
+(owner_confirm.py); without that yes nothing is delivered.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -221,7 +223,7 @@ def build(cfg):
     """A fresh MCP server with the remote tools (each start of the HTTP app needs its own)."""
     from mcp.server.mcpserver import MCPServer
 
-    from . import db, drafts, messages, push, questions, store, view
+    from . import db, drafts, messages, owner_confirm, push, questions, store, view
 
     home = Path(cfg.home)
     server = MCPServer("agent-tower", **_auth(cfg), instructions=(
@@ -395,7 +397,8 @@ def build(cfg):
                 q = questions.open_set(c, key) if key in names else None
                 if q:
                     out["questions"].append({"session": names.get(key, key), "key": key, "id": q["id"],
-                                             "questions": q["questions"]})
+                                             "questions": q["questions"], "needs_confirmation": any(
+                                                 owner_confirm.question_reasons(x, cfg) for x in q["questions"])})
             out["drafts"] = [{"session": names.get(key, key), **drafts.public(d)}
                              for key in drafts.by_session(c) if key in names for d in drafts.open_drafts(c, key)]
             out["watches"] = [w | {"session": names[w["session"]], "key": w["session"]}
@@ -419,6 +422,43 @@ def build(cfg):
         with conn() as c:
             names = {s["key"]: s["name"] for s in there(c)}
             return _changes(c, cfg, since, _client.get(), names=names)
+
+    @tool("read")
+    def panel(id: int, kind: str | None = None) -> dict:
+        """One question list or message draft by its number (#12 in "[answers #12]" or "[stage draft #12]"), also
+        of a session whose tab is closed: its session, state (open, answered, delivered, failed, closed; a draft's
+        shown, staging, staged, …), the questions or the text, and whether an answer needs the user's own yes on
+        their phone (needs_confirmation, with why) and how that stands. kind: "questions" or "draft" (default: the
+        question list, else the draft)."""
+        if kind not in (None, "questions", "draft"):
+            return {"ok": False, "error": 'kind is "questions" or "draft"'}
+        with conn() as c:
+            s = questions.load(c, int(id)) if kind != "draft" else None
+            d = drafts.load(c, int(id)) if kind == "draft" or (kind is None and s is None) else None
+            if s is None and d is None:
+                return {"ok": False, "error": f"no {'draft' if kind == 'draft' else 'question list'} #{id}"}
+            item = s or d
+            names = {x["key"]: x["name"] for x in there(c)}
+            out = {"ok": True, "kind": "questions" if s else "draft", "id": int(id), "key": item["session_key"],
+                   "session": names.get(item["session_key"]), "in_tab": item["session_key"] in names}
+            if d is not None:
+                return out | drafts.public(d) | {"needs_confirmation": False}
+            why = [f"question {n}: {r}" for n, q in enumerate(s["questions"], 1)
+                   for r in owner_confirm.question_reasons(q, cfg)]
+            out |= {"state": s["state"], "created_at": s["created_at"], "questions": s["questions"],
+                    "needs_confirmation": bool(why)}
+            if why:
+                out["why"] = why
+            if s["answers"]:
+                out["answered"] = [questions.answer_text(q, a) for q, a in zip(s["questions"], s["answers"])]
+            if s["error"]:
+                out["error"] = s["error"]
+            if kind is None and drafts.load(c, int(id)) is not None:
+                out["also"] = f"draft #{id} exists too: panel(id={id}, kind=\"draft\")"
+        pending = owner_confirm.state(f"questions:{int(id)}")
+        if pending:
+            out["confirmation"] = pending
+        return out
 
     @tool("read")
     def recent_messages(limit: int = 20) -> dict:
@@ -535,12 +575,66 @@ def build(cfg):
 
     @tool("act")
     def answer_questions(id: int, answers: list[dict]) -> dict:
-        """Answer an open question list (id and questions from waiting_on_me or session), as the user would by
+        """Answer an open question list (id and questions from waiting_on_me, session or panel), as the user would by
         clicking. One answer per question, in order: {"picked": [option index, ...], "text": "optional note"},
         {"choice": "you"} (the agent decides), {"choice": "skip"}, or {"choice": "more", "text": "what is unclear"}.
-        Only send what the user told you to answer."""
+        Only send what the user told you to answer. A list that needs the user's own yes (panel says
+        needs_confirmation: prod, money, a product decision) is not sent yet: you get pending_confirmation, the user
+        confirms the exact answers on their phone, and only then the agent gets them. Tell the user to confirm."""
         with conn() as c:
-            return questions.send(c, int(id), answers)
+            s = questions.load(c, int(id))
+            fit = questions.check(s, answers)
+            if not fit["ok"]:
+                return fit
+            why = _confirm_reasons(s, fit["answers"])
+            if not why:
+                return questions.send(c, int(id), answers)
+            name = _session_name(c, s["session_key"])
+        text = f"Answer {name}'s questions #{id}: " + " · ".join(
+            f"{n}. {q['title']}: {questions.answer_text(q, a)}"
+            for n, (q, a) in enumerate(zip(s["questions"], fit["answers"]), 1))
+
+        def deliver():
+            with conn() as c2:
+                return questions.send(c2, int(id), answers)
+        return owner_confirm.ask(cfg, f"questions:{int(id)}", text, deliver) | {"why": why}
+
+    def _confirm_reasons(s: dict, answers: list[dict]) -> list[str]:
+        out = []
+        for n, (q, a) in enumerate(zip(s["questions"], answers), 1):
+            out += [f"question {n}: {r}" for r in owner_confirm.question_reasons(q, cfg)]
+            out += [f"answer {n}: mentions {w!r}" for w in owner_confirm.hits([a.get("text")], cfg)]
+        return out
+
+    def _session_name(c, key: str) -> str:
+        return next((s["name"] for s in there(c) if s["key"] == key), key)
+
+    @tool("act")
+    def patrol_choice(patrol: str, focuson: str, action: str, text: str | None = None, confirm: bool = False) -> dict:
+        """Press a focuson's action of a patrol, as the user's click on its button in Tower control does (patrol,
+        focuson and action ids from `patrols`; focuson "" for the patrol's own actions). action "other" with `text`
+        is "Something else…"; "resolve" marks the focuson done, "session" opens a tab to work on it. When the patrol
+        moved on since the action was offered you get stale=true: ask the user, then call again with confirm=true.
+        An action about prod or money needs the user's own yes on their phone (pending_confirmation), as in
+        answer_questions. Only press what the user told you to."""
+        from . import cron
+        who = f"chat bot {_client.get()}"
+        st = cron.read_state(home).get(patrol)
+        if not isinstance(st, dict):
+            return {"ok": False, "error": f"no patrol {patrol!r} (names from `patrols`)"}
+        f, a = cron.find_action(st, focuson, action)
+        f, a = f or {"id": focuson}, a or {}
+        why = [f"mentions {w!r}" for w in owner_confirm.hits(
+            [f.get("what"), f.get("why"), a.get("label"), a.get("instruction"), a.get("draft"), text], cfg)]
+
+        def press():
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=who)
+        if not why:
+            return press()
+        label = a.get("label") or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
+        words = f"Press {label!r} on {f.get('what') or 'its own actions'!r} of patrol {patrol}" + (
+            f": {text}" if text else "")
+        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words, press) | {"why": why}
 
     @tool("act")
     def stage_draft(id: int, text: str | None = None, shorter: bool = False) -> dict:
@@ -964,15 +1058,33 @@ def _patrols(cfg) -> list[dict]:
     except Exception:   # noqa: BLE001  a broken jobs file must not break the other tools
         log.exception("cron listing failed")
         return []
+    from . import owner_confirm
+
+    def actions(found: list, name: str, fid: str) -> list[dict]:   # the open ones, for patrol_choice
+        out = []
+        for a in found or []:
+            if a.get("state") != "open":
+                continue
+            item = {k: a[k] for k in ("id", "label", "kind") if a.get(k)}
+            pending = owner_confirm.state(f"patrol:{name}:{fid}:{a.get('id')}")
+            if pending:
+                item["confirmation"] = pending
+            out.append(item)
+        return out
+
     out = []
     for j in data.get("jobs") or []:
         report = j.get("report") or {}
+        name = j.get("name")
         out.append({k: v for k, v in {
-            "name": j.get("name"), "when": j.get("when"), "paused": j.get("paused"), "next": j.get("next_run"),
+            "name": name, "when": j.get("when"), "paused": j.get("paused"), "next": j.get("next_run"),
             "created_by": j.get("created_by"), "edited_by": j.get("edited_by"),
             "report": report and {"status": report.get("status"), "message": report.get("message"), "at": report.get("at")},
-            "focusons": [{"id": f.get("id"), "what": f.get("what"), "by": f.get("by"), "url": f.get("url")}
-                         for f in j.get("focusons") or []]}.items() if v not in (None, [], {})})
+            "actions": actions(j.get("job_actions"), name, ""),
+            "focusons": [{k: v for k, v in {
+                "id": f.get("id"), "what": f.get("what"), "state": f.get("state"), "by": f.get("by"),
+                "url": f.get("url"), "actions": actions(f.get("actions"), name, f.get("id"))}.items()
+                if v not in (None, [])} for f in j.get("focusons") or []]}.items() if v not in (None, [], {})})
     return out
 
 

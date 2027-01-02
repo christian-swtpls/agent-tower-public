@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `patrol_runs` (the last runs' reports and cost), `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `stage_draft`, `new_tab`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -162,6 +162,31 @@ plugin sends the same turn, tool and permission events (`docs/opencode.md`).
 Patrols the client adds are `open` jobs (a fresh session per run) in `jobs.toml`; `resume` jobs load a whole
 conversation at every run, too costly to hand out. `patrol_add` refuses a name that exists (`patrol_edit` changes one).
 
+### Your own yes for prod and money
+Some answers must never count on the chat bot's word alone: a voice assistant can mishear. `owner_confirm.py`
+holds them back:
+- **What needs it**: a question the agent asked with `"confirm": true` (`ask_user`), or a question, answer note,
+  focuson or action text that names a confirm word, as a whole word in any case ("prod" matches, "product" does
+  not). The words: config `[mcp_remote].confirm_words`, default `prod, production, live, payment(s), refund(s),
+  payout(s), stripe, money`.
+- **What happens**: `answer_questions` or `patrol_choice` returns `{"ok": true, "pending_confirmation": "<id>"}` at
+  once and delivers nothing. The tower asks you on your phone through `agent-tower confirm` ([confirm.md](confirm.md))
+  with the exact answer text. After your passkey yes it delivers, as if you had clicked. A no, or 15 minutes
+  without an answer, delivers nothing and the panel stays open. `panel` and `patrols` show how it stands.
+- **Which phone**: every key registered with `agent-tower confirm add`, or only the fingerprints in
+  `[mcp_remote].confirm_keys`. Without a key the step is refused: answer in Tower control.
+- **What it assumes**: an agent that drives a browser with a software authenticator could register a key of its own,
+  and agents can edit the config. This stops a chat bot that misheard or overstepped, not an agent set on going around
+  it. Pin `confirm_keys` to your phone's key. The question and its random number are kept only in the server's memory,
+  so a restart forgets a pending one and nothing is delivered.
+- Answers you give in Tower control itself never ask.
+
+```toml
+[mcp_remote]
+confirm_words = ["prod", "production", "payment", "refund", "payout", "stripe"]
+confirm_keys = ["<fingerprint from agent-tower confirm keys>"]
+```
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -188,4 +213,7 @@ conversation at every run, too costly to hand out. `patrol_add` refuses a name t
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A watch only sends a push to the owner's devices and writes nothing into the tab. What its push offers (Allow,
   Deny, Mute) is the owner's tap, as for a ping rule's push.
+- An answer to a question or a patrol choice about prod, money, or one the agent marked `confirm`, is delivered only
+  after your passkey yes on the phone ([above](#your-own-yes-for-prod-and-money)). Everything else the client answers
+  or presses counts as your click.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.
