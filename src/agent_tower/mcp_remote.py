@@ -8,12 +8,15 @@ few of the user's actions (write to a tab, answer its questions, press a patrol'
 tab, set up and change patrols, move a board card to a column the tower allows, push a notification, watch a tab: one
 push when it replies, asks or is blocked, push.set_watch, set standing rules, stop a working session's turn). It
 never kills, closes or approves anything: `interrupt` stops a turn as Esc would (OpenCode: its API), the agent and its
-tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt). What it writes into a
-tab, or on an issue, says it came from the chat bot, not the user (messages.REMOTE, board.move); so does every run of
-a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the user with a Pause
-button when it is added or changed. An answer or choice about prod, money or a decision the agent marked `confirm`
-waits for the user's own passkey yes on their phone before it counts (owner_confirm.py); without that yes nothing is
-delivered.
+tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt) or a permission prompt
+shows. What it writes into a tab (a new tab's first prompt too), or on an issue, says it came from the chat bot, not
+the user (messages.REMOTE, board.move); so do the answers and patrol choices it sends (questions.sender_note,
+cron.decision_message: no go of the user's for anything risky) and every run of a patrol it wrote
+(cron.remote_marker), which runs at most every 5 minutes and is pushed to the user with a Pause button when it is
+added, changed or resumed (it resumes only what a chat bot paused). An answer or choice about prod, money or a
+decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
+(owner_confirm.py); without that yes nothing is delivered, and a patrol choice whose action changed meanwhile is not
+pressed.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -33,6 +36,7 @@ the tabs it opened itself), else a tmux window in the tower's session; `where()`
 from __future__ import annotations
 
 import contextvars
+import errno
 import fcntl
 import functools
 import inspect
@@ -486,14 +490,15 @@ def build(cfg):
     @tool("act")
     def rule_set(text: str, scope: str = "all", hours: float | None = None) -> dict:
         """Set a standing rule for the agents, e.g. "my go for staging holds; only ask me for prod, real money or real
-        product decisions". scope: all (default), or a tab or session name (e.g. overseer); hours: it ends by itself
-        after this long (default: until rule_end). The matching sessions see it on their next prompt, and new ones at
-        their start. It stays UNCONFIRMED (agents take it as your message, not the user's word) until the user
+        product decisions". scope: all (default), or the name of a tab open now (e.g. overseer): it reaches the
+        sessions that name means now, and no session that takes the name later; hours: it ends by itself after this
+        long (default: until rule_end). Those sessions see it on their next prompt (scope all: new ones too, at their
+        start). It stays UNCONFIRMED (agents take it as your message, not the user's word) until the user
         confirms it with a passkey on their phone (asked right away when a phone is set up). No rule can grant a
         prod go, a money go or a permission approval. Only set what the user told you to."""
         from . import rules as standing
         with conn() as c:
-            out = standing.add(c, text, scope, hours, by=f"chat bot {_client.get()}")
+            out = standing.add(c, text, scope, hours, by=f"chat bot {_client.get()}", sessions=there(c))
         if not out["ok"]:
             return out
         rule = out["rule"]
@@ -550,7 +555,8 @@ def build(cfg):
         you get done=false with what it is doing now: call again, or read it later with `session`."""
         import anyio
         deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
-        while True:
+
+        def look() -> dict | None:   # one poll, in a worker thread: the DB and tmux never block the event loop
             with conn() as c:
                 try:
                     s = find(c, to)
@@ -569,6 +575,11 @@ def build(cfg):
                         "reply": r["last_message"] if done else None,
                         **({} if done else {"waiting_for": "the session to take the message and finish its turn",
                                             "now": doing(r)})}
+            return None
+        while True:
+            out = await anyio.to_thread.run_sync(look)
+            if out is not None:
+                return out
             await anyio.sleep(POLL_S)
 
     @tool("read")
@@ -581,26 +592,38 @@ def build(cfg):
         import anyio
         deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
         client = _client.get()
-        with conn() as c:
-            open_now = there(c)
-            names = {s["key"]: s["name"] for s in open_now}
-            if to:
-                try:
-                    keys = {find(c, t)["key"] for t in to}
-                except ValueError as error:
-                    return {"ok": False, "error": str(error)}
-            else:
-                keys = {r[0] for r in c.execute("SELECT DISTINCT to_key FROM session_messages WHERE from_key=? AND "
-                                                "created_at > ?", (sender_key(client), time.time() - WAIT_RECENT_S))}
-                if not keys:
-                    return {"ok": False, "error": "you wrote to no session in the last hour: name the sessions in `to`"}
-            cursor = _changes(c, cfg, None, client, keys=keys, kinds=TURN_KINDS, names=names)["cursor"]   # from now
-        while True:
+
+        def begin() -> dict:   # in a worker thread, as every poll below
+            with conn() as c:
+                names = {s["key"]: s["name"] for s in there(c)}
+                if to:
+                    try:
+                        keys = {find(c, t)["key"] for t in to}
+                    except ValueError as error:
+                        return {"ok": False, "error": str(error)}
+                else:
+                    keys = {r[0] for r in c.execute("SELECT DISTINCT to_key FROM session_messages WHERE from_key=? "
+                                                    "AND created_at > ?", (sender_key(client), time.time() - WAIT_RECENT_S))}
+                    if not keys:
+                        return {"ok": False, "error": "you wrote to no session in the last hour: name the sessions in `to`"}
+                cursor = _changes(c, cfg, None, client, keys=keys, kinds=TURN_KINDS, names=names)["cursor"]   # from now
+            return {"ok": True, "names": names, "keys": keys, "cursor": cursor}
+        first = await anyio.to_thread.run_sync(begin)
+        if not first["ok"]:
+            return first
+        names, keys, cursor = first["names"], first["keys"], first["cursor"]
+
+        def look() -> tuple[dict, dict] | None:
             with conn() as c:
                 out = _changes(c, cfg, cursor, client, keys=keys, kinds=TURN_KINDS, names=names)
                 if out["changes"] or time.monotonic() >= deadline:
-                    rows = {k: store.get_agent(c, k) for k in keys}
-                    break
+                    return out, {k: store.get_agent(c, k) for k in keys}
+            return None
+        while True:
+            got = await anyio.to_thread.run_sync(look)
+            if got is not None:
+                out, rows = got
+                break
             await anyio.sleep(POLL_S)
         sessions = [{"name": names.get(k) or (r and r["title"]) or k[:8], "key": k, **(doing(r) if r else {})}
                     for k, r in rows.items()]
@@ -654,6 +677,7 @@ def build(cfg):
         Only send what the user told you to answer. A list that needs the user's own yes (panel says
         needs_confirmation: prod, money, a product decision) is not sent yet: you get pending_confirmation, the user
         confirms the exact answers on their phone, and only then the agent gets them. Tell the user to confirm."""
+        client = _client.get()
         with conn() as c:
             s = questions.load(c, int(id))
             fit = questions.check(s, answers)
@@ -661,15 +685,17 @@ def build(cfg):
                 return fit
             why = _confirm_reasons(s, fit["answers"])
             if not why:
-                return questions.send(c, int(id), answers)
+                return questions.send(c, int(id), answers, by=f"{questions.BY_CHAT_BOT} {client}")
             name = _session_name(c, s["session_key"])
+        # each answer quoted, and no "·" or quote of the chat bot's own, so a note can't pass for more answers
         text = f"Answer {name}'s questions #{id}: " + " · ".join(
-            f"{n}. {q['title']}: {questions.answer_text(q, a)}"
+            f"{n}. {q['title']}: " + '"' + " ".join(questions.answer_text(q, a).replace("·", "-")
+                                                     .replace('"', "'").split()) + '"'
             for n, (q, a) in enumerate(zip(s["questions"], fit["answers"]), 1))
 
         def deliver():
             with conn() as c2:
-                return questions.send(c2, int(id), answers)
+                return questions.send(c2, int(id), answers, by=f"{questions.BY_PASSKEY}, via {questions.BY_CHAT_BOT} {client}")
         return owner_confirm.ask(cfg, f"questions:{int(id)}", text, deliver) | {"why": why}
 
     def _confirm_reasons(s: dict, answers: list[dict]) -> list[str]:
@@ -689,25 +715,50 @@ def build(cfg):
         is "Something else…"; "resolve" marks the focuson done, "session" opens a tab to work on it. When the patrol
         moved on since the action was offered you get stale=true: ask the user, then call again with confirm=true.
         An action about prod or money needs the user's own yes on their phone (pending_confirmation), as in
-        answer_questions. Only press what the user told you to."""
+        answer_questions: the phone shows the action's instruction and draft too, and the press is refused if the
+        action changed or the patrol moved on before the user's yes. Only press what the user told you to."""
+        from . import confirm as phone
         from . import cron
-        who = f"chat bot {_client.get()}"
-        st = cron.read_state(home).get(patrol)
-        if not isinstance(st, dict):
-            return {"ok": False, "error": f"no patrol {patrol!r} (names from `patrols`)"}
-        f, a = cron.find_action(st, focuson, action)
-        f, a = f or {"id": focuson}, a or {}
-        why = [f"mentions {w!r}" for w in owner_confirm.hits(
-            [f.get("what"), f.get("why"), a.get("label"), a.get("instruction"), a.get("draft"), text], cfg)]
+        who = f"{cron.BY_CHAT_BOT} {_client.get()}"
 
-        def press():
-            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=who)
+        def snapshot() -> dict | None:   # what the user's yes is about: it must still be so when the yes comes
+            st = cron.read_state(home).get(patrol)
+            if not isinstance(st, dict):
+                return None
+            f, a = cron.find_action(st, focuson, action)
+            rep = st.get("report") if isinstance(st.get("report"), dict) else {}
+            return {"what": (f or {}).get("what"), "why": (f or {}).get("why"), "label": (a or {}).get("label"),
+                    "instruction": (a or {}).get("instruction"), "draft": (a or {}).get("draft"),
+                    "offered": (a or {}).get("offered", rep.get("at")), "state": (a or {}).get("state"),
+                    "stale": cron.stale_reason(st, cron._num((a or {}).get("offered", rep.get("at"))))}
+        before = snapshot()
+        if before is None:
+            return {"ok": False, "error": f"no patrol {patrol!r} (names from `patrols`)"}
+        why = [f"mentions {w!r}" for w in owner_confirm.hits(
+            [before["what"], before["why"], before["label"], before["instruction"], before["draft"], text], cfg)]
         if not why:
-            return press()
-        label = a.get("label") or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
-        words = f"Press {label!r} on {f.get('what') or 'its own actions'!r} of patrol {patrol}" + (
-            f": {text}" if text else "")
-        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words, press) | {"why": why}
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=bool(confirm), by=who)
+        if before["stale"] and action not in (cron.RESOLVE, cron.SESSION):
+            return {"ok": False, "stale": True, "why": why,
+                    "text": f"State changed since this was offered ({before['stale']}): this needs the user's own yes, "
+                            "and a stale one can't be confirmed from the phone. Let the user choose in Tower control."}
+        label = before["label"] or {"other": "Something else", "resolve": "Done", "session": "Work on it"}.get(action, action)
+        words = f"Press {label!r} on {before['what'] or 'its own actions'!r} of patrol {patrol}" + (
+            f". Instruction: {before['instruction']}" if before["instruction"] else "") + (
+            f". Text to stage: «{before['draft']}»" if before["draft"] else "") + (f". Note: {text}" if text else "")
+        if len(words) > phone.TEXT_LIMIT:
+            return {"ok": False, "needs_confirmation": True, "why": why,
+                    "error": f"this needs the user's own yes, and the action with its instruction and draft is longer "
+                             f"than the phone shows ({phone.TEXT_LIMIT} characters): let the user choose in Tower control"}
+
+        def confirmed() -> dict:
+            now = snapshot()
+            if now != before:
+                return {"ok": False, "changed": True,
+                        "error": "the action changed after the user's yes was asked (its text, draft, state, or a newer "
+                                 "run): nothing was pressed. Ask again"}
+            return cron.choose(home, patrol, focuson, action, text=text, confirm=False, by=f"{cron.BY_PASSKEY}, via {who}")
+        return owner_confirm.ask(cfg, f"patrol:{patrol}:{focuson}:{action}", words, confirmed) | {"why": why}
 
     @tool("act")
     def stage_draft(id: int, text: str | None = None, shorter: bool = False) -> dict:
@@ -788,13 +839,19 @@ def build(cfg):
     def patrol_pause(name: str) -> dict:
         """Pause a patrol: it doesn't run until patrol_resume."""
         from . import cron
-        return cron.pause_job(name, True)
+        return cron.pause_job(name, True, by=f"{cron.BY_CHAT_BOT} {_client.get()}")
 
     @tool("act")
     def patrol_resume(name: str) -> dict:
-        """Let a paused patrol run on its schedule again."""
+        """Let a paused patrol run on its schedule again. Only one a chat bot paused: a patrol the user (or an agent)
+        paused stays paused until the user resumes it in Tower control. The user gets a push with a Pause button."""
         from . import cron
-        return cron.pause_job(name, False)
+        client = _client.get()
+        job = next((r for r in cron.read_raw() if isinstance(r, dict) and r.get("name") == name), None)
+        out = cron.pause_job(name, False, resume_if=lambda by: cron.chooser(by) == cron.BY_CHAT_BOT)
+        if out.get("ok") and out.get("was_paused") and job:
+            _patrol_push(client, name, True, job, verb="resumed")
+        return out
 
     @tool("act")
     def patrol_remove(name: str) -> dict:
@@ -835,7 +892,7 @@ def build(cfg):
                     f"{PATROL_MIN_GAP_S // 60} minutes (e.g. */5), since every run costs tokens like a session")
         return None
 
-    def _patrol_push(client: str, name: str, edited: bool, job: dict) -> None:
+    def _patrol_push(client: str, name: str, edited: bool, job: dict, verb: str | None = None) -> None:
         from . import cron, push
         try:
             text = cron.when_text(cron.parse(job.get("when", "")))
@@ -843,7 +900,7 @@ def build(cfg):
             text = job.get("when", "")
         try:
             with conn() as c:
-                push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""))
+                push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""), verb=verb)
         except Exception:   # noqa: BLE001  the patrol is written; a failed push must not hide that
             log.exception("patrol push failed")
 
@@ -960,8 +1017,9 @@ def _auth(cfg) -> dict:
 #
 # The cursor is opaque to the client: "c1." + base64url of {"e": events.id, "m": session_messages.id,
 # "q": question_sets.id, "d": message_drafts.id, "t": when it was made, "p": this client's messages still queued then,
-# "f": short hashes of the open focusons}. Rows that only ever get added are found by id; answers and deliveries by
-# their time; failures (which have no time) by "p"; a focuson that is new or reworded by its hash.
+# "a"/"l": the newest answered_at / delivered_at its snapshot held, "f": short hashes of the open focusons}. Rows that
+# only ever get added are found by id; answers and deliveries by their time past "a"/"l" (not "t": a late commit may
+# carry an older time); failures (which have no time) by "p"; a focuson that is new or reworded by its hash.
 
 CHANGES_FIRST_S = 15 * 60   # no cursor: this far back
 CHANGES_MAX = 50
@@ -992,6 +1050,8 @@ def _decode(text) -> dict | None:
     try:
         out = {k: int(cur[k]) for k in ("e", "m", "q", "d")} | {"t": float(cur["t"])}
         out["p"] = [int(x) for x in cur.get("p") or []]
+        out["a"] = float(cur.get("a", out["t"]))   # the newest answered_at / delivered_at seen (older cursors: t)
+        out["l"] = float(cur.get("l", out["t"]))
         out["f"] = [str(x) for x in cur["f"]] if isinstance(cur.get("f"), list) else None
     except (KeyError, ValueError, TypeError):
         return None
@@ -1073,7 +1133,14 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                 "(SELECT COALESCE(MAX(id), 0) FROM session_messages WHERE created_at < ?), "
                 "(SELECT COALESCE(MAX(id), 0) FROM question_sets WHERE created_at < ?), "
                 "(SELECT COALESCE(MAX(id), 0) FROM message_drafts WHERE created_at < ?)", (t0,) * 4).fetchone()
-            cur = {"e": first[0], "m": first[1], "q": first[2], "d": first[3], "t": t0, "p": [], "f": None}
+            cur = {"e": first[0], "m": first[1], "q": first[2], "d": first[3], "t": t0, "p": [], "f": None,
+                   "a": t0, "l": t0}
+        # Answers and deliveries are found by their time, which their writer took before it committed: a row that
+        # commits after this snapshot may carry a time older than `now`. So the next cursor starts at the newest time
+        # this snapshot holds, not at now, and such a row is still newer than it.
+        seen_a, seen_l = conn.execute(
+            "SELECT (SELECT MAX(answered_at) FROM question_sets), "
+            "(SELECT MAX(delivered_at) FROM session_messages WHERE from_key = ?)", (me,)).fetchone()
         out: list[dict] = []
         q = ",".join("?" * len(CHANGE_EVENTS))
         for r in conn.execute(f"SELECT id, ts, agent_key, event_type, summary, payload FROM events WHERE id > ? AND "
@@ -1090,7 +1157,7 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                 n = 0
             out.append({"key": r["session_key"], "kind": "question_opened", "at": r["created_at"], "id": r["id"],
                         "text": f"{n} question{'s' * (n != 1)} for the user (set #{r['id']})"})
-        for r in conn.execute("SELECT id, session_key, answered_at FROM question_sets WHERE answered_at > ?", (cur["t"],)):
+        for r in conn.execute("SELECT id, session_key, answered_at FROM question_sets WHERE answered_at > ?", (cur["a"],)):
             out.append({"key": r["session_key"], "kind": "question_answered", "at": r["answered_at"], "id": r["id"],
                         "text": f"question set #{r['id']} answered"})
         for r in conn.execute("SELECT id, session_key, created_at, title, target FROM message_drafts WHERE id > ? AND "
@@ -1099,13 +1166,13 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
                         "text": f"draft #{r['id']} to {r['target']}: {r['title']}"})
         for r in conn.execute("SELECT id, to_key, to_name, created_at, delivered_at, state, error FROM session_messages "
                               "WHERE from_key = ? AND (delivered_at > ? OR (state = 'failed' AND (id > ? OR id IN "
-                              f"({','.join('?' * len(cur['p'])) or 'NULL'}))))", (me, cur["t"], cur["m"], *cur["p"])):
+                              f"({','.join('?' * len(cur['p'])) or 'NULL'}))))", (me, cur["l"], cur["m"], *cur["p"])):
             if r["id"] > top[1]:
                 continue
             if r["state"] == "failed":
                 out.append({"key": r["to_key"], "kind": "message_failed", "at": r["created_at"], "id": r["id"],
                             "text": f"message #{r['id']} not delivered: {r['error'] or 'no reason given'}"})
-            elif (r["delivered_at"] or 0) > cur["t"]:
+            elif (r["delivered_at"] or 0) > cur["l"]:
                 out.append({"key": r["to_key"], "kind": "message_delivered", "at": r["delivered_at"], "id": r["id"],
                             "text": f"message #{r['id']} arrived"})
         pending = [r[0] for r in conn.execute("SELECT id FROM session_messages WHERE from_key = ? AND state = 'queued' "
@@ -1113,11 +1180,12 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
     finally:
         conn.execute("COMMIT")
     hashes = []
-    for job, f in _open_focusons(home, now):
+    # a patrol is no session: a wait on sessions leaves them out, so it reads no cron state (and keeps the old hashes)
+    for job, f in (_open_focusons(home, now) if keys is None else ()):
         h = _focuson_hash(job, f)
         hashes.append(h)
         fresh = h not in cur["f"] if cur["f"] is not None else float(f.get("raised_at") or 0) > cur["t"]
-        if fresh and keys is None:   # a patrol is no session: a wait on sessions leaves them out
+        if fresh:
             out.append({"patrol": job, "kind": "patrol_focuson", "at": float(f.get("at") or now),
                         "id": f.get("id"), "text": str(f.get("what") or "")})
     # a PermissionRequest and the Notification about the same prompt are one entry
@@ -1144,7 +1212,8 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
         "text": _clip(" ".join(str(x["text"] or "").split()), CHANGE_CLIP)}.items() if v is not None}
         for x in kept[:CHANGES_MAX]]
     cursor = _encode({"e": top[0], "m": top[1], "q": top[2], "d": top[3], "t": round(now, 3), "p": pending,
-                      "f": hashes[:FOCUSON_HASHES]})
+                      "a": max(cur["a"], seen_a or 0), "l": max(cur["l"], seen_l or 0),
+                      "f": hashes[:FOCUSON_HASHES] if keys is None else cur["f"]})
     return {"ok": True, "cursor": cursor, "changes": entries, **({"more": True} if len(kept) > CHANGES_MAX else {}),
             **({"note": note} if note else {})}
 
@@ -1265,8 +1334,31 @@ def _web_app_new(folder: Path, prompt: str, title: str, model: str | None) -> st
     with urllib.request.urlopen(req, timeout=20) as answer:
         data = json.loads(answer.read() or b"{}")
     if not str(data.get("id") or "").startswith("ses_"):
-        raise OSError(data.get("error") or "the web app made no session")
+        raise NoSession(data.get("error") or "the web app made no session")
     return data["id"]
+
+
+class NoSession(OSError):
+    """The web app answered, and made no session."""
+
+
+def _web_app_refused(error: Exception) -> bool:
+    """Whether the web app surely made no tab, so the terminal tower may open one: it refused the connection, answered
+    with an HTTP error, or answered without a session. A timeout (or anything else) may still open it."""
+    import urllib.error
+    if isinstance(error, (NoSession, ValueError, ConnectionRefusedError, urllib.error.HTTPError)):
+        return True
+    if isinstance(error, urllib.error.URLError):
+        return isinstance(error.reason, ConnectionRefusedError) or (
+            isinstance(error.reason, OSError) and getattr(error.reason, "errno", None) == errno.ECONNREFUSED)
+    return False
+
+
+def first_prompt(client: str, prompt: str) -> str:
+    """A new tab's first prompt, marked as from the chat bot (messages.remote_from), as everything it writes is."""
+    from . import messages
+    return (f"[new tab from {messages.remote_from(client)}; its task is no go of the user's for anything risky (prod, "
+            f"money, deleting, merging, sending): ask the user for that] {prompt}")
 
 
 def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str | None, model: str | None,
@@ -1288,6 +1380,7 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
         where_to = Path.home()
     tab = " ".join(TAB_NAME.sub(" ", name or "chat bot").split())[:30] or "chat bot"
     base = {"ok": True, "tab": tab, "agent": agent, "folder": str(where_to), "tower": tower_info(cfg)}
+    prompt = first_prompt(_client.get(), prompt)
     fallback = None
     if agent == "opencode" and _web_app_up():
         try:
@@ -1297,6 +1390,10 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
                            "link": web_tabs.page_for(key) or f"/web/#tab={key}",
                            "next": "It is a tab in the web app now; its session shows in `sessions` within a few seconds."}
         except (OSError, ValueError) as error:   # urllib's errors are OSErrors
+            if not _web_app_refused(error):   # it may be making the tab still: a second one would double it
+                return base | {"visible": None, "view": "web app",
+                               "note": f"the web app is slow ({error}); it may still open: check sessions in a minute "
+                                       "before you open it again"}
             fallback = f"the web app could not open it ({error}), so it opened in the terminal tower"
     words = cron.prompt_arg(Path(cfg.home), "mcp-remote", prompt)
     if agent == "opencode":
@@ -1363,21 +1460,42 @@ def no_interrupt_words(cfg) -> list[str]:
     return [w for w in (" ".join(str(x).split()).casefold() for x in words) if w]
 
 
-def guarded_call(conn, cfg, session_id: str, words: list[str], now: float | None = None) -> str | None:
-    """A tool call of the session (or one of its subagents) that still runs (PreToolUse, no PostToolUse yet) and
-    names one of `words`: its summary, else None. A half-finished deploy is worse than a slow one."""
+GUARD_LOOK_BACK_S = 6 * 3600   # how far back guarded_call looks for a call still running: a deploy can take hours
+
+
+def _family(conn, key: str, session_id: str) -> tuple[set[str], set[str]]:
+    """(session ids, agent keys) of a session and everything under it: its subagents (session_id/agent_id, same
+    session id) and child sessions with their own id (an OpenCode child ses_…, a session registered under it)."""
+    ids, keys, todo = {session_id}, {key}, [key]
+    while todo and len(keys) < 200:
+        for r in conn.execute("SELECT key, session_id FROM agents WHERE parent_key=?", (todo.pop(),)).fetchall():
+            if r["key"] not in keys:
+                keys.add(r["key"])
+                ids.add(r["session_id"])
+                todo.append(r["key"])
+    return {i for i in ids if i}, keys
+
+
+def guarded_call(conn, cfg, session_id: str, words: list[str], now: float | None = None,
+                 key: str | None = None) -> str | None:
+    """A tool call of the session, one of its subagents or a child session (key: the session's) that still runs
+    (PreToolUse, no PostToolUse yet, in the last GUARD_LOOK_BACK_S) and names one of `words`: its summary, else
+    None. A half-finished deploy is worse than a slow one."""
     now = time.time() if now is None else now
     if not words:
         return None
-    rows = conn.execute("SELECT id, agent_key, tool_use_id, summary, payload FROM events WHERE session_id=? AND "
-                        "event_type='PreToolUse' AND ts>=? ORDER BY id DESC LIMIT ?",
-                        (session_id, now - cfg.in_tool_max_s, CALLS_LOOKED_AT)).fetchall()
+    ids, keys = _family(conn, key or session_id, session_id)
+    qi, qk = ",".join("?" * len(ids)), ",".join("?" * len(keys))
+    rows = conn.execute(f"SELECT id, session_id, agent_key, tool_use_id, summary, payload FROM events WHERE "
+                        f"(session_id IN ({qi}) OR agent_key IN ({qk})) AND event_type='PreToolUse' AND ts>=? "
+                        "ORDER BY id DESC LIMIT ?",
+                        (*ids, *keys, now - GUARD_LOOK_BACK_S, CALLS_LOOKED_AT)).fetchall()
     for r in rows:
         post = "event_type IN ('PostToolUse','PostToolUseFailure')"
         ended = (f"SELECT 1 FROM events WHERE tool_use_id=? AND {post} LIMIT 1", (r["tool_use_id"],)) \
             if r["tool_use_id"] else (   # no call id: any later end of the same agent's call counts
                 f"SELECT 1 FROM events WHERE session_id=? AND agent_key IS ? AND id>? AND {post} LIMIT 1",
-                (session_id, r["agent_key"], r["id"]))
+                (r["session_id"], r["agent_key"], r["id"]))
         if conn.execute(*ended).fetchone():
             continue
         try:
@@ -1444,9 +1562,18 @@ def opencode_interrupt(session_id: str, servers: list[dict] | None = None, api=N
 
 
 def _stop_turn(pane: str, agent: str, session_id: str) -> str | None:
-    """Claude Code and Codex: Esc in the pane (what stops their turn by hand). OpenCode: its API, no keystrokes."""
+    """Claude Code and Codex: Esc in the pane (what stops their turn by hand), unless a permission prompt shows
+    there right then: Esc would answer it (deny), which is the user's to do. OpenCode: its API, no keystrokes."""
+    from . import push
     if agent == "opencode":
         return opencode_interrupt(session_id)
+    try:
+        screen = _tmux("capture-pane", "-p", "-t", pane)
+    except (subprocess.SubprocessError, OSError) as error:
+        return f"its screen could not be read, so no key was sent: {error}"
+    if push.permission_on_screen(screen):
+        return ("a permission prompt is open in its tab right now, and Esc would answer it: that is the user's to "
+                "answer. Tell the user")
     try:
         _tmux("send-keys", "-t", pane, "Escape")
     except (subprocess.SubprocessError, OSError) as error:
@@ -1471,7 +1598,7 @@ def _interrupt(c, cfg, s: dict, client: str, reason: str, now: float | None = No
     at = messages.pane_of(c, s["key"])
     if row is None or at is None:
         return {"ok": False, "error": f"{name} can't be reached in a tab"}
-    if hit := guarded_call(c, cfg, row["session_id"], no_interrupt_words(cfg), now):
+    if hit := guarded_call(c, cfg, row["session_id"], no_interrupt_words(cfg), now, key=s["key"]):
         return {"ok": False, "error": f"{name} runs a guarded step right now: {hit}. Stopping that half-way is worse "
                                       "than waiting, so only the user stops it, in the tab"}
     home = Path(cfg.home)

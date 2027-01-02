@@ -8,7 +8,8 @@ does not verify does nothing: the panel or focuson stays as it was. The tool ret
 `pending_confirmation`; a thread in the server waits for the phone.
 
 What needs it (`hits`): a question the agent asked with `confirm: true` (ask_user), or any text that names one of the
-words in config `[mcp_remote].confirm_words` (DEFAULT_WORDS), as a whole word, in any case.
+words in config `[mcp_remote].confirm_words` (DEFAULT_WORDS, also for an empty list), as a whole word of letters, in
+any case ("_" and digits end a word, so prod_deploy and deploy2prod count; product and paymentsheet don't).
 
 Which phone counts: every key registered with `agent-tower confirm add`, or only the fingerprints in
 `[mcp_remote].confirm_keys` when set. Trust assumption: registering a key needs a passkey made on a device, but an
@@ -34,10 +35,16 @@ from . import confirm
 log = logging.getLogger("agent_tower.owner_confirm")
 
 DEFAULT_WORDS = ("prod", "production", "live", "payment", "payments", "refund", "refunds", "payout", "payouts",
-                 "stripe", "money")
+                 "stripe", "money", "merge", "master", "release", "deploy", "delete", "send", "publish",
+                 # German
+                 "Produktion", "Prod", "Zahlung", "Zahlungen", "Auszahlung", "Rückerstattung", "Erstattung", "Geld",
+                 "Veröffentlichen", "löschen")
+LETTER = r"[^\W\d_]"   # a word is letters only: "_" and digits part words ("prod_deploy", "deploy2prod")
 WAIT_S = confirm.WAIT_S
 POLL_S = 1.0
 KEEP = 50   # finished confirmations kept for `state`
+COOLDOWN_S = 60    # one question per target this often: a chat bot can't flood the phone with pushes
+MAX_WAITING = 5    # confirmations waiting on the phone at once, over all targets
 
 _lock = threading.Lock()
 _pending: dict[str, dict] = {}   # request id -> {"id", "target", "text", "state", "at", "result"?}
@@ -50,22 +57,24 @@ def _section(cfg) -> dict:
 
 def words(cfg) -> list[str]:
     """The words that make a step wait for the user's yes: config confirm_words (a list, or one comma-separated
-    string), else DEFAULT_WORDS."""
+    string), else DEFAULT_WORDS (also when the config's list is empty: an empty list must not switch the check off)."""
     given = _section(cfg).get("confirm_words")
     if isinstance(given, str):
         given = given.split(",")
     if not isinstance(given, list):
         return list(DEFAULT_WORDS)
-    return [w for w in (" ".join(str(x).split()) for x in given) if w]
+    return [w for w in (" ".join(str(x).split()) for x in given) if w] or list(DEFAULT_WORDS)
 
 
 def hits(texts, cfg=None, *, word_list: list[str] | None = None) -> list[str]:
-    """The confirm words found in `texts` (whole words, any case), in the order of the list."""
-    found = []
+    """The confirm words found in `texts` (whole words of letters, any case: "_" and digits part words), in the order
+    of the list, each once."""
+    found: list[str] = []
     joined = "\n".join(str(t or "") for t in texts)
     for w in word_list if word_list is not None else words(cfg):
         body = r"\s+".join(re.escape(part) for part in w.split())
-        if re.search(rf"(?<!\w){body}(?!\w)", joined, re.IGNORECASE):
+        if w.casefold() not in {x.casefold() for x in found} and \
+                re.search(rf"(?<!{LETTER}){body}(?!{LETTER})", joined, re.IGNORECASE):
             found.append(w)
     return found
 
@@ -103,7 +112,8 @@ def state(target: str) -> dict | None:
 def ask(cfg, target: str, text: str, do: Callable[[], dict], *, notify=None, wait: float | None = None,
         poll: float | None = None) -> dict:
     """Ask the user on the phone whether `text` may happen, and run `do()` after a verified yes. Returns at once:
-    {"ok": True, "pending_confirmation": id, ...}, or ok False when no phone can answer or the text is too long."""
+    {"ok": True, "pending_confirmation": id, ...}, or ok False when no phone can answer, the text is too long, the
+    same target was asked less than COOLDOWN_S ago, or MAX_WAITING questions already wait."""
     home = Path(cfg.home)
     keys = accepted(cfg)
     if not keys:
@@ -115,10 +125,22 @@ def ask(cfg, target: str, text: str, do: Callable[[], dict], *, notify=None, wai
                 "error": f"this needs the user's own yes, and its text is longer than the phone shows "
                          f"({confirm.TEXT_LIMIT} characters): shorten the notes, or let the user answer in Tower control"}
     wait = WAIT_S if wait is None else wait
-    rid, nonce = confirm.create(home, "ask", text, wait=wait, allow=[k["credential"] for k in keys.values()])
-    until = time.time() + wait
-    entry = {"id": rid, "target": target, "text": text, "state": "waiting", "at": time.time()}
     with _lock:
+        now = time.time()
+        last = max((e["at"] for e in _pending.values() if e["target"] == target), default=None)
+        if last is not None and now - last < COOLDOWN_S:
+            return {"ok": False, "needs_confirmation": True, "retry_after_s": int(COOLDOWN_S - (now - last)) + 1,
+                    "error": f"the user was asked about this {int(now - last)} s ago: at most one question per item "
+                             f"every {COOLDOWN_S} s, so the phone isn't flooded. Wait for their answer (`panel`)"}
+        waiting = [e for e in _pending.values() if e["state"] == "waiting" and e["target"] != target]
+        if len(waiting) >= MAX_WAITING:
+            return {"ok": False, "needs_confirmation": True,
+                    "error": f"{len(waiting)} questions already wait on the user's phone (at most {MAX_WAITING}): "
+                             "wait until they answer them, or let them answer in Tower control"}
+        # still under the lock, so two calls at once can't both pass the checks
+        rid, nonce = confirm.create(home, "ask", text, wait=wait, allow=[k["credential"] for k in keys.values()])
+        until = time.time() + wait
+        entry = {"id": rid, "target": target, "text": text, "state": "waiting", "at": time.time()}
         for old in _pending.values():   # one question per target: a newer answer replaces the one still asked
             if old["target"] == target and old["state"] == "waiting":
                 old["state"] = "replaced"

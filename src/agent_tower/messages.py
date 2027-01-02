@@ -145,11 +145,16 @@ def send(conn: sqlite3.Connection, cfg, sender: str, to: str, text: str, *, now:
                     "or go on with other work, don't wait or poll. You are told if it can't be delivered."}
 
 
+def remote_from(name) -> str:
+    """Who a chat bot over the remote MCP is, as everything it writes into a tab says it: not the user."""
+    return f"\"{name}\", the user's chat bot over the Tower's MCP, not the user"
+
+
 def line(m) -> str:
     """What the receiver gets: always one line, since a newline in an agent's input box can submit it."""
     remote = str(m["from_key"] or "").startswith(REMOTE)
     head = f"{PREFIX}{m['id']} from the Tower] " if m["from_key"] is None else (
-        f"{PREFIX}{m['id']} from \"{m['from_name']}\", the user's chat bot over the Tower's MCP, not the user; "
+        f"{PREFIX}{m['id']} from {remote_from(m['from_name'])}; "
         "answer in your reply, it reads your last message] ") if remote else (
         f"{PREFIX}{m['id']} from \"{m['from_name']}\"" + (f" ({m['from_agent']})" if m["from_agent"] else "")
         + ", another agent, not the user] ")

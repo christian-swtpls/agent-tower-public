@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import logging
 import os
@@ -68,6 +69,15 @@ OPENCODE_PROMPT_OPEN = re.compile(r"Permission required")
 OPENCODE_REJECTING = re.compile(r"Reject permission")       # what Esc opens: Enter there rejects
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 OPENCODE_OPTIONS = ("Allow once", "Allow always", "Reject")
+
+
+CODEX_PROMPT_OPEN = re.compile(r"Would you like to (run|make|apply|allow)")   # Codex's approval dialog
+
+
+def permission_on_screen(screen: str) -> bool:
+    """A permission prompt is open on a pane's screen (Claude's, Codex's or OpenCode's dialog): Esc there answers it."""
+    plain = SGR.sub("", screen or "")
+    return bool(PROMPT_OPEN.search(plain) or CODEX_PROMPT_OPEN.search(plain) or opencode_dialog(plain))
 
 
 def opencode_dialog(screen: str) -> list[str] | None:
@@ -569,7 +579,13 @@ def set_watch(conn, session_key: str, on: list[str], client: str, *, hours: floa
     bad = [w for w in on if w not in WATCH_ON]
     if bad:
         raise ValueError(f"on is some of {', '.join(WATCH_ON)}")
-    hours = min(max(float(hours), 0.05), WATCH_MAX_H)
+    try:
+        hours = float(hours)
+    except (TypeError, ValueError):
+        hours = 24.0
+    if not math.isfinite(hours):   # NaN would store a watch that never ends (NaN compares false)
+        hours = 24.0
+    hours = min(max(hours, 0.05), WATCH_MAX_H)
     if not on:
         conn.execute("DELETE FROM push_watches WHERE session_key=? AND client=?", (session_key, client))
     for word in dict.fromkeys(on):
@@ -836,11 +852,11 @@ PATROL_PAUSE = "patrol-pause"
 
 
 def patrol_written(conn, home: Path, job: str, client: str, edited: bool, when: str, prompt: str,
-                   post=_post) -> dict:
-    """A chat bot added or changed a patrol over the Tower's MCP (mcp_remote): tell the user, with its schedule and
-    the first line of its prompt, and a button that pauses it. Always sent (force): it runs unattended."""
+                   post=_post, verb: str | None = None) -> dict:
+    """A chat bot added, changed or resumed (verb) a patrol over the Tower's MCP (mcp_remote): tell the user, with its
+    schedule and the first line of its prompt, and a button that pauses it. Always sent (force): it runs unattended."""
     first = next((line.strip() for line in str(prompt or "").splitlines() if line.strip()), "")
-    body = f"{client} {'changed' if edited else 'added'} patrol {job!r}, {when}: {first}"
+    body = f"{client} {verb or ('changed' if edited else 'added')} patrol {job!r}, {when}: {first}"
     return notify(conn, home, body, title="◷ Patrol by your chat bot", kind="patrol", force=True, post=post,
                   actions=[[PATROL_PAUSE, "Pause it"]], about=json.dumps({"patrol": job}), cron=job,
                   url="/#cron=" + urllib.parse.quote(job))

@@ -130,6 +130,19 @@ def test_issue_reads_one_card_with_its_column_comments_and_links(gh):
     assert "comments(last: 3)" in arg(q, "query")
 
 
+def test_issue_reads_only_the_towers_own_repos(gh):
+    out = board.issue("someone/private#3")
+    assert not out["ok"] and "not one of the tower's repos" in out["error"] and gh["calls"] == []
+    gh["replies"] = [issue_answer()]
+    assert board.issue("acme/other-repo#812")["ok"]   # the board owner's
+
+
+@pytest.mark.parametrize("limit", ["many", None, float("nan"), float("inf")])
+def test_a_board_limit_that_is_no_number_is_refused(gh, limit):
+    out = board.board(limit=limit)
+    assert out == {"ok": False, "error": "limit is a whole number from 1 to 100"} and gh["calls"] == []
+
+
 @pytest.mark.parametrize("ref", ["#812", "812", "app#812 web#1", "unknown#5", ""])
 def test_a_ref_needs_its_repo(gh, ref):
     out = board.issue(ref)

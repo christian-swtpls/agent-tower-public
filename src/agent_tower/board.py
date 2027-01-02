@@ -55,6 +55,14 @@ def _owner(cfg: dict) -> str | None:
     return owners.most_common(1)[0][0] if owners else None
 
 
+def _known_repo(cfg: dict, repo: str) -> bool:
+    """A repo `issue` may read with the tower's gh account: one in [issues].repos, or any of the board owner's."""
+    repo = repo.lower()
+    owner = (_owner(cfg) or "").lower()
+    return repo in {full.lower() for full in cfg.get("repos", {}).values()} or bool(owner) and \
+        repo.split("/", 1)[0] == owner
+
+
 def short_ref(repo: str | None, number, repos: dict) -> str | None:
     """app#812 when the repo has an alias in the config, else owner/repo#812."""
     if not repo or not isinstance(number, int):
@@ -114,7 +122,10 @@ def board(column: str | None = None, repo: str | None = None, limit: int = 50, n
                                                                      else None)
         if not full:
             return {"ok": False, "error": f"no repo {repo!r}: one of {', '.join(cfg['repos']) or 'owner/repo'}"}
-    first = max(1, min(int(limit), LIMIT_MAX))
+    try:
+        first = max(1, min(int(limit), LIMIT_MAX))
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": f"limit is a whole number from 1 to {LIMIT_MAX}"}
     query = " ".join(p for p in (f"status:{_quoted(column)}" if column else "", f"repo:{full}" if full else "") if p)
     key = f"board {owner} {title} {query} {first}".lower()
 
@@ -183,6 +194,10 @@ def issue(ref: str, now: float | None = None) -> dict:
                                       f"{next(iter(cfg['repos']), 'app')}#812 or owner/repo#812"}
     repo, number = parsed
     owner, name = repo.split("/", 1)
+    if not _known_repo(cfg, repo):
+        known = sorted(set(cfg.get("repos", {}).values()))
+        return {"ok": False, "error": f"{repo} is not one of the tower's repos ([issues].repos: "
+                                      f"{', '.join(known) or 'none'}; or the board owner's {_owner(cfg) or '…'}/…)"}
 
     def load():
         answer, stderr = ii.graphql(_issue_query(), {"owner": owner, "name": name, "number": number}, GH_TIMEOUT_S)

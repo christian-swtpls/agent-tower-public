@@ -139,7 +139,7 @@ def test_wait_for_reply_returns_the_reply_once_the_turn_ended(conn, cfg, client)
 
 
 def test_questions_and_drafts_wait_on_the_user_and_can_be_answered(conn, cfg, client, tower):
-    asked = questions.ask(conn, "s1", [{"title": "Deploy", "question": "Deploy now?",
+    asked = questions.ask(conn, "s1", [{"title": "Tidy", "question": "Tidy up now?",
                                         "options": [{"label": "Yes"}, {"label": "No"}]}])
     drafts.add(conn, OC, [{"title": "Reply to Jo", "to": "DM Jo", "text": "on it"}])
     waiting = call(client, cfg, "waiting_on_me")
@@ -469,7 +469,9 @@ def test_with_the_web_app_as_start_page_an_opencode_tab_opens_there(cfg, tower, 
                                      "updated": time.time()}))
     monkeypatch.setattr(mcp_remote, "_web_app_new", new)
     out = mcp_remote._new_tab(cfg, "plan it", "opencode", str(cfg.home), "plan", None, wait=0)
-    assert asked == [(str(cfg.home), "plan it", "plan", None)]
+    assert asked == [(str(cfg.home), mcp_remote.first_prompt("chat bot", "plan it"), "plan", None)]
+    assert asked[0][1].startswith('[new tab from "chat bot", the user\'s chat bot over the Tower\'s MCP, not the '
+                                  "user; its task is no go of the user's") and asked[0][1].endswith("] plan it")
     assert out["view"] == "web app" and out["link"] == "/web/#tab=ses_web1"
     assert not [c for c in mcp_remote._tmux.calls if c[0] == "new-window"]
     assert web_tabs.page_for("ses_web1") == "/web/#tab=ses_web1"
@@ -484,10 +486,36 @@ def test_when_the_web_app_fails_the_tab_opens_in_the_terminal_tower(cfg, tower, 
     tabs_file = cfg.home / "web-tabs.json"
     monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
     tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "updated": time.time()}))
-    monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a: (_ for _ in ()).throw(OSError("refused")))
+    import urllib.error
     monkeypatch.setenv("TOWER_SESSION", "main")
-    out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
-    assert out["ok"] and out["window"] and "refused" in out["note"]
+    for error in (urllib.error.URLError(ConnectionRefusedError(111, "refused")), ConnectionRefusedError("refused"),
+                  urllib.error.HTTPError("http://x", 500, "refused", {}, None), mcp_remote.NoSession("refused")):
+        monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a, e=error: (_ for _ in ()).throw(e))
+        out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
+        assert out["ok"] and out["window"] and "refused" in out["note"], error
+
+
+def test_a_slow_web_app_gets_no_second_tab_in_the_terminal(cfg, tower, monkeypatch):
+    import socket
+    import urllib.error
+    from agent_tower import web
+    web.set_start_page("web")
+    tabs_file = cfg.home / "web-tabs.json"
+    monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
+    tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "updated": time.time()}))
+    for error in (TimeoutError("timed out"), socket.timeout("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+        monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a, e=error: (_ for _ in ()).throw(e))
+        out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
+        assert out["ok"] and "it may still open: check sessions" in out["note"] and "window" not in out
+    assert not [c for c in mcp_remote._tmux.calls if c[0] == "new-window"]
+
+
+def test_a_terminal_tabs_first_prompt_says_it_came_from_the_chat_bot(cfg, tower, monkeypatch):
+    monkeypatch.setenv("TOWER_SESSION", "main")
+    mcp_remote._new_tab(cfg, "look at the board", "claude", str(cfg.home), "board", None, wait=0)
+    from agent_tower import cron
+    [path] = (cfg.home / cron.PROMPTS_DIR).glob("mcp-remote-*.txt")
+    assert path.read_text() == mcp_remote.first_prompt("chat bot", "look at the board")
 
 
 # ---------------------------------------------------------------- changes: what happened since a cursor
@@ -562,6 +590,19 @@ def test_changes_covers_every_kind(conn, cfg, client, monkeypatch):
                                          ("collections", "message_failed"), ("inbox", "patrol_focuson")])
     fail = next(x for x in out["changes"] if x["kind"] == "message_failed")
     assert "that session has ended" in fail["text"] and fail["id"]
+    assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
+
+
+def test_changes_keeps_an_answer_and_a_delivery_that_committed_late(conn, cfg, client):
+    q = questions.ask(conn, "s1", [{"title": "Box", "question": "Which box?", "options": [{"label": "test3"}]}])
+    call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    before = time.time() - 2   # the writers took their time before the cursor was made ...
+    cur = call(client, cfg, "changes")["cursor"]
+    # ... and committed after it
+    conn.execute("UPDATE question_sets SET state='answered', answers='[]', answered_at=? WHERE id=?", (before, q["id"]))
+    conn.execute("UPDATE session_messages SET state='delivered', delivered_at=?", (before,))
+    out = call(client, cfg, "changes", {"since": cur})
+    assert sorted(kinds(out)) == [("planner", "message_delivered"), ("planner", "question_answered")]
     assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []
 
 
@@ -696,6 +737,13 @@ def test_a_muted_session_gets_no_watch_push_and_the_watch_is_used_up(conn, cfg, 
     assert len(svc.sent) == 1
 
 
+@pytest.mark.parametrize("hours", [float("nan"), float("inf"), "soon"])
+def test_a_watch_for_no_number_of_hours_lasts_24(conn, tower, hours):
+    from agent_tower import push
+    [w] = push.set_watch(conn, "s1", ["reply"], "Claude Desktop", hours=hours, now=1000.0)
+    assert w["expires_in_h"] == 24.0
+
+
 # ---------------------------------------------------------------- waits: wait_for_any, the cap, what a session does
 
 
@@ -735,6 +783,26 @@ def test_a_wait_that_runs_out_says_what_the_sessions_do(conn, cfg, client):
     call(client, cfg, "message", {"to": "planner", "text": "status?"})
     late = call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
     assert late["done"] is False and late["now"]["tool"].startswith("Bash: npm test")
+
+
+def test_the_waits_poll_off_the_event_loop_and_read_no_patrols(conn, cfg, client, monkeypatch):
+    import asyncio
+    where = []
+    real = messages.find
+
+    def find(there, to):
+        try:
+            asyncio.get_running_loop()
+            where.append("event loop")
+        except RuntimeError:
+            where.append("thread")
+        return real(there, to)
+    monkeypatch.setattr(messages, "find", find)
+    monkeypatch.setattr(mcp_remote, "_open_focusons", lambda *a: pytest.fail("a wait on sessions read the cron state"))
+    call(client, cfg, "message", {"to": "planner", "text": "status?"})
+    call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
+    call(client, cfg, "wait_for_any", {"to": ["planner"], "timeout_s": 1})
+    assert where and set(where) == {"thread"}
 
 
 def test_wait_for_any_needs_sessions(cfg, client):
@@ -835,15 +903,48 @@ def test_the_chat_bot_adds_edits_pauses_resumes_and_removes_a_patrol(cfg, client
     assert (listed["created_by"], listed["edited_by"]) == ("Claude Desktop", "Cursor")
 
     assert call(client, cfg, "patrol_pause", {"name": "overseer watch"})["paused"] is True
-    assert cron.load_jobs()[0][0].paused
+    assert cron.load_jobs()[0][0].paused and cron.read_raw()[0]["paused_by"] == "chat bot Claude Desktop"
+    pushes = len(patrol_pushes)
     assert call(client, cfg, "patrol_resume", {"name": "overseer watch"})["paused"] is False
-    assert not cron.load_jobs()[0][0].paused
+    assert not cron.load_jobs()[0][0].paused and "paused_by" not in cron.read_raw()[0]
+    [(body, kw)] = patrol_pushes[pushes:]   # a resume is pushed like an add, with its Pause button
+    assert body.startswith("Claude Desktop resumed patrol 'overseer watch'") and kw["actions"] == [["patrol-pause",
+                                                                                                    "Pause it"]]
     assert call(client, cfg, "patrol_remove", {"name": "overseer watch"})["ok"]
     assert cron.read_raw() == []
     assert not call(client, cfg, "patrol_edit", {"name": "overseer watch", "prompt": "y"})["ok"]
 
 
-@pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,"])
+def test_a_patrol_the_user_paused_stays_paused_for_the_chat_bot(cfg, client, patrol_pushes):
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "*/10 * * * *", "prompt": "Check it."})
+    patrol_pushes.clear()
+    assert cron.pause_job("watch")["ok"]   # the user: Tower control, the push's Pause button, the CLI
+    out = call(client, cfg, "patrol_resume", {"name": "watch"})
+    assert out["ok"] is False and "paused by the user" in out["error"] and cron.load_jobs()[0][0].paused
+    # a chat bot's pause on top keeps it the user's; an edit keeps who paused it
+    call(client, cfg, "patrol_pause", {"name": "watch"})
+    call(client, cfg, "patrol_edit", {"name": "watch", "prompt": "Check it twice."})
+    assert cron.read_raw()[0]["paused_by"] == "user"
+    assert call(client, cfg, "patrol_resume", {"name": "watch"})["ok"] is False
+    assert not any("resumed" in body for body, _ in patrol_pushes)
+    assert cron.pause_job("watch", False)["ok"] and not cron.load_jobs()[0][0].paused   # the user resumes it
+
+
+def test_a_renamed_patrol_keeps_who_wrote_and_paused_it(cfg, client, patrol_pushes, tmp_path):
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "*/10 * * * *", "prompt": "Check it."})
+    call(client, cfg, "patrol_edit", {"name": "watch", "prompt": "Check it."}, who="Cursor")
+    call(client, cfg, "patrol_pause", {"name": "watch"})
+    assert cron.save_job({"old_name": "watch", "name": "watch 2", "when": "*/10 * * * *", "prompt": "Check it.",
+                          "mode": "open", "folder": "~", "paused": True})["ok"]
+    [raw] = cron.read_raw()
+    assert (raw["name"], raw["created_by"], raw["edited_by"], raw["paused_by"]) == (
+        "watch 2", "Claude Desktop", "Cursor", "chat bot Claude Desktop")
+
+
+@pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,",
+                                  "* * 20 * *", "* * 1 1 *", "* * 29 2 *", "0,59 0,23 * * *"])
 def test_a_remote_patrol_runs_at_most_every_5_minutes(cfg, client, patrol_pushes, when):
     from agent_tower import cron
     out = call(client, cfg, "patrol_add", {"name": "busy", "when": when, "prompt": "check"})
@@ -928,8 +1029,9 @@ def stops(conn, cfg, tower, monkeypatch):
     now = time.time()
     store.ingest_hook(conn, hook("UserPromptSubmit", prompt="build it"), ts=now)
     store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt="build it"), ts=now)
-    done = {"keys": [], "api": [], "pushed": []}
-    monkeypatch.setattr(mcp_remote, "_tmux", lambda *a: done["keys"].append(a) or "")
+    done = {"keys": [], "api": [], "pushed": [], "screen": "✻ Working… (esc to interrupt)"}
+    monkeypatch.setattr(mcp_remote, "_tmux", lambda *a: done["screen"] if a[0] == "capture-pane"
+                        else done["keys"].append(a) or "")
     server = {"url": "http://127.0.0.1:4100", "password": "pw"}
     monkeypatch.setattr(mcp_remote, "opencode_servers", lambda: [{"url": "http://127.0.0.1:4000", "password": "x"},
                                                                   server])
@@ -982,6 +1084,29 @@ def test_interrupt_refuses_while_a_deploy_runs(conn, cfg, client, tower, stops):
     store.ingest_hook(conn, hook("PostToolUse", tool_name="Bash", tool_use_id="t1",
                                  tool_input={"command": "npx directus-deploy apply --target staging"}), ts=time.time())
     assert call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})["ok"]
+
+
+def test_interrupt_refuses_while_a_subagent_or_child_session_deploys_even_for_long(conn, cfg, client, tower, stops):
+    cfg.in_tool_max_s = 60   # the guard has its own look-back: a deploy may run for hours
+    store.ingest_hook(conn, hook("PreToolUse", tool_name="Bash", tool_use_id="t2", agent_id="a1",
+                                 tool_input={"command": "./release.sh"}), ts=time.time() - 3 * 3600)
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="and the docs"), ts=time.time())   # working now
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})
+    assert not out["ok"] and "'release'" in out["error"] and stops["keys"] == []
+    # an OpenCode child session with its own ses_ id, under collections
+    store.ingest_hook(conn, hook("PreToolUse", "ses_child", tool_name="bash", tool_use_id="t3",
+                                 tool_input={"command": "npm run migrate"}), ctx={"opencode": True}, ts=time.time())
+    conn.execute("UPDATE agents SET parent_key=? WHERE key='ses_child'", (OC,))
+    out = call(client, cfg, "interrupt", {"to": "collections", "reason": "too slow"})
+    assert not out["ok"] and "'migrate'" in out["error"] and not any(p.endswith("/interrupt") for _, p, _ in stops["api"])
+
+
+def test_interrupt_sends_no_esc_onto_a_permission_prompt(conn, cfg, client, tower, stops):
+    stops["screen"] = "Bash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No"
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "stop"})
+    assert not out["ok"] and "permission prompt is open" in out["error"] and stops["keys"] == [] and tower == []
+    stops["screen"] = "Would you like to run the following command?\n  $ make deploy"
+    assert "permission prompt" in call(client, cfg, "interrupt", {"to": "planner", "reason": "stop"})["error"]
 
 
 def test_no_interrupt_words_come_from_the_config(cfg):

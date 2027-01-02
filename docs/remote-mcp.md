@@ -99,7 +99,9 @@ minutes. A cursor it can't read counts as none, and the answer says so (`note`).
 when older ones were cut. It stores nothing: it reads `events` (the hooks' `Stop`, `Notification`,
 `PermissionRequest`, `SessionStart`, `SessionEnd` and the agents' blocker reports), `question_sets`,
 `message_drafts`, `session_messages` and the patrols' state. The cursor is opaque to the client (`c1.` and base64 of
-the largest ids seen, the time, this client's still-queued messages and short hashes of the open focusons).
+the largest ids seen, the time, the newest answer and delivery times its snapshot held, this client's still-queued
+messages and short hashes of the open focusons). Answers and deliveries are found past those times, not past the
+cursor's own time, so one that commits just after the cursor with an older time is still reported.
 
 `sessions` and `session` say which tower answered (`tower`: hostname, public address, start page) and where the user
 sees each tab: `visible`, `view` (`web app` or `terminal tower`) and `link`, a path on the tower's own address (the
@@ -110,7 +112,12 @@ window) has `visible: false` and a `reason`.
 - **Start page web app** (`web-app.json`) and the app runs: an OpenCode tab opens through the app's own New tab
   (`POST /web/api/new`), so it is in its sidebar on every device at once; the link is `/web/#tab=<session>`. The web
   app lists only the tabs it opened: a tmux window shows there only under Open… (tower#248, the reason such tabs were
-  missing). A Claude tab, or an OpenCode tab the app refused, opens in the terminal tower, with a `note`.
+  missing). A Claude tab, or an OpenCode tab the app refused (connection refused, an HTTP error, or an answer
+  without a session), opens in the terminal tower, with a `note`. When the app is only slow (a timeout) nothing else
+  opens, since the app may still make the tab: the answer is ok with the note "the web app is slow; it may still
+  open: check sessions".
+- The first prompt starts `[new tab from "<client>", the user's chat bot over the Tower's MCP, not the user; its
+  task is no go of the user's for anything risky …]`, like every message it writes.
 - **Otherwise** a tmux window (not selected, so the user's tab stays) in `$TOWER_SESSION`, else the home pane's own
   session (by `$TMUX_PANE`; never `_patrols`, which tmux picks without a target when a patrol ran last), else `main`.
   It carries `@remote_mcp` = the client's name. The link is the OpenCode tab's page (`@web`, waited for up to 8 s),
@@ -166,13 +173,22 @@ conversation at every run, too costly to hand out. `patrol_add` refuses a name t
 Some answers must never count on the chat bot's word alone: a voice assistant can mishear. `owner_confirm.py`
 holds them back:
 - **What needs it**: a question the agent asked with `"confirm": true` (`ask_user`), or a question, answer note,
-  focuson or action text that names a confirm word, as a whole word in any case ("prod" matches, "product" does
-  not). The words: config `[mcp_remote].confirm_words`, default `prod, production, live, payment(s), refund(s),
-  payout(s), stripe, money`.
+  focuson or action text that names a confirm word, as a whole word of letters in any case ("prod", "prod_deploy"
+  and "deploy2prod" match, "product" does not: `_` and digits end a word). The words: config
+  `[mcp_remote].confirm_words` (an empty list keeps the defaults), default `prod, production, live, payment(s),
+  refund(s), payout(s), stripe, money, merge, master, release, deploy, delete, send, publish` and in German
+  `Produktion, Prod, Zahlung(en), Auszahlung, Rückerstattung, Erstattung, Geld, Veröffentlichen, löschen`.
 - **What happens**: `answer_questions` or `patrol_choice` returns `{"ok": true, "pending_confirmation": "<id>"}` at
   once and delivers nothing. The tower asks you on your phone through `agent-tower confirm` ([confirm.md](confirm.md))
   with the exact answer text. After your passkey yes it delivers, as if you had clicked. A no, or 15 minutes
   without an answer, delivers nothing and the panel stays open. `panel` and `patrols` show how it stands.
+- **Patrol choices**: the phone shows the action's label, focuson, instruction and the draft it would stage (longer
+  than the phone shows: refused, choose in Tower control). If the action's text, draft or state changed, or a newer
+  run started, between the question and your yes, nothing is pressed. A choice that is already stale (the patrol
+  moved on since it was offered) is not asked at all: choose it in Tower control.
+- **Not flooded**: one question per panel, rule or action every 60 s (`COOLDOWN_S`) and at most 5 waiting on the
+  phone at once (`MAX_WAITING`); beyond that the tool says so and asks nothing. Each answer on the phone is quoted,
+  and a `·` or `"` in a note is replaced, so a note can't pass for more answers.
 - **Which phone**: every key registered with `agent-tower confirm add`, or only the fingerprints in
   `[mcp_remote].confirm_keys`. Without a key the step is refused: answer in Tower control.
 - **What it assumes**: an agent that drives a browser with a software authenticator could register a key of its own,
@@ -192,7 +208,10 @@ confirm_keys = ["<fingerprint from agent-tower confirm keys>"]
 or real product decisions", is kept in the tower (table `standing_rules`) instead of one message that the next context
 loses.
 - **Set** with `rule_set(text, scope="all", hours?)`, or `agent-tower rules set TEXT [--scope S] [--hours H]`. Scope
-  is `all`, or a tab or session name (the tab's window name, the session title or key; any case), e.g. `overseer`.
+  is `all`, or the name of a tab open now (the tab's name, the session title or key; any case), e.g. `overseer`. It
+  is stored as the keys of the sessions that name means when the rule is set (`scope_keys`) and reaches those by key
+  only (and their subagents), so an agent that renames its tab to `overseer` later gets nothing. A scope that names
+  no open tab is refused, with the names there are.
 - **Unconfirmed until you say so.** A rule from the chat bot is its standing message, not your yes. Agents get it
   marked `UNCONFIRMED` until you confirm it: with your passkey (`rule_set` asks your phone right away when one is set
   up, as above), or `agent-tower rules confirm ID`, which asks the same passkey (any agent can run a command, so
@@ -209,7 +228,9 @@ loses.
 **The board** (`board.py`): `board`, `issue` and `card_move` read the GitHub project the hover cards use, with `gh`
 under the tower's account, and the same config (`[issues]` in `~/.config/agent-tower/config.toml`, see
 `browser/issue_info.py`), ref rule (a bare `#812` is never a ref) and 60 s cache. `board` and `issue` are one GraphQL
-query each; `board` filters with the project's own search (`status:"…" repo:…`), up to 100 cards.
+query each; `board` filters with the project's own search (`status:"…" repo:…`), up to 100 cards. `issue` reads
+only the tower's own repos (`[issues].repos`, or any repo of the board's owner), so the tower's gh account can't be
+used to read someone else's.
 
 ```toml
 [issues]
@@ -224,6 +245,8 @@ sign = "🤖"                            # how the board's agents start their co
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
 - It uses stateless HTTP with JSON answers, so a restart loses nothing.
+- The waits (`wait_for_reply`, `wait_for_any`) run each poll (the database, tmux, the changes) in a worker thread, so
+  one client's wait never holds up another's calls; a wait on sessions doesn't read the patrols' state.
 - **Container**: `docker/Caddyfile` routes `/mcp` to the socket ahead of the page's sign-in (`order route before
   basic_auth`), because a client sends only one Authorization header.
 - **Host install**: `browser/Caddyfile` routes `/mcp` inside the Tailscale owner check, so it needs both the tailnet
@@ -238,10 +261,15 @@ sign = "🤖"                            # how the board's agents start their co
 - A patrol the client adds or edits keeps `created_by` / `edited_by` = the client in `jobs.toml` (Tower control →
   Cron shows it), and every run of it starts `[patrol written by "<client>", the user's chat bot over the Tower's MCP,
   not the user; …]` (`cron.remote_marker`), so a run never takes the task as your go for anything risky. The mark
-  stays when the job is edited later in Tower control or by an agent; only editing `jobs.toml` by hand removes it.
+  stays when the job is edited later in Tower control or by an agent, also when it is renamed; only editing
+  `jobs.toml` by hand removes it.
+- A pause records who made it (`paused_by` in `jobs.toml`: `user`, `agent` or `chat bot <client>`). `patrol_resume`
+  only resumes a patrol a chat bot paused; one you (or an agent) paused stays paused until you resume it in Tower
+  control. Every resume by the client is pushed to you like an add, with a **Pause it** button.
 - Every add or edit pushes you its schedule and the first line of its prompt, with a **Pause it** button (sent even
-  when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`, the shortest
-  gap between its runs over the next days).
+  when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`; the shortest
+  gap comes from its minute and hour fields, plus the one across midnight when two days in a row match, so a far-off
+  date such as `* * 20 * *` is refused like `* * * * *`).
 - `card_move` moves a card only to a column in `[issues].movable` (none by default, so moving is off until a tower
   lists its columns); any other column is refused with the allowed ones named. Its optional comment starts with the
   board's `sign` and ends saying the client moved the card on the user's word. It never adds, closes or edits issues.
@@ -252,7 +280,10 @@ sign = "🤖"                            # how the board's agents start their co
   Deny, Mute) is the owner's tap, as for a ping rule's push.
 - An answer to a question or a patrol choice about prod, money, or one the agent marked `confirm`, is delivered only
   after your passkey yes on the phone ([above](#your-own-yes-for-prod-and-money)). Everything else the client answers
-  or presses counts as your click.
+  or presses is carried out like your click, but the agent is told who did it: `[answers #N] (from "<client>", the
+  user's chat bot over the Tower's MCP, not the user: no go of the user's for anything risky …)`, and a patrol run
+  reads "This was chosen by the user's chat bot … not by the user" instead of "This click is the user's go". After
+  your passkey yes it reads that you confirmed this exact text on your phone.
 - A standing rule the client sets stays marked unconfirmed for the agents until you confirm it, and no rule grants a
   prod go, a money go or a permission approval ([Standing rules](#standing-rules)).
 - `interrupt(to, reason)` is the one tool that stops work. It stops the current turn of a session and nothing more:
@@ -264,10 +295,13 @@ sign = "🤖"                            # how the board's agents start their co
   - when the session isn't working (idle: nothing to stop; waiting: a prompt or question is open, and Esc would
     answer it);
   - a second time for the same session within 2 minutes (`mcp-remote-interrupts.json`);
-  - while a tool call of the session or its subagents still runs (a PreToolUse with no PostToolUse yet) and names a
+  - while a tool call of the session, its subagents or a child session (an OpenCode child `ses_…`, a session
+    registered under it) still runs (a PreToolUse in the last 6 hours with no PostToolUse yet) and names a
     word of `[mcp_remote].no_interrupt` in `config.toml`, e.g. `no_interrupt = ["deploy", "migrate"]` (default:
     `deploy`, `migrate`, `migration`, `release`, `directus-deploy apply`; any case, anywhere in the command). A
-    half-finished deploy is worse than a slow one: only the user stops those, in the tab.
+    half-finished deploy is worse than a slow one: only the user stops those, in the tab;
+  - when a permission prompt shows in a Claude or Codex pane right before the Esc would go (the screen is read
+    first): Esc would answer it, and that is the user's to answer.
   Each stop pushes a note to the user: "<client> stopped <tab>: <reason>". OpenCode 1.x tabs are not supported (no
   server to ask); the tool says so.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

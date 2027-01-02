@@ -449,22 +449,30 @@ def unmarked(prompt: str) -> str:
     return prompt.split(REMOTE_MARK_END, 1)[1].lstrip()
 
 
-def shortest_gap_s(expr: str, now: datetime | None = None, runs: int = 2000, days: int = 8) -> float | None:
-    """The shortest time between two runs of a schedule over its next `runs` runs (at most `days`), in seconds; None
-    if it runs at most once in that time. How often a remote patrol may run is checked with it."""
+GAP_DAYS = 366 * 8 + 2   # consecutive matching days repeat within this (leap years, weekdays)
+
+
+def shortest_gap_s(expr: str, now: datetime | None = None) -> float | None:
+    """The shortest time between two runs of a schedule, in seconds; None only if it runs at most once a day (or
+    never). How often a remote patrol may run is checked with it. The gap comes from the minute and hour fields (the
+    day fields can't make it shorter than a day), so a far-off date ("* * 20 * *") can't hide a run every minute;
+    the one across midnight counts when two days in a row match."""
     s = parse(expr)
-    at = now or datetime.now()
-    end = at + timedelta(days=days)
-    prev, gap = None, None
-    for _ in range(runs):
-        at = s.next_after(at)
-        if at is None or at > end:
+    times = sorted(h * 60 + m for h in s.hours for m in s.minutes)
+    day = (now or datetime.now()).date()
+    ever = consecutive = prev = False
+    for _ in range(GAP_DAYS):
+        ok = s.day_ok(day)
+        ever, consecutive, prev = ever or ok, consecutive or (ok and prev), ok
+        if consecutive:
             break
-        if prev is not None:
-            d = (at - prev).total_seconds()
-            gap = d if gap is None else min(gap, d)
-        prev = at
-    return gap
+        day += timedelta(days=1)
+    if not ever:
+        return None
+    gaps = [(b - a) * 60.0 for a, b in zip(times, times[1:])]
+    if consecutive and len(times) > 1:
+        gaps.append((times[0] + 1440 - times[-1]) * 60.0)
+    return min(gaps) if gaps else None
 
 
 ACTION_TYPE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
@@ -610,10 +618,11 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
             session: str | None = None, paused: bool = False, path: Path | None = None,
             model: str | None = None, actions: list | None = None, free_actions: bool | None = None,
             notify: str | None = None, focusons: dict | None = None, agent: str | None = None,
-            created_by: str | None = None, edited_by: str | None = None) -> dict:
+            created_by: str | None = None, edited_by: str | None = None, paused_by: str | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid.
     A replaced job keeps its created_by / edited_by (WRITERS): once a chat bot wrote a job, every run says so, whoever
-    edits it later; only editing jobs.toml by hand takes that away."""
+    edits it later; only editing jobs.toml by hand takes that away. A job that stays paused keeps who paused it
+    (paused_by, pause_job)."""
     path = path or jobs_path()
     if agent is None:
         agent = default_job_agent(name, session, path)
@@ -630,6 +639,9 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
     raw["prompt"] = prompt
     if paused:
         raw["paused"] = True
+        by = paused_by or (before.get("paused_by") if before.get("paused") else None)
+        if isinstance(by, str) and by:
+            raw["paused_by"] = by
     if actions:
         raw["actions"] = actions
     if free_actions is not None and actions:
@@ -677,7 +689,10 @@ def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> d
                   folder=job.get("folder") or None,
                   session=(job.get("session") or None) if job.get("mode") != "open" else None,
                   paused=bool(job.get("paused")), path=path, model=job.get("model") or None,
-                  actions=types, free_actions=free, notify=notify, focusons=focusons, agent=agent or None)
+                  actions=types, free_actions=free, notify=notify, focusons=focusons, agent=agent or None,
+                  # a renamed job is new under its name to add_job: it keeps who wrote and who paused it from here
+                  created_by=before.get("created_by"), edited_by=before.get("edited_by"),
+                  paused_by=before.get("paused_by") if before.get("paused") else None)
     if out["ok"] and old and old != name:
         remove_job(old, path)
         if home:
@@ -702,20 +717,32 @@ def remove_job(name: str, path: Path | None = None, home: Path | None = None) ->
     return {"ok": True, "removed": name}
 
 
-def pause_job(name: str, paused: bool = True, path: Path | None = None) -> dict:
+def pause_job(name: str, paused: bool = True, path: Path | None = None, by: str = "user",
+              resume_if=None) -> dict:
+    """Pause or resume a job. A pause records who did it (paused_by: "user", "agent", "chat bot <client>"). A resume
+    runs only when `resume_if(paused_by)` says so (the remote MCP: not a pause of the user's); otherwise ok False."""
     path = path or jobs_path()
     with _locked(path.with_suffix(".lock")):
         raws = read_raw(path)
         hit = [r for r in raws if isinstance(r, dict) and r.get("name") == name]
         if not hit:
             return {"ok": False, "error": f"no job named {name!r}"}
+        paused_now = any(r.get("paused") for r in hit)
+        was = next((r.get("paused_by") for r in hit if r.get("paused")), None)
+        if not paused and paused_now and resume_if is not None and not resume_if(was):
+            return {"ok": False, "name": name, "paused": True, "paused_by": was or "user",
+                    "error": f"{name!r} was paused by {'the user' if not was or was == 'user' else was}: only they "
+                             "resume it (Tower control → Cron)"}
         for r in hit:
             if paused:
+                if not r.get("paused") or not by.startswith(BY_CHAT_BOT):   # a chat bot never takes over a pause
+                    r["paused_by"] = by
                 r["paused"] = True
             else:
                 r.pop("paused", None)
+                r.pop("paused_by", None)
         write_raw(raws, path)
-    return {"ok": True, "name": name, "paused": paused}
+    return {"ok": True, "name": name, "paused": paused, **({"was_paused": paused_now} if not paused else {})}
 
 
 def describe(job: Job, now: datetime | None = None, state: dict | None = None) -> dict:
@@ -1655,7 +1682,9 @@ def _decision_line(d: dict) -> str:
         if d.get("kind") == "resolve" else \
         "took it on in a session of their own (while it is open, leave it to them)" if d.get("kind") == SESSION else \
         f"chose {d.get('label')!r} ({d.get('kind')})"
-    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: the user {what}" + (
+    who = {BY_CHAT_BOT: "the user's chat bot (over the Tower's MCP, not the user: no go for anything risky)",
+           BY_PASSKEY: "the user (confirmed on their phone)"}.get(chooser(d.get("by")), "the user")
+    line = f"#{d['n']} {_stamp(_num(d.get('at')))}: {who} {what}" + (
         f" on focuson {json.dumps(d.get('focuson', d.get('item')))} ({d.get('what', d.get('item_title', ''))})"
         if d.get("focuson", d.get("item")) else "")
     if d.get("instruction"):
@@ -1663,7 +1692,8 @@ def _decision_line(d: dict) -> str:
     if d.get("text") and d.get("action") not in (OTHER, FOLLOWUP) and d.get("kind") != NUDGE:
         line += f" — their note: {d['text']}"
     if d.get("draft") and d.get("status") in ("pending", "queued"):
-        line += (" — the draft: «" + d["draft"] + "»" + (" (stage exactly this text, the user approved it)"
+        approved = "the chat bot picked it, send nothing" if chooser(d.get("by")) == BY_CHAT_BOT else "the user approved it"
+        line += (" — the draft: «" + d["draft"] + "»" + (f" (stage exactly this text, {approved})"
                                                          if d.get("kind") != NUDGE else ""))
     if d.get("yields") and not d.get("result"):
         line += f" — it yields a {d['yields']}: report url= a link where the user can inspect it"
@@ -2445,6 +2475,18 @@ def _item_id(fid) -> str:
     return JOB_ITEM if fid in (None, "", JOB_ITEM) else str(fid)
 
 
+def stale_reason(st: dict, offered: float) -> str | None:
+    """Why the job moved on since an action was offered at `offered` (a newer run started, or the notes were edited
+    by hand), else None."""
+    newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > offered]
+    if newer:
+        return f"a newer run started {_stamp(_num(newer[-1]['at']))}"
+    notes = clean_notes(st.get("notes"))
+    if notes and notes["by"] == "hand" and notes["at"] > offered:
+        return f"the notes were edited by hand {_stamp(notes['at'])}"
+    return None
+
+
 def choose(home: Path, name: str, item, action_id: str, text: str | None = None, confirm: bool = False,
            now: float | None = None, by: str = "user", spawn: Callable[..., None] | None = None,
            draft: str | None = None) -> dict:
@@ -2513,11 +2555,8 @@ def choose(home: Path, name: str, item, action_id: str, text: str | None = None,
             return {"ok": False, "gone": True, "text": f"Already decided: {action['label']!r}. Nothing more was done."
                     if action["state"] == "chosen" else f"That action is {action['state']}. Nothing was done."}
         offered = _num(action.get("offered"))
-        newer = [r for r in clean_runs(st.get("runs")) if _num(r["at"]) > offered]
-        notes = clean_notes(st.get("notes"))
-        if not confirm and (newer or (notes and notes["by"] == "hand" and notes["at"] > offered)):
-            why = f"a newer run started {_stamp(_num(newer[-1]['at']))}" if newer else \
-                f"the notes were edited by hand {_stamp(notes['at'])}"
+        why = stale_reason(st, offered)
+        if not confirm and why:
             return {"ok": False, "stale": True, "text": f"State changed since this was offered ({why}). Still do it?"}
         if action_id != OTHER and action["kind"] != "link":
             stored.update(state="chosen", chosen_at=now, by=by)
@@ -2681,12 +2720,44 @@ def find_decision(home: Path, name: str, n: int) -> dict | None:
     return next((d for d in clean_decisions(read_state(home).get(name, {}).get("decisions")) if d["n"] == n), None)
 
 
+BY_PASSKEY = "passkey"    # a decision's `by` when the user confirmed its exact text on the phone (owner_confirm)
+BY_CHAT_BOT = "chat bot"  # a decision's `by` when the user's chat bot pressed it over the Tower's MCP
+
+
+def chooser(by) -> str:
+    """Who made a decision: "passkey" (the user confirmed the exact text on the phone), "chat bot", else "user"."""
+    by = str(by or "")
+    return BY_PASSKEY if by.startswith(BY_PASSKEY) else BY_CHAT_BOT if by.startswith(BY_CHAT_BOT) else "user"
+
+
+def _go_line(d: dict, what: str = "This click") -> str:
+    """Whose go a decision is, as the run reads it: a chat bot's press is no go of the user's for anything risky."""
+    who = chooser(d.get("by"))
+    if who == BY_CHAT_BOT:
+        return (f" This was chosen by the user's chat bot ({str(d['by'])[len(BY_CHAT_BOT):].strip() or 'a client'}) "
+                "over the Tower's MCP, not by the user: do exactly that, but it is no go of the user's for anything "
+                "risky (prod, money, deleting, merging, sending): ask the user for that.")
+    if who == BY_PASSKEY:
+        return " The user confirmed this exact text on their phone (passkey): it is their go for exactly that, nothing more."
+    return f" {what} is the user's go for exactly that, nothing more."
+
+
+def _draft_line(d: dict) -> str:
+    who = chooser(d.get("by"))
+    if who == BY_CHAT_BOT:
+        return " The user's chat bot picked this text, not the user: stage exactly it, word for word, and send nothing."
+    if who == BY_PASSKEY:
+        return " The user confirmed this text on their phone: stage exactly it, word for word, no rewording."
+    return " The user read and approved the text: stage exactly it, word for word, no rewording."
+
+
 def decision_message(name: str, d: dict, full: bool = False) -> str:
     """What is typed into the run's session: one line (a newline in an agent's input box can submit it). Too long, it
-    names the command that shows the whole decision."""
+    names the command that shows the whole decision. It says whose go it is (_go_line): the user's click, their
+    passkey yes, or only their chat bot's press."""
     if d.get("action") == FOLLOWUP:
         head = f"[follow-up #{d['n']} · {name}] "
-        tail = (" This is the user's go for exactly that, nothing more; a question gets an answer, not an action. When "
+        tail = (_go_line(d, "This").rstrip(".") + "; a question gets an answer, not an action. When "
                 f'it is done, report again with cron_jobs(action="report", name={json.dumps(name)}, …, url="<a link to '
                 'what you made or changed, e.g. the Slack thread with the draft, the PR; if there is one>").')
         text = " ".join((head + f"The user asks, with this job as context: {d.get('text', '')}" + tail).split())
@@ -2706,16 +2777,16 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
         return " ".join((head + body + " Read the current draft with: "
                          f"agent-tower cron decision {shlex.quote(name)} {d['n']}." + tail).split())
     head = f"[action #{d['n']} · {name}] "
+    writer = "the user's chat bot" if chooser(d.get("by")) == BY_CHAT_BOT else "the user"
     if d.get("action") == OTHER:
-        body = f"On your suggested actions the user wrote instead: {d.get('text', '')}"
+        body = f"On your suggested actions {writer} wrote instead: {d.get('text', '')}"
     else:
         body = f"You chose: {d.get('label')}." + (f" Instruction: {d['instruction']}" if d.get("instruction") else "") \
-            + (f" The user's note: {d['text']}" if d.get("text") else "") \
+            + (f" {writer[0].upper() + writer[1:]}'s note: {d['text']}" if d.get("text") else "") \
             + (f" It yields a {d['yields']}: your evidence must link to it (for a Slack draft: the permalink of the "
                "thread or channel it waits in)." if d.get("yields") else "") \
-            + (" The user read and approved the text: stage exactly it, word for word, no rewording." if d.get("draft")
-               else "")
-    tail = (" This click is the user's go for exactly that, nothing more. When it is done, report the evidence: "
+            + (_draft_line(d) if d.get("draft") else "")
+    tail = (_go_line(d) + " When it is done, report the evidence: "
             f'cron_jobs(action="report", name={json.dumps(name)}, decision={d["n"]}, status="ok" (or "fail" if it could '
             'not be done), message="<one line: what you did>", url="<where the user sees it: the thread holding the draft, the PR>", '
             'preview="<the text itself, if you wrote one>"), without focusons unless the picture changed.')
@@ -2723,7 +2794,8 @@ def decision_message(name: str, d: dict, full: bool = False) -> str:
     if d.get("draft"):   # its line breaks matter, and a newline typed into the input box would submit it
         if full:
             return text + "\n\nThe text to stage:\n" + d["draft"]
-        return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}, with a draft the user approved. Read "
+        return " ".join((head + f"You chose: {_line(d.get('label'), LABEL_MAX)}, with a draft "
+                          f"{'the chat bot picked' if writer != 'the user' else 'the user approved'}. Read "
                           f"it and the instruction with: agent-tower cron decision {shlex.quote(name)} {d['n']}"
                           + tail).split())
     if full or len(text) <= TYPED_MAX:
