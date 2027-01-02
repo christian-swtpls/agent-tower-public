@@ -311,6 +311,11 @@ labels were cut to "Sc…".
   `tools.js` taps OpenCode's Session tab once the panel it saw with "N questions for you" says "No questions for you
   in this session." One opened empty stays.
 - The photo/mic buttons show only while OpenCode's message row (a button named exactly Send or Stop) does.
+- Hold Send to talk (`tools.js` `holdSend`, the phone's counterpart of holding Space): a press on Send longer than
+  450 ms starts listening (with a short vibration), letting go pastes the words and sends; let go more than 48 px off
+  Send and they are pasted unsent. A short tap is OpenCode's own Send. A browser that takes the touch over
+  (`pointercancel`) leaves it listening until the next tap on Send, which sends; one that starts speech only from a tap
+  (Safari) starts it at the release, and the next tap on Send sends. The mic button still ends any of these unsent.
 - Known: a tab in the background drops taps (the canvas repaints late); test in a foreground tab. Answers and draft
   edits typed but not sent are lost when the page reloads.
 
