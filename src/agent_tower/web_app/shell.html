@@ -43,6 +43,7 @@
   .card .pb-dot.card-dot { position:absolute; right:9px; top:9px }
   .card .pb-dot.card-dot[data-state="idle"] { background:transparent }
   .card.on .pb-dot.card-dot { box-shadow:0 0 0 1.5px #1d2410 }   /* yellow on the selected card's light green */
+  .card.on .pb-dot.card-dot[data-state="waiting"] { box-shadow:inset 0 0 0 2px #3b6fc4, 0 0 0 1.5px #1d2410 }
   .need { margin-top:7px; padding:7px; border-radius:8px; background:#3d3420; color:#f6e7bf; font-size:12.5px; white-space:normal }
   .card.on .need { background:#f7e7b5; color:#4a3500 }
   .need code { font:12px ui-monospace,monospace; word-break:break-all }
@@ -231,6 +232,8 @@ const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></s
 //   needs      yellow, still: it can't go on without you. OpenCode asks for a permission or has its question form open
 //              (a subagent's too), or its turn is over while questions it sent with ask_user are still open
 //   working    blue, pulses: a turn runs (also in its terminal tab's own OpenCode server: elsewhere.mjs)
+//   waiting    blue ring, still: a turn runs but only waits on a shell command that sleeps or waits for a lock
+//              (a load or lock loop: waiting.mjs). Nothing happens, so nothing pulses
 //   long-wait  red, still: the turn failed
 //   background blue, faint slow pulse: the turn is over, a shell, subagent or Dagu run it started runs on and will
 //              wake it (a dev server never ends: it must not look like a turn running)
@@ -240,13 +243,14 @@ const onScreen = (id) => id === shown && !chromeOn && !document.body.classList.c
 const asksOf = (t) => (t.asks?.questions || 0) + (t.asks?.drafts || 0)
 function tabState(t) {
   if (t.pending?.length) return "needs"
-  if (t.status === "busy" || t.elsewhere?.busy) return "working"
+  if (t.status === "busy" || t.elsewhere?.busy) return t.waiting ? "waiting" : "working"
   if (t.status === "error") return "long-wait"
   if (t.shells?.length || t.subagents?.length || t.elsewhere?.subagents?.length || t.dagu?.length) return "background"
   return t.asks?.questions ? "needs" : "idle"   // its turn is over and it waits for your answers
 }
 function activity(t) {
   const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
+  if (t.waiting && (t.status === "busy" || t.elsewhere?.busy)) return `<div class="act" title="${esc(t.waiting)}">⏸ waiting · ${esc(t.waiting)}</div>`
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
   if (t.status === "error") return `<div class="act err" title="${esc(t.error || "")}">✕ failed${t.error || last ? ` · ${esc(t.error || last)}` : ""}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
@@ -999,7 +1003,7 @@ grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
 // One answer everywhere: tabState (above).
 const cardState = tabState
-const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", background: "Background work running", idle: "Idle" }
+const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", waiting: "Waiting on a command", background: "Background work running", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
 const colorCls = (t) => { const i = Object.keys(COLORS).indexOf(t.color); return i >= 0 ? ` pb-color pb-color-${i}` : "" }

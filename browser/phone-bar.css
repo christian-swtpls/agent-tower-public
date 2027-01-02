@@ -42,6 +42,8 @@ body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-le
 /* Only background work runs on (a shell, subagent or Dagu run after the turn, web app): fainter and slower. */
 .pb-dot[data-state="background"] { background: #7fb3ff; opacity: .45; animation: phone-tab-background-pulse 2.8s ease-in-out infinite; }
 @keyframes phone-tab-background-pulse { 50% { opacity: .15; } }
+/* A turn that only waits on a sleeping or lock-waiting command (web_app/waiting.mjs): a still ring, no pulse. */
+.pb-dot[data-state="waiting"] { background: transparent; box-shadow: inset 0 0 0 2px #7fb3ff; }
 .pb-dot[data-state="needs"] { background: #f5d547; }
 .pb-dot[data-state="long-wait"] { background: #ff5c57; }
 .pb-dot[data-state="idle"] { background: #6b717b; }
