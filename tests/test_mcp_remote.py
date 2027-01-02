@@ -469,7 +469,9 @@ def test_with_the_web_app_as_start_page_an_opencode_tab_opens_there(cfg, tower, 
                                      "updated": time.time()}))
     monkeypatch.setattr(mcp_remote, "_web_app_new", new)
     out = mcp_remote._new_tab(cfg, "plan it", "opencode", str(cfg.home), "plan", None, wait=0)
-    assert asked == [(str(cfg.home), "plan it", "plan", None)]
+    assert asked == [(str(cfg.home), mcp_remote.first_prompt("chat bot", "plan it"), "plan", None)]
+    assert asked[0][1].startswith('[new tab from "chat bot", the user\'s chat bot over the Tower\'s MCP, not the '
+                                  "user; its task is no go of the user's") and asked[0][1].endswith("] plan it")
     assert out["view"] == "web app" and out["link"] == "/web/#tab=ses_web1"
     assert not [c for c in mcp_remote._tmux.calls if c[0] == "new-window"]
     assert web_tabs.page_for("ses_web1") == "/web/#tab=ses_web1"
@@ -484,10 +486,36 @@ def test_when_the_web_app_fails_the_tab_opens_in_the_terminal_tower(cfg, tower, 
     tabs_file = cfg.home / "web-tabs.json"
     monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
     tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "updated": time.time()}))
-    monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a: (_ for _ in ()).throw(OSError("refused")))
+    import urllib.error
     monkeypatch.setenv("TOWER_SESSION", "main")
-    out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
-    assert out["ok"] and out["window"] and "refused" in out["note"]
+    for error in (urllib.error.URLError(ConnectionRefusedError(111, "refused")), ConnectionRefusedError("refused"),
+                  urllib.error.HTTPError("http://x", 500, "refused", {}, None), mcp_remote.NoSession("refused")):
+        monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a, e=error: (_ for _ in ()).throw(e))
+        out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
+        assert out["ok"] and out["window"] and "refused" in out["note"], error
+
+
+def test_a_slow_web_app_gets_no_second_tab_in_the_terminal(cfg, tower, monkeypatch):
+    import socket
+    import urllib.error
+    from agent_tower import web
+    web.set_start_page("web")
+    tabs_file = cfg.home / "web-tabs.json"
+    monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
+    tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "updated": time.time()}))
+    for error in (TimeoutError("timed out"), socket.timeout("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+        monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a, e=error: (_ for _ in ()).throw(e))
+        out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
+        assert out["ok"] and "it may still open: check sessions" in out["note"] and "window" not in out
+    assert not [c for c in mcp_remote._tmux.calls if c[0] == "new-window"]
+
+
+def test_a_terminal_tabs_first_prompt_says_it_came_from_the_chat_bot(cfg, tower, monkeypatch):
+    monkeypatch.setenv("TOWER_SESSION", "main")
+    mcp_remote._new_tab(cfg, "look at the board", "claude", str(cfg.home), "board", None, wait=0)
+    from agent_tower import cron
+    [path] = (cfg.home / cron.PROMPTS_DIR).glob("mcp-remote-*.txt")
+    assert path.read_text() == mcp_remote.first_prompt("chat bot", "look at the board")
 
 
 # ---------------------------------------------------------------- changes: what happened since a cursor

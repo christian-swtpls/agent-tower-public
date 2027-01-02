@@ -34,6 +34,7 @@ the tabs it opened itself), else a tmux window in the tower's session; `where()`
 from __future__ import annotations
 
 import contextvars
+import errno
 import fcntl
 import functools
 import inspect
@@ -1301,8 +1302,31 @@ def _web_app_new(folder: Path, prompt: str, title: str, model: str | None) -> st
     with urllib.request.urlopen(req, timeout=20) as answer:
         data = json.loads(answer.read() or b"{}")
     if not str(data.get("id") or "").startswith("ses_"):
-        raise OSError(data.get("error") or "the web app made no session")
+        raise NoSession(data.get("error") or "the web app made no session")
     return data["id"]
+
+
+class NoSession(OSError):
+    """The web app answered, and made no session."""
+
+
+def _web_app_refused(error: Exception) -> bool:
+    """Whether the web app surely made no tab, so the terminal tower may open one: it refused the connection, answered
+    with an HTTP error, or answered without a session. A timeout (or anything else) may still open it."""
+    import urllib.error
+    if isinstance(error, (NoSession, ValueError, ConnectionRefusedError, urllib.error.HTTPError)):
+        return True
+    if isinstance(error, urllib.error.URLError):
+        return isinstance(error.reason, ConnectionRefusedError) or (
+            isinstance(error.reason, OSError) and getattr(error.reason, "errno", None) == errno.ECONNREFUSED)
+    return False
+
+
+def first_prompt(client: str, prompt: str) -> str:
+    """A new tab's first prompt, marked as from the chat bot (messages.remote_from), as everything it writes is."""
+    from . import messages
+    return (f"[new tab from {messages.remote_from(client)}; its task is no go of the user's for anything risky (prod, "
+            f"money, deleting, merging, sending): ask the user for that] {prompt}")
 
 
 def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str | None, model: str | None,
@@ -1324,6 +1348,7 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
         where_to = Path.home()
     tab = " ".join(TAB_NAME.sub(" ", name or "chat bot").split())[:30] or "chat bot"
     base = {"ok": True, "tab": tab, "agent": agent, "folder": str(where_to), "tower": tower_info(cfg)}
+    prompt = first_prompt(_client.get(), prompt)
     fallback = None
     if agent == "opencode" and _web_app_up():
         try:
@@ -1333,6 +1358,10 @@ def _new_tab(cfg, prompt: str, agent: str | None, folder: str | None, name: str 
                            "link": web_tabs.page_for(key) or f"/web/#tab={key}",
                            "next": "It is a tab in the web app now; its session shows in `sessions` within a few seconds."}
         except (OSError, ValueError) as error:   # urllib's errors are OSErrors
+            if not _web_app_refused(error):   # it may be making the tab still: a second one would double it
+                return base | {"visible": None, "view": "web app",
+                               "note": f"the web app is slow ({error}); it may still open: check sessions in a minute "
+                                       "before you open it again"}
             fallback = f"the web app could not open it ({error}), so it opened in the terminal tower"
     words = cron.prompt_arg(Path(cfg.home), "mcp-remote", prompt)
     if agent == "opencode":

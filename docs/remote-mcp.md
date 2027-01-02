@@ -110,7 +110,12 @@ window) has `visible: false` and a `reason`.
 - **Start page web app** (`web-app.json`) and the app runs: an OpenCode tab opens through the app's own New tab
   (`POST /web/api/new`), so it is in its sidebar on every device at once; the link is `/web/#tab=<session>`. The web
   app lists only the tabs it opened: a tmux window shows there only under Open… (tower#248, the reason such tabs were
-  missing). A Claude tab, or an OpenCode tab the app refused, opens in the terminal tower, with a `note`.
+  missing). A Claude tab, or an OpenCode tab the app refused (connection refused, an HTTP error, or an answer
+  without a session), opens in the terminal tower, with a `note`. When the app is only slow (a timeout) nothing else
+  opens, since the app may still make the tab: the answer is ok with the note "the web app is slow; it may still
+  open: check sessions".
+- The first prompt starts `[new tab from "<client>", the user's chat bot over the Tower's MCP, not the user; its
+  task is no go of the user's for anything risky …]`, like every message it writes.
 - **Otherwise** a tmux window (not selected, so the user's tab stays) in `$TOWER_SESSION`, else the home pane's own
   session (by `$TMUX_PANE`; never `_patrols`, which tmux picks without a target when a patrol ran last), else `main`.
   It carries `@remote_mcp` = the client's name. The link is the OpenCode tab's page (`@web`, waited for up to 8 s),
