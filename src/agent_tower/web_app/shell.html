@@ -38,6 +38,13 @@
   .card .act { color:var(--dim); font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .card .act.busy { color:#9fdca7 } .card.on .act.busy { color:#2d6a1f }
   .card .act.err { color:var(--err) }
+  .card.dragging { opacity:.35; border-style:dashed }
+  /* Where a dragged tab goes: blue, not the selected card's green, in the middle of the gap. */
+  .drop-line { position:fixed; z-index:30; height:3px; border-radius:2px; background:#6ea8ff; pointer-events:none;
+               box-shadow:0 0 0 1px #0b0d10, 0 0 10px #6ea8ffaa }
+  .drop-line::before, .drop-line::after { content:""; position:absolute; top:-3px; width:9px; height:9px; border-radius:50%; background:#6ea8ff }
+  .drop-line::before { left:-5px } .drop-line::after { right:-5px }
+  .card { cursor:grab }
   .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
   /* One dot per card, as the phone bar's (phone-bar.css .pb-dot): what the agent does (tabState). */
   .card .pb-dot.card-dot { position:absolute; right:9px; top:9px }
@@ -293,11 +300,66 @@ function card(t, i) {
   el.ontouchend = el.ontouchmove = () => clearTimeout(press)
   el.onauxclick = (e) => { if (e.button === 1) post("close", { id: t.id }) }
   el.ondblclick = () => rename(t)
-  el.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id)
-  el.ondragover = (e) => e.preventDefault()
-  el.ondrop = (e) => { e.preventDefault(); post("move", { id: e.dataTransfer.getData("text/plain"), to: i }) }
+  el.dataset.id = t.id
+  el.ondragstart = (e) => {
+    dragId = t.id
+    e.dataTransfer.effectAllowed = "move"
+    e.dataTransfer.setData("text/plain", t.id)
+    requestAnimationFrame(() => el.classList.add("dragging"))   // after the browser took its picture of the card
+  }
+  el.ondragend = endDrag
   return el
 }
+
+// Moving a tab: drag its card. The list is not redrawn while a drag runs (a redrawn card has not accepted the drag
+// yet, so Chrome would refuse the drop: you had to hold still before letting go). The list itself takes the drop, gaps
+// and the tiles below the cards included; a line in the gap shows where the tab goes, above or below the middle of
+// the card under the pointer, the same in both directions.
+let dragId = null, dropBefore, listStale = false
+const dropLine = document.createElement("div")
+dropLine.className = "drop-line"
+dropLine.hidden = true
+document.body.append(dropLine)
+function dropSpot(y) {
+  const cards = [...document.querySelectorAll("#list .card")]
+  const next = cards.find((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2 })
+  const prev = next ? next.previousElementSibling?.classList.contains("card") ? next.previousElementSibling : null : cards.at(-1)
+  const a = prev?.getBoundingClientRect(), b = next?.getBoundingClientRect(), box = (next || prev).getBoundingClientRect()
+  const at = a && b ? (a.bottom + b.top) / 2 : b ? b.top - 4 : a.bottom + 4
+  return { before: next?.dataset.id ?? null, at, left: box.left, width: box.width }
+}
+function endDrag() {
+  dragId = null
+  dropLine.hidden = true
+  document.querySelectorAll("#list .card.dragging").forEach((c) => c.classList.remove("dragging"))
+  if (listStale) render()
+}
+$("#list").addEventListener("dragover", (e) => {
+  if (!dragId) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = "move"
+  const spot = dropSpot(e.clientY)
+  dropBefore = spot.before
+  const ids = state.tabs.map((t) => t.id), from = ids.indexOf(dragId)
+  const unchanged = spot.before === dragId || (spot.before ?? null) === (ids[from + 1] ?? null)
+  dropLine.hidden = unchanged   // no line where the tab already is
+  Object.assign(dropLine.style, { top: spot.at - 1.5 + "px", left: spot.left + 6 + "px", width: spot.width - 12 + "px" })
+})
+$("#list").addEventListener("drop", (e) => {
+  if (!dragId) return
+  e.preventDefault()
+  const id = dragId, before = dropBefore
+  const rest = state.tabs.filter((t) => t.id !== id), moving = state.tabs.find((t) => t.id === id)
+  const to = before == null ? rest.length : rest.findIndex((t) => t.id === before)
+  const changed = moving && to >= 0 && rest[to]?.id !== state.tabs[state.tabs.indexOf(moving) + 1]?.id
+  if (changed) {
+    rest.splice(to, 0, moving)
+    state.tabs = rest   // shown at once; the server's next update confirms it
+    post("move", { id, to, before })
+  }
+  listStale = true
+  endDrag()
+})
 
 // The cards are drawn anew at every state update (several a second while a tab works): a new dot would start its
 // pulse from the first frame each time and never visibly pulse. Each one joins the same 1.4 s beat of the clock instead.
@@ -313,6 +375,10 @@ function render() {
     el.textContent = v != null ? v + "%" : "–"
     el.className = v >= 90 ? "high" : v >= 75 ? "raised" : ""
   }
+  if (dragId) listStale = true; else { listStale = false; drawList() }
+  afterList(s)
+}
+function drawList() {
   const list = $("#list")
   list.innerHTML = ""
   state.tabs.forEach((t, i) => list.append(card(t, i)))
@@ -331,7 +397,8 @@ function render() {
   newTile.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New tab'
   newTile.onclick = () => openNew()
   list.append(newTile)
-
+}
+function afterList(s) {
   for (const [id, f] of frames) if (!state.tabs.some((t) => t.id === id)) { f.remove(); frames.delete(id) }
   if (shown && !state.tabs.some((t) => t.id === shown)) shown = state.tabs[0]?.id ?? null
   if (!shown && state.tabs.length) shown = state.tabs[0].id
