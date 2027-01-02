@@ -247,7 +247,11 @@ sign = "🤖"                            # how the board's agents start their co
 - A patrol the client adds or edits keeps `created_by` / `edited_by` = the client in `jobs.toml` (Tower control →
   Cron shows it), and every run of it starts `[patrol written by "<client>", the user's chat bot over the Tower's MCP,
   not the user; …]` (`cron.remote_marker`), so a run never takes the task as your go for anything risky. The mark
-  stays when the job is edited later in Tower control or by an agent; only editing `jobs.toml` by hand removes it.
+  stays when the job is edited later in Tower control or by an agent, also when it is renamed; only editing
+  `jobs.toml` by hand removes it.
+- A pause records who made it (`paused_by` in `jobs.toml`: `user`, `agent` or `chat bot <client>`). `patrol_resume`
+  only resumes a patrol a chat bot paused; one you (or an agent) paused stays paused until you resume it in Tower
+  control. Every resume by the client is pushed to you like an add, with a **Pause it** button.
 - Every add or edit pushes you its schedule and the first line of its prompt, with a **Pause it** button (sent even
   when pushes are rate limited). A patrol it writes runs at most every 5 minutes (`PATROL_MIN_GAP_S`; the shortest
   gap comes from its minute and hour fields, plus the one across midnight when two days in a row match, so a far-off

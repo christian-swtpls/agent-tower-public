@@ -817,13 +817,19 @@ def build(cfg):
     def patrol_pause(name: str) -> dict:
         """Pause a patrol: it doesn't run until patrol_resume."""
         from . import cron
-        return cron.pause_job(name, True)
+        return cron.pause_job(name, True, by=f"{cron.BY_CHAT_BOT} {_client.get()}")
 
     @tool("act")
     def patrol_resume(name: str) -> dict:
-        """Let a paused patrol run on its schedule again."""
+        """Let a paused patrol run on its schedule again. Only one a chat bot paused: a patrol the user (or an agent)
+        paused stays paused until the user resumes it in Tower control. The user gets a push with a Pause button."""
         from . import cron
-        return cron.pause_job(name, False)
+        client = _client.get()
+        job = next((r for r in cron.read_raw() if isinstance(r, dict) and r.get("name") == name), None)
+        out = cron.pause_job(name, False, resume_if=lambda by: cron.chooser(by) == cron.BY_CHAT_BOT)
+        if out.get("ok") and out.get("was_paused") and job:
+            _patrol_push(client, name, True, job, verb="resumed")
+        return out
 
     @tool("act")
     def patrol_remove(name: str) -> dict:
@@ -864,7 +870,7 @@ def build(cfg):
                     f"{PATROL_MIN_GAP_S // 60} minutes (e.g. */5), since every run costs tokens like a session")
         return None
 
-    def _patrol_push(client: str, name: str, edited: bool, job: dict) -> None:
+    def _patrol_push(client: str, name: str, edited: bool, job: dict, verb: str | None = None) -> None:
         from . import cron, push
         try:
             text = cron.when_text(cron.parse(job.get("when", "")))
@@ -872,7 +878,7 @@ def build(cfg):
             text = job.get("when", "")
         try:
             with conn() as c:
-                push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""))
+                push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""), verb=verb)
         except Exception:   # noqa: BLE001  the patrol is written; a failed push must not hide that
             log.exception("patrol push failed")
 

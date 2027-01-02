@@ -449,7 +449,7 @@ OpenCode when installed; a bare
     if action == "remove":
         return cron.remove_job(name, home=cfg.home)
     if action in ("pause", "unpause"):
-        return cron.pause_job(name, action == "pause")
+        return cron.pause_job(name, action == "pause", by="agent")
     if action == "report":
         out = cron.report(cfg.home, name, status or "", message or "", notes=notes, summary=summary,
                           actions=actions, digest=digest, url=url, items=items, focusons=focusons,

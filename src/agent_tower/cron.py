@@ -618,10 +618,11 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
             session: str | None = None, paused: bool = False, path: Path | None = None,
             model: str | None = None, actions: list | None = None, free_actions: bool | None = None,
             notify: str | None = None, focusons: dict | None = None, agent: str | None = None,
-            created_by: str | None = None, edited_by: str | None = None) -> dict:
+            created_by: str | None = None, edited_by: str | None = None, paused_by: str | None = None) -> dict:
     """Add or replace the job `name`; returns {"ok": …, "job"|"error": …}. Nothing is written if it is invalid.
     A replaced job keeps its created_by / edited_by (WRITERS): once a chat bot wrote a job, every run says so, whoever
-    edits it later; only editing jobs.toml by hand takes that away."""
+    edits it later; only editing jobs.toml by hand takes that away. A job that stays paused keeps who paused it
+    (paused_by, pause_job)."""
     path = path or jobs_path()
     if agent is None:
         agent = default_job_agent(name, session, path)
@@ -638,6 +639,9 @@ def add_job(name: str, when: str, prompt: str, mode: str | None = None, folder: 
     raw["prompt"] = prompt
     if paused:
         raw["paused"] = True
+        by = paused_by or (before.get("paused_by") if before.get("paused") else None)
+        if isinstance(by, str) and by:
+            raw["paused_by"] = by
     if actions:
         raw["actions"] = actions
     if free_actions is not None and actions:
@@ -685,7 +689,10 @@ def save_job(job: dict, path: Path | None = None, home: Path | None = None) -> d
                   folder=job.get("folder") or None,
                   session=(job.get("session") or None) if job.get("mode") != "open" else None,
                   paused=bool(job.get("paused")), path=path, model=job.get("model") or None,
-                  actions=types, free_actions=free, notify=notify, focusons=focusons, agent=agent or None)
+                  actions=types, free_actions=free, notify=notify, focusons=focusons, agent=agent or None,
+                  # a renamed job is new under its name to add_job: it keeps who wrote and who paused it from here
+                  created_by=before.get("created_by"), edited_by=before.get("edited_by"),
+                  paused_by=before.get("paused_by") if before.get("paused") else None)
     if out["ok"] and old and old != name:
         remove_job(old, path)
         if home:
@@ -710,20 +717,32 @@ def remove_job(name: str, path: Path | None = None, home: Path | None = None) ->
     return {"ok": True, "removed": name}
 
 
-def pause_job(name: str, paused: bool = True, path: Path | None = None) -> dict:
+def pause_job(name: str, paused: bool = True, path: Path | None = None, by: str = "user",
+              resume_if=None) -> dict:
+    """Pause or resume a job. A pause records who did it (paused_by: "user", "agent", "chat bot <client>"). A resume
+    runs only when `resume_if(paused_by)` says so (the remote MCP: not a pause of the user's); otherwise ok False."""
     path = path or jobs_path()
     with _locked(path.with_suffix(".lock")):
         raws = read_raw(path)
         hit = [r for r in raws if isinstance(r, dict) and r.get("name") == name]
         if not hit:
             return {"ok": False, "error": f"no job named {name!r}"}
+        paused_now = any(r.get("paused") for r in hit)
+        was = next((r.get("paused_by") for r in hit if r.get("paused")), None)
+        if not paused and paused_now and resume_if is not None and not resume_if(was):
+            return {"ok": False, "name": name, "paused": True, "paused_by": was or "user",
+                    "error": f"{name!r} was paused by {'the user' if not was or was == 'user' else was}: only they "
+                             "resume it (Tower control → Cron)"}
         for r in hit:
             if paused:
+                if not r.get("paused") or not by.startswith(BY_CHAT_BOT):   # a chat bot never takes over a pause
+                    r["paused_by"] = by
                 r["paused"] = True
             else:
                 r.pop("paused", None)
+                r.pop("paused_by", None)
         write_raw(raws, path)
-    return {"ok": True, "name": name, "paused": paused}
+    return {"ok": True, "name": name, "paused": paused, **({"was_paused": paused_now} if not paused else {})}
 
 
 def describe(job: Job, now: datetime | None = None, state: dict | None = None) -> dict:

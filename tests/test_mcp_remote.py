@@ -835,12 +835,44 @@ def test_the_chat_bot_adds_edits_pauses_resumes_and_removes_a_patrol(cfg, client
     assert (listed["created_by"], listed["edited_by"]) == ("Claude Desktop", "Cursor")
 
     assert call(client, cfg, "patrol_pause", {"name": "overseer watch"})["paused"] is True
-    assert cron.load_jobs()[0][0].paused
+    assert cron.load_jobs()[0][0].paused and cron.read_raw()[0]["paused_by"] == "chat bot Claude Desktop"
+    pushes = len(patrol_pushes)
     assert call(client, cfg, "patrol_resume", {"name": "overseer watch"})["paused"] is False
-    assert not cron.load_jobs()[0][0].paused
+    assert not cron.load_jobs()[0][0].paused and "paused_by" not in cron.read_raw()[0]
+    [(body, kw)] = patrol_pushes[pushes:]   # a resume is pushed like an add, with its Pause button
+    assert body.startswith("Claude Desktop resumed patrol 'overseer watch'") and kw["actions"] == [["patrol-pause",
+                                                                                                    "Pause it"]]
     assert call(client, cfg, "patrol_remove", {"name": "overseer watch"})["ok"]
     assert cron.read_raw() == []
     assert not call(client, cfg, "patrol_edit", {"name": "overseer watch", "prompt": "y"})["ok"]
+
+
+def test_a_patrol_the_user_paused_stays_paused_for_the_chat_bot(cfg, client, patrol_pushes):
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "*/10 * * * *", "prompt": "Check it."})
+    patrol_pushes.clear()
+    assert cron.pause_job("watch")["ok"]   # the user: Tower control, the push's Pause button, the CLI
+    out = call(client, cfg, "patrol_resume", {"name": "watch"})
+    assert out["ok"] is False and "paused by the user" in out["error"] and cron.load_jobs()[0][0].paused
+    # a chat bot's pause on top keeps it the user's; an edit keeps who paused it
+    call(client, cfg, "patrol_pause", {"name": "watch"})
+    call(client, cfg, "patrol_edit", {"name": "watch", "prompt": "Check it twice."})
+    assert cron.read_raw()[0]["paused_by"] == "user"
+    assert call(client, cfg, "patrol_resume", {"name": "watch"})["ok"] is False
+    assert not any("resumed" in body for body, _ in patrol_pushes)
+    assert cron.pause_job("watch", False)["ok"] and not cron.load_jobs()[0][0].paused   # the user resumes it
+
+
+def test_a_renamed_patrol_keeps_who_wrote_and_paused_it(cfg, client, patrol_pushes, tmp_path):
+    from agent_tower import cron
+    call(client, cfg, "patrol_add", {"name": "watch", "when": "*/10 * * * *", "prompt": "Check it."})
+    call(client, cfg, "patrol_edit", {"name": "watch", "prompt": "Check it."}, who="Cursor")
+    call(client, cfg, "patrol_pause", {"name": "watch"})
+    assert cron.save_job({"old_name": "watch", "name": "watch 2", "when": "*/10 * * * *", "prompt": "Check it.",
+                          "mode": "open", "folder": "~", "paused": True})["ok"]
+    [raw] = cron.read_raw()
+    assert (raw["name"], raw["created_by"], raw["edited_by"], raw["paused_by"]) == (
+        "watch 2", "Claude Desktop", "Cursor", "chat bot Claude Desktop")
 
 
 @pytest.mark.parametrize("when", ["* * * * *", "*/2 * * * *", "*/7 * * * *", "0,1 9 * * *", "58 * * * *,",

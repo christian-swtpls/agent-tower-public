@@ -836,11 +836,11 @@ PATROL_PAUSE = "patrol-pause"
 
 
 def patrol_written(conn, home: Path, job: str, client: str, edited: bool, when: str, prompt: str,
-                   post=_post) -> dict:
-    """A chat bot added or changed a patrol over the Tower's MCP (mcp_remote): tell the user, with its schedule and
-    the first line of its prompt, and a button that pauses it. Always sent (force): it runs unattended."""
+                   post=_post, verb: str | None = None) -> dict:
+    """A chat bot added, changed or resumed (verb) a patrol over the Tower's MCP (mcp_remote): tell the user, with its
+    schedule and the first line of its prompt, and a button that pauses it. Always sent (force): it runs unattended."""
     first = next((line.strip() for line in str(prompt or "").splitlines() if line.strip()), "")
-    body = f"{client} {'changed' if edited else 'added'} patrol {job!r}, {when}: {first}"
+    body = f"{client} {verb or ('changed' if edited else 'added')} patrol {job!r}, {when}: {first}"
     return notify(conn, home, body, title="◷ Patrol by your chat bot", kind="patrol", force=True, post=post,
                   actions=[[PATROL_PAUSE, "Pause it"]], about=json.dumps({"patrol": job}), cron=job,
                   url="/#cron=" + urllib.parse.quote(job))
