@@ -8,7 +8,7 @@ so its tools are your view of the tower and a few of your actions.
 - [Definitions](#definitions): the terms used here.
 - [Connect](#connect): where the config comes from.
 - [Phone and claude.ai](#phone-and-claudeai): Claude's connectors, OAuth and the approval.
-- [Tools](#tools): what a client can read and do.
+- [Tools](#tools): what a client can read and do, `changes` and the waits.
 - [How it runs](#how-it-runs): the server, the route, the sign-in.
 - [Safety](#safety): what it never does.
 
@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -133,6 +133,21 @@ check 5 s after a Stop and 10 s after a prompt, so a turn that ends only to take
 and Codex tabs get them too (they have no ping rules). The session's mute (Mute 1h) and the push limits (one push per
 session and kind a minute, 30 an hour) apply as to any push. A watch is kept apart from the session's own ping rules,
 so it never replaces or uses one up.
+
+**Waits.** `wait_for_reply(to)` waits for one session to take your latest message and end its turn.
+`wait_for_any(to)` waits for the first of several sessions (none named: every session this client wrote to in the
+last hour) to end a turn, open a question, get blocked or ask for a permission, or for one of this client's messages
+to them to fail. It checks every 2 s and answers with the same `changes` entries and `cursor` as `changes`, so the
+client goes on with `changes(since=cursor)`. A wait that runs out says what each session is doing now (`status`,
+`task`, the start of its current tool call and how long it has run), not only `done=false`.
+
+`timeout_s` is the client's (default 60 s); the tower caps it at `WAIT_LIMIT_S`, 300 s, or at `wait_limit_s` in
+`mcp-remote.json` (clamped to 30–900 s). The cap must stay just under how long Claude's connectors (the Claude app,
+claude.ai) let one tool call run before they give up; a longer wait would only end in the client's own error.
+**That limit is not measured yet (TBD).** Owner: measure it (a `wait_for_any` on a quiet session with a large
+`timeout_s` and `wait_limit_s` 900, and see when the connector gives up), write the number here and set
+`wait_limit_s` a little below it. A real callback to the client isn't possible (stateless HTTP, and connectors don't
+show server notifications); for waits longer than the cap, a watch (`notify_on`, above) pushes the owner's phone.
 
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the

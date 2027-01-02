@@ -54,7 +54,9 @@ ARGS_CLIP = 240
 MODES = ("act", "read", "off")
 PATH = "/mcp"
 CLIENT_LIMIT = 40
-WAIT_LIMIT_S = 120
+WAIT_LIMIT_S = 300   # a wait's cap unless mcp-remote.json says `wait_limit_s`; just under the connectors' own limit
+WAIT_LIMIT_RANGE = (30, 900)
+WAIT_RECENT_S = 3600   # wait_for_any with no list: the sessions this client wrote to this long ago at most
 POLL_S = 2
 SCREEN_LINES = 60
 TEXT_CLIP = 4000
@@ -134,6 +136,26 @@ def rotate(home: Path) -> dict:
     return {"ok": True, "token": data["token"]}
 
 
+def wait_limit(home: Path) -> int:
+    """How long one wait may run: `wait_limit_s` in mcp-remote.json (clamped to WAIT_LIMIT_RANGE), else WAIT_LIMIT_S.
+    It has to stay under how long Claude's connectors let one tool call run (docs/remote-mcp.md)."""
+    try:
+        n = int(settings(home).get("wait_limit_s") or WAIT_LIMIT_S)
+    except (TypeError, ValueError):
+        n = WAIT_LIMIT_S
+    return max(WAIT_LIMIT_RANGE[0], min(n, WAIT_LIMIT_RANGE[1]))
+
+
+def doing(row) -> dict:
+    """What a session does now, for a wait that ran out: its status, task and the start of its current tool call."""
+    out = {"status": row["status"], "task": row["current_task"]}
+    if row["status"] in ("working", "starting") and row["last_tool"]:
+        out["tool"] = _clip(f"{row['last_tool']}: {row['last_tool_detail'] or ''}".rstrip(": "), 120)
+        if row["last_tool_at"]:
+            out["tool_for_s"] = max(0, int(time.time() - row["last_tool_at"]))
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
 # ---------------------------------------------------------------- the call log
 
 
@@ -202,10 +224,11 @@ def build(cfg):
         "The user's Agent Tower: the coding agents (Claude Code, Codex, OpenCode) running in its tabs. You act for the "
         "user from outside the tower. Start with `sessions` or `waiting_on_me`. To find out what happened since you "
         "last looked, call `changes` with the cursor it gave you last time instead of polling `sessions`. To get "
-        "something done, write to a "
-        "session with `message` (it arrives once that session is idle), then `wait_for_reply` or read it later with "
-        "`session`. What you write arrives marked as from the user's chat bot, not as the user: an agent will not take "
-        "it as the user's yes to something risky. Never answer a question for the user that the user didn't decide."))
+        "something done, write to a session with `message` (it arrives once that session is idle), then "
+        "`wait_for_reply` (one session) or `wait_for_any` (the first of several to end a turn, ask or get stuck), or "
+        "read it later with `session`; for longer waits, `notify_on` pushes the user's phone instead. What you write "
+        "arrives marked as from the user's chat bot, not as the user: an agent will not take it as the user's yes to "
+        "something risky. Never answer a question for the user that the user didn't decide."))
 
     def tool(kind: str):
         def wrap(fn):
@@ -387,11 +410,11 @@ def build(cfg):
 
     @tool("read")
     async def wait_for_reply(to: str, timeout_s: int = 60) -> dict:
-        """Wait (up to timeout_s, at most 120) until the session has taken your latest message and finished its turn,
-        then return its reply. If it is still working, you get done=false: call again, or read it later with
-        `session`."""
+        """Wait (up to timeout_s, default 60; the tower caps it, at 5 minutes unless its owner set another) until the
+        session has taken your latest message and finished its turn, then return its reply. If it is still working,
+        you get done=false with what it is doing now: call again, or read it later with `session`."""
         import anyio
-        deadline = time.monotonic() + max(1, min(int(timeout_s), WAIT_LIMIT_S))
+        deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
         while True:
             with conn() as c:
                 try:
@@ -409,8 +432,47 @@ def build(cfg):
                 return {"ok": True, "done": done, "name": s["name"], "status": r["status"],
                         "message": m and {"id": m["id"], "state": m["state"]},
                         "reply": r["last_message"] if done else None,
-                        **({} if done else {"waiting_for": "the session to take the message and finish its turn"})}
+                        **({} if done else {"waiting_for": "the session to take the message and finish its turn",
+                                            "now": doing(r)})}
             await anyio.sleep(POLL_S)
+
+    @tool("read")
+    async def wait_for_any(to: list[str] | None = None, timeout_s: int = 60) -> dict:
+        """Wait until any of the sessions in `to` (tab names or keys; none: every session you wrote to in the last
+        hour) ends a turn, opens a question, gets blocked or asks for a permission, or one of your messages to them
+        fails. Up to timeout_s (default 60; the tower caps it, at 5 minutes unless its owner set another). Returns
+        what happened (as `changes` does) and a `cursor`: go on with changes(since=cursor). If nothing happened, you
+        get done=false with what each session is doing now."""
+        import anyio
+        deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
+        client = _client.get()
+        with conn() as c:
+            open_now = there(c)
+            names = {s["key"]: s["name"] for s in open_now}
+            if to:
+                try:
+                    keys = {find(c, t)["key"] for t in to}
+                except ValueError as error:
+                    return {"ok": False, "error": str(error)}
+            else:
+                keys = {r[0] for r in c.execute("SELECT DISTINCT to_key FROM session_messages WHERE from_key=? AND "
+                                                "created_at > ?", (sender_key(client), time.time() - WAIT_RECENT_S))}
+                if not keys:
+                    return {"ok": False, "error": "you wrote to no session in the last hour: name the sessions in `to`"}
+            cursor = _changes(c, cfg, None, client, keys=keys, kinds=TURN_KINDS, names=names)["cursor"]   # from now
+        while True:
+            with conn() as c:
+                out = _changes(c, cfg, cursor, client, keys=keys, kinds=TURN_KINDS, names=names)
+                if out["changes"] or time.monotonic() >= deadline:
+                    rows = {k: store.get_agent(c, k) for k in keys}
+                    break
+            await anyio.sleep(POLL_S)
+        sessions = [{"name": names.get(k) or (r and r["title"]) or k[:8], "key": k, **(doing(r) if r else {})}
+                    for k, r in rows.items()]
+        done = bool(out["changes"])
+        return {"ok": True, "done": done, "cursor": out["cursor"], "changes": out["changes"],
+                **({"more": True} if out.get("more") else {}),
+                **({} if done else {"now": sorted(sessions, key=lambda x: x["name"])})}
 
     # ------------------------------------------------------------ act
 
@@ -1090,7 +1152,7 @@ def status(cfg) -> dict:
 
 BRIDGE = Path(__file__).parent / "assets" / "mcp_bridge.js"
 ICON = Path(__file__).parent / "assets" / "bird_idle.png"
-BUNDLE_VERSION = "1.0.0"
+BUNDLE_VERSION = "1.0.1"
 
 
 def manifest(url: str, token: str) -> dict:

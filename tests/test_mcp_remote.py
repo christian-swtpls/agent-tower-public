@@ -694,3 +694,93 @@ def test_a_muted_session_gets_no_watch_push_and_the_watch_is_used_up(conn, cfg, 
     assert "less than 60s" in push.fire_watches(conn, cfg.home, "s1", "done", post=svc,
                                                now=t + 20)["results"][0]["reason"]
     assert len(svc.sent) == 1
+
+
+# ---------------------------------------------------------------- waits: wait_for_any, the cap, what a session does
+
+
+def waiting(client, cfg, tool, args):
+    """Start a wait in a thread; join() gives its answer and how long it took."""
+    import threading
+    box = {}
+
+    def run():
+        started = time.monotonic()
+        box["out"] = call(client, cfg, tool, args)
+        box["s"] = time.monotonic() - started
+    t = threading.Thread(target=run)
+    t.start()
+    time.sleep(.4)   # the wait has taken its cursor
+    return lambda: (t.join(10), box)[1]
+
+
+@pytest.mark.parametrize("value, cap", [(None, 300), (600, 600), (5, 30), (5000, 900), ("x", 300)])
+def test_the_wait_cap_is_a_setting_within_bounds(cfg, value, cap):
+    data = mcp_remote.settings(cfg.home)
+    if value is not None:
+        data["wait_limit_s"] = value
+    mcp_remote._write(cfg.home / mcp_remote.SETTINGS_FILE, data)
+    assert mcp_remote.wait_limit(cfg.home) == cap
+
+
+def test_a_wait_that_runs_out_says_what_the_sessions_do(conn, cfg, client):
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="run the suite"))
+    store.ingest_hook(conn, hook("PreToolUse", tool_name="Bash", tool_input={"command": "npm test -- --watch=false"}))
+    store.status_update(conn, "s1", current_task="fix the login test")
+    out = call(client, cfg, "wait_for_any", {"to": ["planner"], "timeout_s": 1})
+    assert out["done"] is False and out["changes"] == [] and out["cursor"].startswith("c1.")
+    [now] = out["now"]
+    assert (now["name"], now["status"], now["task"]) == ("planner", "working", "fix the login test")
+    assert now["tool"].startswith("Bash: npm test") and now["tool_for_s"] >= 0
+    call(client, cfg, "message", {"to": "planner", "text": "status?"})
+    late = call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
+    assert late["done"] is False and late["now"]["tool"].startswith("Bash: npm test")
+
+
+def test_wait_for_any_needs_sessions(cfg, client):
+    out = call(client, cfg, "wait_for_any", {"timeout_s": 1})
+    assert out["ok"] is False and "name the sessions" in out["error"]
+    assert "no session 'nobody'" in call(client, cfg, "wait_for_any", {"to": ["nobody"], "timeout_s": 1})["error"]
+
+
+def test_a_stop_ends_the_wait_within_a_poll(conn, cfg, client, monkeypatch):
+    monkeypatch.setattr(mcp_remote, "POLL_S", .2)
+    store.ingest_hook(conn, hook("Stop", OC, last_assistant_message="old turn"),
+                      ctx={"opencode": True, "pid": 77, "tmux_pane": "%6"})   # before the wait: not counted
+    done = waiting(client, cfg, "wait_for_any", {"to": ["planner", "collections"], "timeout_s": 20})
+    stopped = time.monotonic()
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Tests pass."))
+    box = done()
+    out = box["out"]
+    assert out["done"] is True and [(x["session"], x["kind"], x["text"]) for x in out["changes"]] == [
+        ("planner", "turn_ended", "Tests pass.")]
+    assert time.monotonic() - stopped < 2
+    assert call(client, cfg, "changes", {"since": out["cursor"]})["changes"] == []   # the cursor goes on
+
+
+def test_a_question_ends_a_wait_on_the_sessions_written_to(conn, cfg, client, monkeypatch):
+    monkeypatch.setattr(mcp_remote, "POLL_S", .2)
+    call(client, cfg, "message", {"to": "collections", "text": "which box?"})
+    done = waiting(client, cfg, "wait_for_any", {"timeout_s": 20})
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="not watched"))   # planner: not written to
+    questions.ask(conn, OC, [{"title": "Box", "question": "test3 or test4?", "options": [{"label": "test3"}]}])
+    out = done()["out"]
+    assert out["done"] is True and [(x["session"], x["kind"]) for x in out["changes"]] == [
+        ("collections", "question_opened")]
+
+
+def test_a_failed_message_ends_the_wait(conn, cfg, client, tower, monkeypatch):
+    monkeypatch.setattr(mcp_remote, "POLL_S", .2)
+    call(client, cfg, "message", {"to": "planner", "text": "hi"})
+    done = waiting(client, cfg, "wait_for_any", {"to": ["planner"], "timeout_s": 20})
+    messages.deliver(conn, cfg.home, "s1", type_text=lambda *a, **k: pytest.fail("typed"), spawn=tower.append,
+                     timeout=-1)
+    out = done()["out"]
+    [x] = out["changes"]
+    assert out["done"] is True and x["kind"] == "message_failed" and "was never idle" in x["text"]
+
+
+def test_the_desktop_bridge_outlasts_the_longest_wait():
+    import re
+    ms = int(re.search(r"const TIMEOUT_MS = (\d+)", mcp_remote.BRIDGE.read_text())[1])
+    assert ms > mcp_remote.WAIT_LIMIT_RANGE[1] * 1000
