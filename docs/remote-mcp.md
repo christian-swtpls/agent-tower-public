@@ -89,6 +89,21 @@ MCP server as another user would).
 |---|---|
 | `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, optional screen), `waiting_on_me`, `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle), `answer_questions`, `stage_draft`, `new_tab`, `notify` |
 
+`sessions` and `session` say which tower answered (`tower`: hostname, public address, start page) and where the user
+sees each tab: `visible`, `view` (`web app` or `terminal tower`) and `link`, a path on the tower's own address (the
+public address serves only `/mcp`). A session the tower shows in no tab (its window is in `_patrols`, or it has no
+window) has `visible: false` and a `reason`.
+
+`new_tab` opens the tab where the user looks:
+- **Start page web app** (`web-app.json`) and the app runs: an OpenCode tab opens through the app's own New tab
+  (`POST /web/api/new`), so it is in its sidebar on every device at once; the link is `/web/#tab=<session>`. The web
+  app lists only the tabs it opened: a tmux window shows there only under Open… (tower#248, the reason such tabs were
+  missing). A Claude tab, or an OpenCode tab the app refused, opens in the terminal tower, with a `note`.
+- **Otherwise** a tmux window (not selected, so the user's tab stays) in `$TOWER_SESSION`, else the home pane's own
+  session (by `$TMUX_PANE`; never `_patrols`, which tmux picks without a target when a patrol ran last), else `main`.
+  It carries `@remote_mcp` = the client's name. The link is the OpenCode tab's page (`@web`, waited for up to 8 s),
+  else `/?arg=<session>#window=<id>` (`/?terminal&…` while the start page is the web app).
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -105,4 +120,5 @@ MCP server as another user would).
   not the user; …]`. Agents don't take it as your approval, and the Tower doesn't count it as your turn.
 - A failed message tells no tab; the client sees it in `recent_messages`.
 - There's no tool to kill, close or approve anything (permission prompts, confirmations).
+- `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

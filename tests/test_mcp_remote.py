@@ -27,7 +27,36 @@ def tower(conn, monkeypatch):
     monkeypatch.setattr(messages, "_spawn", spawned.append)
     monkeypatch.setattr(questions, "_spawn", lambda *a: spawned.append(a))
     monkeypatch.setattr(drafts, "_spawn", lambda *a: spawned.append(a))
+    monkeypatch.setattr(mcp_remote, "_tmux", FakeTmux({"%5": ("main__v1", "@5", ""),
+                                                       "%6": ("main", "@6", "/apps/4100/?session=ses_abc")}))
     return spawned
+
+
+class FakeTmux:
+    """The tmux calls mcp_remote makes, on a few known panes: pane -> (session, window, @web). new-window adds one."""
+
+    def __init__(self, panes, web_after: int = 0):
+        self.panes, self.options, self.calls, self.web_after = dict(panes), {}, [], web_after
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == "display-message":
+            target = args[args.index("-t") + 1]
+            if target not in self.panes:
+                raise mcp_remote.subprocess.CalledProcessError(1, "tmux")
+            session, window, web = self.panes[target]
+            return f"{session}\t{window}\t{web}\n" if "#{window_id}" in args[-1] else f"{session}\n"
+        if args[0] == "new-window":
+            n = len(self.panes) + 20
+            self.panes[f"%{n}"] = (args[args.index("-t") + 1].strip("=:"), f"@{n}", "")
+            return f"@{n}\t%{n}\n"
+        if args[0] == "set-option":
+            self.options[(args[3], args[4])] = args[5]
+            return ""
+        if args[0] == "show-options":
+            polls = sum(1 for c in self.calls if c[0] == "show-options")
+            return "/apps/4200/?session=ses_new\n" if self.web_after and polls >= self.web_after else ""
+        return ""
 
 
 @pytest.fixture
@@ -371,3 +400,91 @@ def test_the_public_address_is_an_https_origin(cfg):
     assert mcp_remote.set_public(cfg.home, "https://x.ts.net:8443")["ok"] is False
     assert mcp_remote.set_public(cfg.home, "https://tower-mcp.example.ts.net/mcp")["connector_url"] == PUBLIC + "/mcp"
     assert mcp_remote.set_public(cfg.home, "")["public_url"] == ""
+
+
+def test_sessions_say_which_tower_answered_and_where_each_tab_is(cfg, client, tower):
+    mcp_remote.set_public(cfg.home, "https://tower-mcp.example.ts.net")
+    out = call(client, cfg, "sessions")
+    assert out["tower"] == {"hostname": mcp_remote.socket.gethostname(),
+                            "public_url": "https://tower-mcp.example.ts.net", "start_page": "terminal"}
+    by = {s["name"]: s for s in out["sessions"]}
+    # A browser view (main__v1) is the base session's; an OpenCode tab's link is its own page
+    assert by["planner"]["link"] == "/?arg=main#window=@5"
+    assert by["collections"]["link"] == "/apps/4100/?session=ses_abc" and by["collections"]["visible"] is True
+    one = call(client, cfg, "session", {"to": "planner"})
+    assert one["visible"] is True and one["tower"]["hostname"] == out["tower"]["hostname"]
+
+
+def test_a_session_without_a_window_the_page_lists_is_not_visible(cfg, client, tower):
+    mcp_remote._tmux.panes["%5"] = ("_patrols", "@5", "")
+    del mcp_remote._tmux.panes["%6"]
+    by = {s["name"]: s for s in call(client, cfg, "sessions")["sessions"]}
+    assert by["planner"]["visible"] is False and "_patrols" in by["planner"]["reason"]
+    assert (by["collections"]["visible"], by["collections"]["reason"]) == (False, "it has no tmux window (no tab to open)")
+
+
+def test_new_tab_opens_a_marked_window_in_the_towers_session_and_links_it(cfg, tower, monkeypatch):
+    monkeypatch.delenv("TOWER_SESSION", raising=False)
+    monkeypatch.setenv("TMUX_PANE", "%5")   # the home pane, seen through a browser view
+    fake = mcp_remote._tmux
+    out = mcp_remote._new_tab(cfg, "look at the board", "claude", str(cfg.home), "board check", None, wait=0)
+    assert out["ok"] and out["session_tmux"] == "main" and out["visible"] is True
+    new = [c for c in fake.calls if c[0] == "new-window"][0]
+    assert new[new.index("-t") + 1] == "=main:" and "-d" in new
+    window = out["window"]
+    assert fake.options[(window, mcp_remote.MARK)] == "chat bot"
+    assert out["link"] == f"/?arg=main#window={window}"
+    typed = [c for c in fake.calls if c[0] == "send-keys" and "-l" in c][0][-1]
+    assert typed.startswith("claude -n 'board check' ")
+
+
+def test_new_tab_never_lands_in_the_patrols_session(cfg, tower, monkeypatch):
+    monkeypatch.delenv("TOWER_SESSION", raising=False)
+    monkeypatch.setenv("TMUX_PANE", "%9")
+    mcp_remote._tmux.panes["%9"] = ("_patrols", "@9", "")
+    out = mcp_remote._new_tab(cfg, "hi", "claude", str(cfg.home), None, None, wait=0)
+    assert out["session_tmux"] == "main"
+
+
+def test_a_terminal_opencode_tab_links_its_page_once_it_is_up(cfg, tower, monkeypatch):
+    monkeypatch.setenv("TOWER_SESSION", "main")
+    mcp_remote._tmux.web_after = 2
+    out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), "oc", None, wait=5)
+    assert out["link"] == "/apps/4200/?session=ses_new"
+
+
+def test_with_the_web_app_as_start_page_an_opencode_tab_opens_there(cfg, tower, monkeypatch):
+    from agent_tower import web, web_tabs
+    web.set_start_page("web")
+    tabs_file = cfg.home / "web-tabs.json"
+    monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
+    asked = []
+
+    def new(folder, prompt, title, model):
+        asked.append((str(folder), prompt, title, model))
+        tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": ["ses_web1"], "page": "/web/",
+                                         "updated": time.time()}))
+        return "ses_web1"
+    tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "page": "/web/",
+                                     "updated": time.time()}))
+    monkeypatch.setattr(mcp_remote, "_web_app_new", new)
+    out = mcp_remote._new_tab(cfg, "plan it", "opencode", str(cfg.home), "plan", None, wait=0)
+    assert asked == [(str(cfg.home), "plan it", "plan", None)]
+    assert out["view"] == "web app" and out["link"] == "/web/#tab=ses_web1"
+    assert not [c for c in mcp_remote._tmux.calls if c[0] == "new-window"]
+    assert web_tabs.page_for("ses_web1") == "/web/#tab=ses_web1"
+    # a Claude tab can't go there: the terminal tower, with its link and a note
+    out = mcp_remote._new_tab(cfg, "hi", "claude", str(cfg.home), None, None, wait=0)
+    assert out["link"].startswith("/?terminal&arg=") and "OpenCode tabs only" in out["note"]
+
+
+def test_when_the_web_app_fails_the_tab_opens_in_the_terminal_tower(cfg, tower, monkeypatch):
+    from agent_tower import web
+    web.set_start_page("web")
+    tabs_file = cfg.home / "web-tabs.json"
+    monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tabs_file))
+    tabs_file.write_text(json.dumps({"server": {"url": "http://x"}, "sessions": [], "updated": time.time()}))
+    monkeypatch.setattr(mcp_remote, "_web_app_new", lambda *a: (_ for _ in ()).throw(OSError("refused")))
+    monkeypatch.setenv("TOWER_SESSION", "main")
+    out = mcp_remote._new_tab(cfg, "hi", "opencode", str(cfg.home), None, None, wait=0)
+    assert out["ok"] and out["window"] and "refused" in out["note"]
