@@ -39,10 +39,13 @@ body.phone-compact .phone-terminal-keyboard:not([hidden]) ~ .pb-bar { padding-le
 /* The working pulse, for the dots here and the tab strip's (window-bar.css): the one file the terminal tower (inlined by
    window_bar.py) and the web app (web_app/shell.html, without window-bar.css) both load. */
 @keyframes phone-tab-working-pulse { 50% { opacity: .35; transform: scale(.7); } }
+/* Only background work runs on (a shell, subagent or Dagu run after the turn, web app): fainter and slower. */
+.pb-dot[data-state="background"] { background: #7fb3ff; opacity: .45; animation: phone-tab-background-pulse 2.8s ease-in-out infinite; }
+@keyframes phone-tab-background-pulse { 50% { opacity: .15; } }
 .pb-dot[data-state="needs"] { background: #f5d547; }
 .pb-dot[data-state="long-wait"] { background: #ff5c57; }
 .pb-dot[data-state="idle"] { background: #6b717b; }
-@media (prefers-reduced-motion: reduce) { .pb-dot[data-state="working"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pb-dot:is([data-state="working"], [data-state="background"]) { animation: none; } }
 .pb-meter { width: 44px; padding: 0 0 11px; display: flex; justify-content: center; align-items: flex-end; gap: 3px; }
 .pb-meter-slot { width: 6px; height: 26px; display: flex; align-items: flex-end; background: #343a44; border-radius: 1px; }
 .pb-meter-bar { width: 6px; height: 8%; background: #7fb3ff; border-radius: 1px; transition: height .4s; }

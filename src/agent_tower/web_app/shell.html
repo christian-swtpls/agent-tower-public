@@ -39,8 +39,7 @@
   .card .act.busy { color:#9fdca7 } .card.on .act.busy { color:#2d6a1f }
   .card .act.err { color:var(--err) }
   .card .grip { position:absolute; right:7px; top:50%; transform:translateY(-50%); color:#6c737e; font-size:14px; letter-spacing:-2px; cursor:grab; line-height:1 }
-  /* One dot per card, as the phone bar's (phone-bar.css .pb-dot): pulsing while the tab moves on without you,
-     still when nothing happens until someone acts; its colour says why (needs you, failed, something new to read). */
+  /* One dot per card, as the phone bar's (phone-bar.css .pb-dot): what the agent does (tabState). */
   .card .pb-dot.card-dot { position:absolute; right:9px; top:9px }
   .card .pb-dot.card-dot[data-state="idle"] { background:transparent }
   .card.on .pb-dot.card-dot { box-shadow:0 0 0 1.5px #1d2410 }   /* yellow on the selected card's light green */
@@ -227,20 +226,24 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const ago = (t) => { if (!t) return ""; const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d` }
 const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>'
 
-// Where a tab stands, one answer for the card, the phone bar and the session grid:
-//   needs     still: a permission or question waits on you (also a subagent's)
-//   working   pulses: a turn runs
-//   long-wait still: the turn failed
-//   working   pulses: the turn is over, a shell, subagent or Dagu run it started runs on and will wake it
-//             (also a turn or subagent running in its terminal tab's own OpenCode server: elsewhere.mjs)
-//   idle      still: nothing new; it waits for your next prompt
-// A dot asks for you (yellow, red) or shows work going on (blue); a finished turn shows none: it asks nothing of you.
+// Two marks per tab, independent of each other (the card, the phone bar and the session grid):
+// The dot: what the agent does.
+//   needs      yellow, still: it can't go on without you. OpenCode asks for a permission or has its question form open
+//              (a subagent's too), or its turn is over while questions it sent with ask_user are still open
+//   working    blue, pulses: a turn runs (also in its terminal tab's own OpenCode server: elsewhere.mjs)
+//   long-wait  red, still: the turn failed
+//   background blue, faint slow pulse: the turn is over, a shell, subagent or Dagu run it started runs on and will
+//              wake it (a dev server never ends: it must not look like a turn running)
+//   idle       no dot: nothing runs, nothing waits on you. A finished turn asks nothing of you.
+// The badge "?N": what waits on you without stopping it: ask_user questions and message drafts (asksOf).
 const onScreen = (id) => id === shown && !chromeOn && !document.body.classList.contains("control-mode")
+const asksOf = (t) => (t.asks?.questions || 0) + (t.asks?.drafts || 0)
 function tabState(t) {
   if (t.pending?.length) return "needs"
   if (t.status === "busy" || t.elsewhere?.busy) return "working"
   if (t.status === "error") return "long-wait"
-  return t.shells?.length || t.subagents?.length || t.elsewhere?.subagents?.length || t.dagu?.length ? "working" : "idle"
+  if (t.shells?.length || t.subagents?.length || t.elsewhere?.subagents?.length || t.dagu?.length) return "background"
+  return t.asks?.questions ? "needs" : "idle"   // its turn is over and it waits for your answers
 }
 function activity(t) {
   const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
@@ -262,9 +265,11 @@ function card(t, i) {
   el.className = "card" + (onScreen(t.id) ? " on" : "")
   el.draggable = true
   el.title = `${t.title}\n${t.folder}${t.cost ? `\n$${t.cost.toFixed(2)}` : ""}${i < 9 ? `\nAlt+${i + 1}` : ""}`
-  const waiting = t.pending?.length || 0
+  const asks = asksOf(t)
+  const asksTitle = [t.asks?.questions && `${t.asks.questions} question${t.asks.questions > 1 ? "s" : ""}`,
+    t.asks?.drafts && `${t.asks.drafts} draft${t.asks.drafts > 1 ? "s" : ""}`].filter(Boolean).join(", ") + " for you"
   el.innerHTML = `<span class="stripe" style="background:${COLORS[t.color] || "transparent"}"></span>
-    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${waiting ? `<span class="badge wait">${waiting}</span>` : ""}${t.speech ? `<button type="button" class="badge speak${speakState.id === t.speech.id && speakState.mode !== "idle" ? ` is-${speakState.mode}` : ""}" data-speak="${t.speech.id}" title="${speakState.mode === "blocked" && speakState.id === t.speech.id ? "Tap to hear the spoken reply" : speakState.mode === "speaking" && speakState.id === t.speech.id ? "Speaking: tap to stop" : "Read aloud: tap to play its spoken reply"}">🔊</button>` : ""}</div>
+    <div class="t"><span class="name"><span class="n">${i + 1}</span> ${esc(t.title)}</span>${t.chrome?.length ? `<span class="badge" title="Chrome tabs it opened">🌐${t.chrome.length}</span>` : ""}${asks ? `<span class="badge wait" title="${asksTitle}">?${asks}</span>` : ""}${t.speech ? `<button type="button" class="badge speak${speakState.id === t.speech.id && speakState.mode !== "idle" ? ` is-${speakState.mode}` : ""}" data-speak="${t.speech.id}" title="${speakState.mode === "blocked" && speakState.id === t.speech.id ? "Tap to hear the spoken reply" : speakState.mode === "speaking" && speakState.id === t.speech.id ? "Speaking: tap to stop" : "Read aloud: tap to play its spoken reply"}">🔊</button>` : ""}</div>
     <div class="sub">${esc(t.model || "OpenCode")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}</div>
     ${activity(t)}
     ${(t.pending || []).map((p) => p.kind === "permission"
@@ -294,6 +299,7 @@ function card(t, i) {
 // pulse from the first frame each time and never visibly pulse. Each one joins the same 1.4 s beat of the clock instead.
 function pulseInStep() {
   for (const dot of document.querySelectorAll('.pb-dot[data-state="working"]')) dot.style.animationDelay = `-${Date.now() % 1400}ms`
+  for (const dot of document.querySelectorAll('.pb-dot[data-state="background"]')) dot.style.animationDelay = `-${Date.now() % 2800}ms`
 }
 function render() {
   const s = state.sys || {}
@@ -338,7 +344,7 @@ function render() {
   $("#chromeview").classList.toggle("on", chromeOn)
   $("#empty").hidden = state.tabs.length > 0 || chromeOn
   if ($("#tabmenu").open) drawMenu()
-  const needs = state.tabs.reduce((n, t) => n + (t.pending?.length || 0), 0)
+  const needs = state.tabs.filter((t) => tabState(t) === "needs").length   // tabs stuck on you
   const cur = state.tabs.find((t) => t.id === shown)
   drawPhoneBar(cur, needs, s)
   renderGrid()
@@ -374,7 +380,7 @@ function drawPhoneBar(cur, needs, s) {
   }
   $("#pb-meter").title = s ? `CPU ${s.cpu}% · RAM ${s.ram}% · Disk ${s.disk}%` : ""
   $("#pb-count .pb-count-box").textContent = String(state.tabs.length)
-  const waiting = state.tabs.filter((t) => t.pending?.length && t.id !== shown).length
+  const waiting = state.tabs.filter((t) => tabState(t) === "needs" && t.id !== shown).length
   const badge = $("#pb-count .pb-count-badge")
   badge.hidden = !waiting
   badge.textContent = String(waiting)
@@ -993,13 +999,13 @@ grid.className = "pb-sheet pb-grid"; grid.setAttribute("aria-label", "Sessions")
 document.body.append(grid)
 // One answer everywhere: tabState (above).
 const cardState = tabState
-const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", idle: "Idle" }
+const STATE_WORDS = { "long-wait": "Failed", needs: "Needs you", working: "Working", background: "Background work running", idle: "Idle" }
 const peekOf = (t) => t.last ? (t.last.kind === "tool" ? `>_ ${t.last.tool}: ${t.last.text}` : t.last.text) : ""
 const modelOf = (t) => `${(t.model || "OpenCode").replace(/^Claude /, "")}${t.ctx != null ? ` · ctx ${t.ctx}%` : ""}`
 const colorCls = (t) => { const i = Object.keys(COLORS).indexOf(t.color); return i >= 0 ? ` pb-color pb-color-${i}` : "" }
 function renderGrid() {
   if (!grid.open) return
-  const tabs = state.tabs, waiting = tabs.filter((t) => t.pending?.length)
+  const tabs = state.tabs, waiting = tabs.filter((t) => tabState(t) === "needs")
   const scroll = grid.querySelector(".pb-grid-body")?.scrollTop ?? 0
   grid.innerHTML = `<div class="pb-sheet-head"><div class="pb-switch" role="group" aria-label="Show">
       <button type="button" aria-pressed="true">Sessions ${tabs.length}</button><button type="button" data-g="chrome">Chrome</button><button type="button" data-g="patrols">Patrols</button></div>

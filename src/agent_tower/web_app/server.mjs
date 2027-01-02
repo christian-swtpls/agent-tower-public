@@ -388,6 +388,28 @@ function readDagu() {
     return daguRuns(db.prepare("SELECT session_key, dag, state FROM dagu_panels WHERE closed_at IS NULL").all())
   } catch { return new Map() } finally { try { db?.close() } catch { /* not opened */ } }
 }
+// What the tower's panels hold for a session that doesn't stop it (tower.db, questions.py and drafts.py): questions
+// sent with ask_user (open, or answers that failed to arrive) and message drafts waiting for Stage or Copy (or failed).
+// The card shows them as a "?N" badge; open questions on a tab whose turn is over make its dot yellow.
+const TOWER_DB = process.env.AGENT_TOWER_DB
+  ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "agent-tower/tower.db")
+function readAsks() {
+  const out = new Map()
+  if (!sqlite || !existsSync(TOWER_DB)) return out
+  let db
+  const add = (key, kind, n) => { const a = out.get(key) ?? { questions: 0, drafts: 0 }; a[kind] += n; out.set(key, a) }
+  try {
+    db = new sqlite.DatabaseSync(TOWER_DB, { readOnly: true })
+    for (const r of db.prepare("SELECT session_key, questions FROM question_sets WHERE state IN ('open','failed')").all()) {
+      let n = 1
+      try { n = JSON.parse(r.questions).length || 1 } catch { /* one set */ }
+      add(r.session_key, "questions", n)
+    }
+    for (const r of db.prepare("SELECT session_key, count(*) AS n FROM message_drafts WHERE state IN ('draft','failed') GROUP BY session_key").all())
+      add(r.session_key, "drafts", r.n)
+  } catch { /* a database older than these tables */ } finally { try { db?.close() } catch { /* not opened */ } }
+  return out
+}
 let looking = false
 setInterval(async () => {
   if (looking || !ocPid) return   // before its own server runs, it would count itself as one of the others
@@ -396,11 +418,12 @@ setInterval(async () => {
     const active = await live(await running(servers({ db: DB, self: ocPid }), getElsewhere),
       (id) => api(`/api/session/${id}/message?limit=1`))   // the same database: this server reads their history too
     const found = await byTab(active, sessions, tabOf)
-    const dagu = readDagu()
+    const dagu = readDagu(), asks = readAsks()
     let moved = false
     for (const s of sessions.values()) {
-      const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null }
-      if (JSON.stringify(next.elsewhere) !== JSON.stringify(s.elsewhere ?? null) || JSON.stringify(next.dagu) !== JSON.stringify(s.dagu ?? null)) {
+      const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null, asks: asks.get(s.id) ?? null }
+      if (JSON.stringify(next.elsewhere) !== JSON.stringify(s.elsewhere ?? null) || JSON.stringify(next.dagu) !== JSON.stringify(s.dagu ?? null)
+        || JSON.stringify(next.asks) !== JSON.stringify(s.asks ?? null)) {
         if (s.elsewhere?.busy && !next.elsewhere?.busy) {   // its turn ended there: unread, with what it last said
           s.done = s.updated = Date.now(); s.last = null
           lastFromHistory(s.id); usage(s.id)
