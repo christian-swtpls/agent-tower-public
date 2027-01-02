@@ -765,6 +765,26 @@ def test_a_wait_that_runs_out_says_what_the_sessions_do(conn, cfg, client):
     assert late["done"] is False and late["now"]["tool"].startswith("Bash: npm test")
 
 
+def test_the_waits_poll_off_the_event_loop_and_read_no_patrols(conn, cfg, client, monkeypatch):
+    import asyncio
+    where = []
+    real = messages.find
+
+    def find(there, to):
+        try:
+            asyncio.get_running_loop()
+            where.append("event loop")
+        except RuntimeError:
+            where.append("thread")
+        return real(there, to)
+    monkeypatch.setattr(messages, "find", find)
+    monkeypatch.setattr(mcp_remote, "_open_focusons", lambda *a: pytest.fail("a wait on sessions read the cron state"))
+    call(client, cfg, "message", {"to": "planner", "text": "status?"})
+    call(client, cfg, "wait_for_reply", {"to": "planner", "timeout_s": 1})
+    call(client, cfg, "wait_for_any", {"to": ["planner"], "timeout_s": 1})
+    assert where and set(where) == {"thread"}
+
+
 def test_wait_for_any_needs_sessions(cfg, client):
     out = call(client, cfg, "wait_for_any", {"timeout_s": 1})
     assert out["ok"] is False and "name the sessions" in out["error"]

@@ -553,7 +553,8 @@ def build(cfg):
         you get done=false with what it is doing now: call again, or read it later with `session`."""
         import anyio
         deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
-        while True:
+
+        def look() -> dict | None:   # one poll, in a worker thread: the DB and tmux never block the event loop
             with conn() as c:
                 try:
                     s = find(c, to)
@@ -572,6 +573,11 @@ def build(cfg):
                         "reply": r["last_message"] if done else None,
                         **({} if done else {"waiting_for": "the session to take the message and finish its turn",
                                             "now": doing(r)})}
+            return None
+        while True:
+            out = await anyio.to_thread.run_sync(look)
+            if out is not None:
+                return out
             await anyio.sleep(POLL_S)
 
     @tool("read")
@@ -584,26 +590,38 @@ def build(cfg):
         import anyio
         deadline = time.monotonic() + max(1, min(int(timeout_s), wait_limit(home)))
         client = _client.get()
-        with conn() as c:
-            open_now = there(c)
-            names = {s["key"]: s["name"] for s in open_now}
-            if to:
-                try:
-                    keys = {find(c, t)["key"] for t in to}
-                except ValueError as error:
-                    return {"ok": False, "error": str(error)}
-            else:
-                keys = {r[0] for r in c.execute("SELECT DISTINCT to_key FROM session_messages WHERE from_key=? AND "
-                                                "created_at > ?", (sender_key(client), time.time() - WAIT_RECENT_S))}
-                if not keys:
-                    return {"ok": False, "error": "you wrote to no session in the last hour: name the sessions in `to`"}
-            cursor = _changes(c, cfg, None, client, keys=keys, kinds=TURN_KINDS, names=names)["cursor"]   # from now
-        while True:
+
+        def begin() -> dict:   # in a worker thread, as every poll below
+            with conn() as c:
+                names = {s["key"]: s["name"] for s in there(c)}
+                if to:
+                    try:
+                        keys = {find(c, t)["key"] for t in to}
+                    except ValueError as error:
+                        return {"ok": False, "error": str(error)}
+                else:
+                    keys = {r[0] for r in c.execute("SELECT DISTINCT to_key FROM session_messages WHERE from_key=? "
+                                                    "AND created_at > ?", (sender_key(client), time.time() - WAIT_RECENT_S))}
+                    if not keys:
+                        return {"ok": False, "error": "you wrote to no session in the last hour: name the sessions in `to`"}
+                cursor = _changes(c, cfg, None, client, keys=keys, kinds=TURN_KINDS, names=names)["cursor"]   # from now
+            return {"ok": True, "names": names, "keys": keys, "cursor": cursor}
+        first = await anyio.to_thread.run_sync(begin)
+        if not first["ok"]:
+            return first
+        names, keys, cursor = first["names"], first["keys"], first["cursor"]
+
+        def look() -> tuple[dict, dict] | None:
             with conn() as c:
                 out = _changes(c, cfg, cursor, client, keys=keys, kinds=TURN_KINDS, names=names)
                 if out["changes"] or time.monotonic() >= deadline:
-                    rows = {k: store.get_agent(c, k) for k in keys}
-                    break
+                    return out, {k: store.get_agent(c, k) for k in keys}
+            return None
+        while True:
+            got = await anyio.to_thread.run_sync(look)
+            if got is not None:
+                out, rows = got
+                break
             await anyio.sleep(POLL_S)
         sessions = [{"name": names.get(k) or (r and r["title"]) or k[:8], "key": k, **(doing(r) if r else {})}
                     for k, r in rows.items()]
@@ -1150,11 +1168,12 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
     finally:
         conn.execute("COMMIT")
     hashes = []
-    for job, f in _open_focusons(home, now):
+    # a patrol is no session: a wait on sessions leaves them out, so it reads no cron state (and keeps the old hashes)
+    for job, f in (_open_focusons(home, now) if keys is None else ()):
         h = _focuson_hash(job, f)
         hashes.append(h)
         fresh = h not in cur["f"] if cur["f"] is not None else float(f.get("raised_at") or 0) > cur["t"]
-        if fresh and keys is None:   # a patrol is no session: a wait on sessions leaves them out
+        if fresh:
             out.append({"patrol": job, "kind": "patrol_focuson", "at": float(f.get("at") or now),
                         "id": f.get("id"), "text": str(f.get("what") or "")})
     # a PermissionRequest and the Notification about the same prompt are one entry
@@ -1181,7 +1200,7 @@ def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None
         "text": _clip(" ".join(str(x["text"] or "").split()), CHANGE_CLIP)}.items() if v is not None}
         for x in kept[:CHANGES_MAX]]
     cursor = _encode({"e": top[0], "m": top[1], "q": top[2], "d": top[3], "t": round(now, 3), "p": pending,
-                      "f": hashes[:FOCUSON_HASHES]})
+                      "f": hashes[:FOCUSON_HASHES] if keys is None else cur["f"]})
     return {"ok": True, "cursor": cursor, "changes": entries, **({"more": True} if len(kept) > CHANGES_MAX else {}),
             **({"note": note} if note else {})}
 

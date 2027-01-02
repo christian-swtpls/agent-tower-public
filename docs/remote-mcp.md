@@ -241,6 +241,8 @@ sign = "🤖"                            # how the board's agents start their co
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
 - It uses stateless HTTP with JSON answers, so a restart loses nothing.
+- The waits (`wait_for_reply`, `wait_for_any`) run each poll (the database, tmux, the changes) in a worker thread, so
+  one client's wait never holds up another's calls; a wait on sessions doesn't read the patrols' state.
 - **Container**: `docker/Caddyfile` routes `/mcp` to the socket ahead of the page's sign-in (`order route before
   basic_auth`), because a client sends only one Authorization header.
 - **Host install**: `browser/Caddyfile` routes `/mcp` inside the Tailscale owner check, so it needs both the tailnet
