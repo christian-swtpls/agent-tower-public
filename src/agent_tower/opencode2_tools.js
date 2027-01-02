@@ -66,7 +66,8 @@
     ownLinks()
     terminalPaste()
     holdSpace()
-    holdSend()
+    holdShown = row && !away && !covered
+    placeHold()
   }, 300)
 
   // Paste into OpenCode's terminal: its Ctrl+V / Cmd+V reads the clipboard through navigator.clipboard.read(), which
@@ -210,73 +211,77 @@
   }
 
   // Hold Send to talk (a phone has no Space to hold, and the mic button is small): a press on Send longer than PRESS
-  // starts listening, letting go sends. Let go away from Send (slid off by more than SLIDE px) and the words go into
-  // the message box without sending. A short tap stays OpenCode's own Send. The press is read on the page's window,
-  // by Send's position, as OpenCode draws its buttons itself; the long press's release, click and menu are kept from
-  // OpenCode, so it sends once, after the words are in.
-  // Two phone quirks: a browser that takes the touch over (pointercancel) leaves it listening until the next tap on
-  // Send, which sends; a browser that starts speech only on a tap (Safari) starts it at the release instead, and the
-  // next tap on Send sends.
+  // starts listening, letting go sends; let go away from Send (more than SLIDE px) and the words are pasted unsent. A
+  // short tap sends as before. OpenCode draws its buttons itself and may keep or cancel touches on them, so the press
+  // lands on a button of our own laid over Send (`#hold`, touch-action none: no scroll, menu or cancel takes it over);
+  // a short tap clicks OpenCode's Send through its accessible element, as the hold-Space send does.
+  // Safari starts speech only from a tap: there it starts at the release, and the next tap on Send sends.
   const PRESS = 450, SLIDE = 48
-  function holdSend() {
-    const w = f.contentWindow
-    if (!w || w.__towerSendHold) return
-    let timer = 0, press = null, latched = null
-    const sendRect = () => [...w.document.querySelectorAll('button,[role="button"]')].find((e) => name(e) === "Send")?.getBoundingClientRect()
-    const inside = (r, x, y, pad = 0) => r?.width && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
-    const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation() }
-    // The click after a long press must not send the half-filled box: the next click within 500 ms is eaten (one at
-    // most, so the Send this code clicks itself goes through)
-    let eatUntil = 0
-    w.addEventListener("click", (c) => { if (Date.now() < eatUntil) { eatUntil = 0; swallow(c) } }, true)
-    const eatClick = () => { eatUntil = Date.now() + 500 }
-    const listen = (text) => { hint = text; const s = start(); hint = "Listening… tap the mic to finish"; return s }
-    const finish = (s, sending) => { if (s && on === s) { s.send = sending; stop() } }
-    const latch = (s) => { latched = s; if (s) say("Listening… tap Send to send, the mic to keep it unsent") }
-    w.addEventListener("pointerdown", (e) => {
-      if (!e.isPrimary || e.button > 0) return
-      if (press) {   // a press whose release never came: a recording it started ends with this tap
-        clearTimeout(timer)
-        if (press.s && on === press.s) latched = press.s
-        press = null
-      }
-      const r = sendRect()
-      if (!inside(r, e.clientX, e.clientY)) return
-      if (latched) {   // the tap that ends a latched recording
-        swallow(e); eatClick(); const s = latched; latched = null
-        return finish(s, true)
-      }
-      if (on || !Recognition()) return
-      press = { id: e.pointerId, r, x: e.clientX, y: e.clientY, live: false, s: null }
-      timer = setTimeout(() => {
-        if (!press) return
-        press.live = true
-        navigator.vibrate?.(30)
-        press.s = listen("Listening… let go to send, slide away to keep it unsent")
-      }, PRESS)
-    }, true)
-    w.addEventListener("pointermove", (e) => {
-      if (press && e.pointerId === press.id && !press.live && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) {
-        clearTimeout(timer); press = null   // a scroll, not a press
-      }
-    }, true)
-    const end = (e, x, y, cancelled) => {
-      const p = press
-      if (!p) return
-      clearTimeout(timer); press = null
-      if (!p.live) return
-      if (cancelled) return latch(p.s && on === p.s ? p.s : null)   // no click follows a cancel
-      swallow(e); eatClick()
-      if (!p.s) return latch(listen("Listening…"))   // speech would not start without a tap: this release is one
-      finish(p.s, inside(p.r, x, y, SLIDE))
-    }
-    w.addEventListener("pointerup", (e) => { if (press?.id === e.pointerId) end(e, e.clientX, e.clientY, false) }, true)
-    w.addEventListener("pointercancel", (e) => { if (press?.id === e.pointerId) end(e, 0, 0, true) }, true)
-    w.addEventListener("contextmenu", (e) => { if (press) swallow(e) }, true)
-    // A stop from elsewhere (the mic button, an error) ends the latch too
-    setInterval(() => { if (latched && on !== latched) latched = null }, 500)
-    w.__towerSendHold = true
+  const hold = Object.assign(document.createElement("div"), { id: "hold", hidden: true })
+  hold.setAttribute("aria-hidden", "true")
+  hold.style.cssText = "position:fixed;z-index:5;touch-action:none;user-select:none;-webkit-user-select:none;" +
+    "-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;background:transparent"
+  document.body.append(hold)
+  const sendButton = () => [...(f.contentDocument?.querySelectorAll('button,[role="button"]') ?? [])]
+    .find((e) => name(e) === "Send" && e.getBoundingClientRect().width > 0)
+  function clickSend() {
+    const b = sendButton()
+    if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") b.click()
   }
+  // Lies over Send while Send shows (not Stop: that one stays OpenCode's) and nothing covers it; follows it every frame
+  // (and from the 300 ms loop, as a background tab gets no frames)
+  let holdShown = false
+  function placeHold() {
+    const b = holdShown || latched || press ? sendButton() : null
+    const r = b?.getBoundingClientRect(), frame = f.getBoundingClientRect()
+    if (!r) { if (!press) hold.hidden = true }
+    else {
+      Object.assign(hold.style, { left: `${frame.left + r.left}px`, top: `${frame.top + r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
+      hold.hidden = false
+    }
+  }
+  const followSend = () => { placeHold(); requestAnimationFrame(followSend) }
+  let timer = 0, press = null, latched = null
+  const listen = (text) => { hint = text; const s = start(); hint = "Listening… tap the mic to finish"; return s }
+  const finish = (s, sending) => { if (s && on === s) { s.send = sending; stop() } }
+  const latch = (s) => { latched = s; if (s) say("Listening… tap Send to send, the mic to keep it unsent") }
+  hold.addEventListener("pointerdown", (e) => {
+    e.preventDefault()   // keeps the message box focused (and the keyboard up)
+    if (!e.isPrimary || e.button > 0) return
+    try { hold.setPointerCapture(e.pointerId) } catch {}
+    clearTimeout(timer)
+    if (press?.s && on === press.s) latched = press.s   // a press whose release never came
+    press = null
+    if (latched) { const s = latched; latched = null; return finish(s, true) }   // the tap that ends a latched recording
+    const r = hold.getBoundingClientRect()
+    press = { id: e.pointerId, r, live: false, s: null }
+    if (on || !Recognition()) return
+    timer = setTimeout(() => {
+      if (!press) return
+      press.live = true
+      navigator.vibrate?.(30)
+      press.s = listen("Listening… let go to send, slide away to keep it unsent")
+    }, PRESS)
+  })
+  const inside = (r, x, y, pad) => x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+  hold.addEventListener("pointerup", (e) => {
+    const p = press
+    if (!p || e.pointerId !== p.id) return
+    clearTimeout(timer); press = null
+    if (!p.live) return inside(p.r, e.clientX, e.clientY, SLIDE) && clickSend()   // a short tap: OpenCode's Send
+    if (!p.s) return latch(listen("Listening…"))   // speech would not start without a tap: this release is one
+    finish(p.s, inside(p.r, e.clientX, e.clientY, SLIDE))
+  })
+  hold.addEventListener("pointercancel", (e) => {
+    const p = press
+    if (!p || e.pointerId !== p.id) return
+    clearTimeout(timer); press = null
+    if (p.s && on === p.s) latch(p.s)
+  })
+  hold.addEventListener("contextmenu", (e) => e.preventDefault())
+  // A stop from elsewhere (the mic button, an error) ends the latch too
+  setInterval(() => { if (latched && on !== latched) latched = null }, 500)
+  requestAnimationFrame(followSend)
 
   // The keyboard belongs to OpenCode's page. The Tower listens for its Ctrl+Alt shortcuts on this window (web-tabs.js).
   addEventListener("focus", () => f.contentWindow.focus())
