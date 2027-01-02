@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, optional screen), `waiting_on_me`, `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle), `answer_questions`, `stage_draft`, `new_tab`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols`, `recent_messages`, `wait_for_reply` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `stage_draft`, `new_tab`, `notify` |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -116,6 +116,24 @@ window) has `visible: false` and a `reason`.
   It carries `@remote_mcp` = the client's name. The link is the OpenCode tab's page (`@web`, waited for up to 8 s),
   else `/?arg=<session>#window=<id>` (`/?terminal&…` while the start page is the web app).
 
+**Watches.** The tower can't wake the chat bot, but it can wake the owner's phone. `message(to, text,
+notify_on=["reply", "question", "blocked"])` and `watch(to, on, hours=24)` set a one-time push (`push.set_watch`,
+table `push_watches`) for that session:
+
+| `on` | Fires when | Push body |
+|---|---|---|
+| `reply` | the session ends a turn (with `message`: the turn that took that message, not one that was running before) | `planner replied: <first line>` |
+| `question` | it opens a question set (the watch's push replaces the usual question push) or hits a permission prompt | `planner asks 2 questions for you · …`, `planner needs you: Bash: …` |
+| `blocked` | it reports a blocker or status blocked / failed | `planner: Blocked: …` |
+
+The push's title is the client's name, so the owner knows to go back to that assistant. Each watch pushes once and is
+then gone, also when its push was skipped; it expires after `hours` (24 by default, at most 72), and `watch(to, [])`
+removes the client's watches there. The hooks fire them like ping rules (`push.after_hook`, a detached `push watch`
+check 5 s after a Stop and 10 s after a prompt, so a turn that ends only to take the next queued message stays quiet),
+and Codex tabs get them too (they have no ping rules). The session's mute (Mute 1h) and the push limits (one push per
+session and kind a minute, 30 an hour) apply as to any push. A watch is kept apart from the session's own ping rules,
+so it never replaces or uses one up.
+
 ## How it runs
 - The home pane (the tower tab) serves it in a thread on `$TOWER_STATE/mcp.sock`, one per tower (a lock), like the
   cron scheduler. Code updates restart it with the home pane; no new image is needed.
@@ -133,4 +151,6 @@ window) has `visible: false` and a `reason`.
 - A failed message tells no tab; the client sees it in `recent_messages` and `changes`.
 - There's no tool to kill, close or approve anything (permission prompts, confirmations).
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
+- A watch only sends a push to the owner's devices and writes nothing into the tab. What its push offers (Allow,
+  Deny, Mute) is the owner's tap, as for a ping rule's push.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

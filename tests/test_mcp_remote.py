@@ -587,3 +587,110 @@ def test_changes_is_quick_on_a_busy_tower(conn, cfg, tower):
     started = time.perf_counter()
     out = mcp_remote._changes(conn, cfg, cur, "Claude Desktop")
     assert len(out["changes"]) == 20 and time.perf_counter() - started < 0.2
+
+
+class Pushes:
+    """Records what would have gone to the push service (one subscribed device)."""
+    def __init__(self, conn):
+        from agent_tower import push
+        from test_push import browser
+        push.subscribe(conn, browser()[2])
+        self.sent = []
+
+    def __call__(self, endpoint, body, headers):
+        self.sent.append(body)
+        return 201
+
+
+@pytest.fixture
+def pushes(conn, monkeypatch):
+    from agent_tower import push
+    monkeypatch.setattr(push, "tab_of", lambda c, k: {"name": {"s1": "planner", OC: "collections"}.get(k, k)})
+    logged = []
+    monkeypatch.setattr(push, "notify", lambda *a, **kw: logged.append((a[2], kw)) or {"ok": True, "sent": 1})
+    spawned = []
+    monkeypatch.setattr(push, "spawn", lambda *a: spawned.append(a))
+    return logged, spawned
+
+
+def test_notify_on_reply_pushes_once_for_the_turn_that_took_the_message(conn, cfg, client, pushes):
+    from agent_tower import push
+    logged, spawned = pushes
+    out = call(client, cfg, "message", {"to": "planner", "text": "deploy?", "notify_on": ["reply"]})
+    assert out["ok"] and [(w["on"], w["by"]) for w in out["watch"]] == [("reply", "Claude Desktop")]
+    assert [w["on"] for w in call(client, cfg, "session", {"to": "planner"})["watches"]] == ["reply"]
+    assert [(w["session"], w["on"]) for w in call(client, cfg, "waiting_on_me")["watches"]] == [("planner", "reply")]
+    # the turn that was running when the message came ends first: not the one that took it
+    t = time.time()
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Earlier work done."), ts=t)
+    push.after_hook(conn, "s1", "Stop", {}, t)
+    assert spawned == [("watch", "s1", "done", repr(t), "5.0")]
+    assert push.check_watch(conn, cfg.home, "s1", "done", t, now=t + 5)["reason"] == "no done watch due"
+    # it takes the message, and that turn ends: one push, titled with the client's name
+    conn.execute("UPDATE session_messages SET state='delivered', delivered_at=?", (t + 2,))
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="[message #1 …] deploy?"), ts=t + 3)
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Deployed to staging.\nAll green."), ts=t + 30)
+    assert push.check_watch(conn, cfg.home, "s1", "done", t + 30, now=t + 35)["ok"]
+    assert logged == [("planner replied: Deployed to staging.",
+                       {"title": "Claude Desktop", "session_key": "s1", "kind": "done", "post": push._post,
+                        "now": t + 35})]
+    # later turns: nothing, and the watch is gone
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="more"), ts=t + 40)
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Again."), ts=t + 60)
+    assert not push.check_watch(conn, cfg.home, "s1", "done", t + 60, now=t + 65)["ok"]
+    assert len(logged) == 1 and push.watches(conn) == []
+    assert "watches" not in call(client, cfg, "session", {"to": "planner"})
+
+
+def test_watch_without_a_message_expires_and_can_be_removed(conn, cfg, client, pushes):
+    from agent_tower import push
+    logged, spawned = pushes
+    out = call(client, cfg, "watch", {"to": "collections", "on": ["reply", "blocked"], "hours": 1})
+    assert out["ok"] and {w["on"] for w in out["watch"]} == {"reply", "blocked"}
+    assert call(client, cfg, "watch", {"to": "collections", "on": ["nope"]})["ok"] is False
+    assert call(client, cfg, "message", {"to": "planner", "text": "x", "notify_on": ["later"]})["ok"] is False
+    # a blocker fires at once, from a detached worker
+    push.after_report(conn, OC, "blocked", "Blocked: needs the staging key")
+    assert spawned == [("watch-fire", OC, "blocked", "Blocked: needs the staging key")]
+    assert push.fire_watches(conn, cfg.home, OC, "blocked", "Blocked: needs the staging key")["ok"]
+    assert logged[-1][0] == "collections: Blocked: needs the staging key"
+    # an hour later the reply watch is gone by itself
+    later = time.time() + 3601
+    assert push.watches(conn, OC, now=later) == []
+    assert push.fire_watches(conn, cfg.home, OC, "done", now=later)["ok"] is False
+    call(client, cfg, "watch", {"to": "collections", "on": ["reply"]})
+    assert call(client, cfg, "watch", {"to": "collections", "on": []})["watch"] == []
+
+
+def test_a_question_watch_takes_the_place_of_the_usual_question_push(conn, cfg, client, pushes):
+    from agent_tower import push
+    logged, _ = pushes
+    call(client, cfg, "watch", {"to": "planner", "on": ["question"]})
+    questions.ask(conn, "s1", [{"title": "Deploy", "question": "Deploy now?"}])
+    push.question_push(conn, cfg.home, "s1", "1 question for you · Deploy now?")
+    push.question_push(conn, cfg.home, "s1", "1 question for you · Deploy now?")
+    [(body, watched), (again, usual)] = logged
+    assert body == "planner asks 1 question for you · Deploy now?"
+    assert (watched["title"], watched["kind"], watched["panel"], watched["actions"]) == (
+        "Claude Desktop", "question", "questions", [])
+    assert again == "1 question for you · Deploy now?" and "title" not in usual   # used up: the usual push again
+
+
+def test_a_muted_session_gets_no_watch_push_and_the_watch_is_used_up(conn, cfg, tower):
+    from agent_tower import push
+    svc = Pushes(conn)
+    t = time.time()
+    push.set_watch(conn, "s1", ["reply"], "Claude Desktop", now=t)
+    conn.execute("INSERT INTO push_mutes(session_key, until) VALUES ('s1', ?)", (t + 3600,))
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="Done."), ts=t + 1)
+    out = push.check_watch(conn, cfg.home, "s1", "done", t + 1, post=svc, now=t + 6)
+    assert "muted" in out["results"][0]["reason"] and svc.sent == []
+    assert push.watches(conn, now=t + 6) == []
+    # the limits hold too: a second watch within the minute of a push to the same session and kind is skipped
+    conn.execute("DELETE FROM push_mutes")
+    push.set_watch(conn, "s1", ["reply"], "Claude Desktop", now=t)
+    assert push.fire_watches(conn, cfg.home, "s1", "done", post=svc, now=t + 10)["ok"]
+    push.set_watch(conn, "s1", ["reply"], "Cursor", now=t)
+    assert "less than 60s" in push.fire_watches(conn, cfg.home, "s1", "done", post=svc,
+                                               now=t + 20)["results"][0]["reason"]
+    assert len(svc.sent) == 1

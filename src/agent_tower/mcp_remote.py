@@ -4,8 +4,9 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 `agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
 (the sessions, what waits on the user, patrols) and a few of the user's actions (write to a tab, answer its
-questions, stage its drafts, open a tab, push a notification). It never kills, closes or approves anything, and what
-it writes into a tab says it came from the chat bot, not the user (messages.REMOTE).
+questions, stage its drafts, open a tab, push a notification, watch a tab: one push when it replies, asks or is
+blocked, push.set_watch). It never kills, closes or approves anything, and what it writes into a tab says it came
+from the chat bot, not the user (messages.REMOTE).
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -194,7 +195,7 @@ def build(cfg):
     """A fresh MCP server with the remote tools (each start of the HTTP app needs its own)."""
     from mcp.server.mcpserver import MCPServer
 
-    from . import db, drafts, messages, questions, store, view
+    from . import db, drafts, messages, push, questions, store, view
 
     home = Path(cfg.home)
     server = MCPServer("agent-tower", **_auth(cfg), instructions=(
@@ -298,9 +299,10 @@ def build(cfg):
     @tool("read")
     def session(to: str, screen: bool = False) -> dict:
         """One session in detail: its objective, task, next step, what it waits for, its last prompt and its last
-        reply (what it said when its turn ended), open questions and drafts for the user. screen=true adds the last
-        lines of its tab's terminal (what the user would see there; an OpenCode tab shows its web page instead).
-        Also where the user sees its tab (visible, view, link) and which tower answered (`tower`)."""
+        reply (what it said when its turn ended), open questions and drafts for the user, the active watches (pushes
+        set with message notify_on or watch). screen=true adds the last lines of its tab's terminal (what the user
+        would see there; an OpenCode tab shows its web page instead). Also where the user sees its tab (visible,
+        view, link) and which tower answered (`tower`)."""
         with conn() as c:
             try:
                 s = find(c, to)
@@ -312,6 +314,7 @@ def build(cfg):
             d = drafts.open_drafts(c, s["key"])
             pane = messages.pane_of(c, s["key"])
             at = pane if screen and pane and not pane[0].startswith("web:") else None
+            w = push.watches(c, s["key"])
         s = s | (where(pane[0]) if pane else {"visible": False, "reason": "it is in no tab"}) | {"tower": tower_info(cfg)}
         out = s | {k: v for k, v in {
             "objective": o and o["current"], "success_criteria": o and o["success_criteria"],
@@ -319,7 +322,7 @@ def build(cfg):
             "waiting_for": r["waiting_for"] or r["observed_wait"], "last_prompt": _clip(r["last_prompt"] or "", 1500),
             "last_reply": r["last_message"],
             "open_questions": q and {"id": q["id"], "questions": q["questions"]},
-            "open_drafts": d and [drafts.public(x) for x in d]}.items() if v} | {"ok": True}
+            "open_drafts": d and [drafts.public(x) for x in d], "watches": w}.items() if v} | {"ok": True}
         if at:
                 try:
                     text = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", at[0], "-S", f"-{SCREEN_LINES}"],
@@ -333,7 +336,8 @@ def build(cfg):
     def waiting_on_me() -> dict:
         """Everything that waits on the user now: sessions that need them (a permission prompt, a question, blocked,
         or done and waiting), their open question lists (answer with answer_questions) and message drafts (stage with
-        stage_draft), and what the patrols raised."""
+        stage_draft), what the patrols raised, and the active watches (pushes the user gets when a session replies,
+        asks or is blocked)."""
         with conn() as c:
             views = [v for v in view.load(c, cfg, with_signals=False) if v.needs_user]
             names = {s["key"]: s["name"] for s in there(c)}
@@ -349,6 +353,8 @@ def build(cfg):
                                              "questions": q["questions"]})
             out["drafts"] = [{"session": names.get(key, key), **drafts.public(d)}
                              for key in drafts.by_session(c) if key in names for d in drafts.open_drafts(c, key)]
+            out["watches"] = [w | {"session": names[w["session"]], "key": w["session"]}
+                              for w in push.watches(c) if w["session"] in names]
         out["patrols"] = [{"patrol": j["name"], "focusons": j["focusons"]} for j in _patrols(cfg) if j.get("focusons")]
         return out
 
@@ -409,12 +415,39 @@ def build(cfg):
     # ------------------------------------------------------------ act
 
     @tool("act")
-    def message(to: str, text: str) -> dict:
+    def message(to: str, text: str, notify_on: list[str] | None = None) -> dict:
         """Write to a session (by tab name or key from `sessions`). It arrives as that session's next prompt once it
-        is idle, marked as from the user's chat bot. Then wait_for_reply, or read its reply later with `session`."""
+        is idle, marked as from the user's chat bot. Then wait_for_reply, or read its reply later with `session`.
+        notify_on: push the user's phone once when that session "reply" (ends the turn that took this message),
+        "question" (asks them something or hits a permission prompt) or "blocked"; e.g. ["reply", "question"]. The
+        push is titled with your name, so the user knows to come back to you. It lasts 24 h."""
         client = _client.get()
+        bad = [w for w in notify_on or [] if w not in push.WATCH_ON]
+        if bad:
+            return {"ok": False, "error": f"notify_on is some of {', '.join(push.WATCH_ON)}"}
         with conn() as c:
-            return messages.send(c, cfg, sender_key(client), to, text, sender_name=client)
+            out = messages.send(c, cfg, sender_key(client), to, text, sender_name=client)
+            if out.get("ok") and notify_on:
+                out["watch"] = push.set_watch(c, out["key"], notify_on, client, message_id=out["id"])
+        return out
+
+    @tool("act")
+    def watch(to: str, on: list[str], hours: float = 24) -> dict:
+        """Push the user's phone once when a session next "reply" (ends a turn), "question" (asks them something or
+        hits a permission prompt) or "blocked", without writing to it; e.g. watch("overseer", ["reply"]) for "tell
+        me when the overseer stops". Titled with your name; lasts `hours` (default 24, at most 72). on=[] removes
+        your watches on that session."""
+        bad = [w for w in on if w not in push.WATCH_ON]
+        if bad:
+            return {"ok": False, "error": f"on is some of {', '.join(push.WATCH_ON)}"}
+        with conn() as c:
+            try:
+                s = find(c, to)
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            return {"ok": True, "name": s["name"], "key": s["key"],
+                    "watch": push.set_watch(c, s["key"], on, _client.get(), hours=hours),
+                    "devices": push.count_subscriptions(c)}
 
     @tool("act")
     def answer_questions(id: int, answers: list[dict]) -> dict:

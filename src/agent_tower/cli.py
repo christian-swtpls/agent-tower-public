@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--minutes", type=int, default=15, help="how long to wait")
     p = sub.add_parser("push", help="Web Push plumbing for the browser terminal")
     p.add_argument("action", choices=("key", "subscribe", "unsubscribe", "devices", "test", "log", "check", "fire",
-                                       "button", "type", "cron", "question"))
+                                       "button", "type", "cron", "question", "watch", "watch-fire"))
     p.add_argument("args", nargs="*")
     p.add_argument("--label")
     args = ap.parse_args(argv)
@@ -674,6 +674,12 @@ def cmd_push(cfg, args) -> int:
         return 0 if tabs.send_when_idle(a[0], a[1], timeout=3600) else 1   # typed, or handed to OpenCode
     if args.action == "question":   # detached, from ask_user: <key> <body>
         return out(push.question_push(conn, cfg.home, a[0], a[1] if len(a) > 1 else ""))
+    if args.action == "watch":   # detached, from the hook, for the chat bot's watches: <key> <kind> <since> <delay>
+        key, kind, since, delay = a[0], a[1], float(a[2]), float(a[3])
+        time.sleep(max(0.0, since + delay - time.time()))
+        return out(push.check_watch(conn, cfg.home, key, kind, since))
+    if args.action == "watch-fire":   # detached, from an MCP report: <key> <kind> <detail>
+        return out(push.fire_watches(conn, cfg.home, a[0], a[1], a[2] if len(a) > 2 else None))
     if args.action == "fire":    # detached, from an MCP report: <key> <kind> <detail>
         return out(push.fire(conn, cfg.home, a[0], a[1], a[2] if len(a) > 2 else None))
     return 2

@@ -358,6 +358,21 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE agents ADD COLUMN planning TEXT;
     """,
+    # watches the remote MCP's chat bot set (message notify_on=, watch): one push to the owner, titled with the
+    # client's name, when that session ends a turn, asks or is blocked. Apart from ping_rules (one per session and
+    # kind), so a watch never replaces or uses up the session's own rules.
+    """
+    CREATE TABLE IF NOT EXISTS push_watches (
+        id INTEGER PRIMARY KEY,
+        session_key TEXT NOT NULL,
+        kind TEXT NOT NULL,                 -- done | input | blocked (push.KINDS)
+        client TEXT NOT NULL,               -- who asked: the push's title
+        message_id INTEGER,                 -- session_messages.id: done fires only for a turn after it arrived
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        UNIQUE(session_key, kind, client)
+    );
+    """,
 ]
 
 
