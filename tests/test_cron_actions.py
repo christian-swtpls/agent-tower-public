@@ -1091,3 +1091,13 @@ def test_work_on_it_of_a_patrol_gone_from_jobs_toml_takes_the_towers_default(cfg
     assert cron.open_work_session(cfg.home, "hi", 1, _fake_tmux(typed), wait=0) == "sent"
     command = next(a[-1] for a in typed if a[0] == "send-keys" and a[-1] != "Enter")
     assert command.startswith("AGENT_TOWER_OPENCODE_VIEW=web AGENT_TOWER_TITLE=")
+
+
+def test_tidy_looks_past_the_chat_bots_mark_on_a_follow_up(conn):
+    from conftest import hook
+
+    from agent_tower import store
+    j, _ = cron.validate({"name": "hi", "when": "0 8 * * *", "prompt": "p", "created_by": "Claude"}, 1)
+    for prompt, taken in ((cron.marked(j, cron.followup_hint("hi", {})), False), ("the user typed", True)):
+        store.ingest_hook(conn, hook("UserPromptSubmit", "s9", prompt=prompt))
+        assert cron_tidy.taken_over(conn, "s9") is taken

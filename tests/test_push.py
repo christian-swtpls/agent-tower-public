@@ -587,3 +587,21 @@ def test_after_questions_pushes_from_a_detached_worker(monkeypatch):
     monkeypatch.setattr(push, "spawn", lambda *a: calls.append(a))
     push.after_questions("s1", "x" * 500)
     assert calls == [("question", "s1", "x" * push.BODY_LIMIT)]
+
+
+def test_a_patrol_the_chat_bot_wrote_is_pushed_with_a_pause_button(conn, cfg):
+    from agent_tower import cron
+    key, auth, sub = browser()
+    push.subscribe(conn, sub, label="phone")
+    cron.add_job("watch", "*/10 * * * *", "Check the overseer.\nMore.", folder="~", created_by="Claude")
+    svc = Service()
+    for _ in range(2):   # sent even inside the rate limits
+        r = push.patrol_written(conn, cfg.home, "watch", "Claude", False, "every 10 minutes", "\nCheck the overseer.\nMore.",
+                                post=svc)
+        assert r["ok"]
+    msg = json.loads(decrypt(svc.calls[-1][1], key, auth))
+    assert msg["body"] == "Claude added patrol 'watch', every 10 minutes: Check the overseer."
+    assert msg["actions"] == [{"action": "patrol-pause", "title": "Pause it"}] and msg["cron"] == "watch"
+    out = push.press(conn, msg["id"], "patrol-pause", home=cfg.home)
+    assert out == {"ok": True, "text": "Patrol 'watch' paused."} and cron.load_jobs()[0][0].paused
+    assert not push.press(conn, msg["id"], "patrol-pause", home=cfg.home)["ok"]   # once

@@ -27,6 +27,8 @@ without them). The service worker posts a tap to the browser terminal, which run
                 user's next message once the session is idle
   cron:ID       a suggested action of a cron run's report (`cron_push`): cron.choose, as a click in Tower control
                 would. push_buttons.asked holds {"job", "run"} for these. A tap on the body opens the job's card.
+  patrol-pause  pause the patrol a chat bot just added or changed over the Tower's MCP (`patrol_written`);
+                push_buttons.asked holds {"patrol"}
 """
 from __future__ import annotations
 
@@ -766,6 +768,8 @@ def press(conn, push_id: int, action: str, *, now: float | None = None, spawn=No
     key = row["session_key"]
     if action.startswith("cron:"):
         return _press_cron(conn, push_id, row, offered, action, now, home, spawn)
+    if action == PATROL_PAUSE:
+        return _press_patrol_pause(conn, push_id, row, offered)
     if action == "mute":
         conn.execute("INSERT INTO push_mutes(session_key, until) VALUES (?,?)"
                      " ON CONFLICT(session_key) DO UPDATE SET until=excluded.until", (key, now + MUTE_S))
@@ -826,6 +830,34 @@ def _press_cron(conn, push_id: int, row, offered: dict, action: str, now: float,
         conn.execute("UPDATE push_buttons SET buttons=? WHERE push_id=?", (row["buttons"], push_id))   # still usable
         return {"ok": False, "text": f"{about['job']}: {out['text']} Open its card in Tower control to decide."}
     return {"ok": bool(out.get("ok")), "text": f"{about['job']}: {out.get('text', '')}"}
+
+
+PATROL_PAUSE = "patrol-pause"
+
+
+def patrol_written(conn, home: Path, job: str, client: str, edited: bool, when: str, prompt: str,
+                   post=_post) -> dict:
+    """A chat bot added or changed a patrol over the Tower's MCP (mcp_remote): tell the user, with its schedule and
+    the first line of its prompt, and a button that pauses it. Always sent (force): it runs unattended."""
+    first = next((line.strip() for line in str(prompt or "").splitlines() if line.strip()), "")
+    body = f"{client} {'changed' if edited else 'added'} patrol {job!r}, {when}: {first}"
+    return notify(conn, home, body, title="◷ Patrol by your chat bot", kind="patrol", force=True, post=post,
+                  actions=[[PATROL_PAUSE, "Pause it"]], about=json.dumps({"patrol": job}), cron=job,
+                  url="/#cron=" + urllib.parse.quote(job))
+
+
+def _press_patrol_pause(conn, push_id: int, row, offered: dict) -> dict:
+    from . import cron
+    try:
+        job = (json.loads(row["asked"] or "{}") or {}).get("patrol")
+    except (ValueError, AttributeError):
+        job = None
+    if not job:
+        return {"ok": False, "text": "That button is no longer active."}
+    if not _use(conn, push_id, row["buttons"], offered):
+        return {"ok": False, "text": "That button was already used."}
+    out = cron.pause_job(job)
+    return {"ok": bool(out.get("ok")), "text": f"Patrol {job!r} paused." if out.get("ok") else out.get("error", "")}
 
 
 def cron_push(conn, home: Path, job: str, run_at: float, post=_post) -> dict:

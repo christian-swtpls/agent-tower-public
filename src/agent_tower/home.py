@@ -115,8 +115,9 @@ def open_tab(conn, key: str) -> dict | None:
 
 
 CLOCKS = ("◷", "⏰")   # cron.CLOCKS: the name of every tab a patrol opens starts with one
-# How the prompt of a patrol's run (cron.fresh_prompt) and of a work session on a focuson (cron.work_brief) starts
-PATROL_PROMPTS = ("(Scheduled run of cron job", "[work session #")
+# How the prompt of a patrol's run (cron.fresh_prompt, cron.remote_marker in front of it when a chat bot wrote the
+# patrol) and of a work session on a focuson (cron.work_brief) starts
+PATROL_PROMPTS = ("(Scheduled run of cron job", "[work session #", "[patrol written by ")
 
 
 def needs_you(conn) -> list[dict]:
