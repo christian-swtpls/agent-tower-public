@@ -6,12 +6,14 @@ calling session. This one is for someone outside: it is no session, so its tools
 (the sessions, a session's recent timeline (history.py), what waits on the user, patrols, the GitHub board) and a
 few of the user's actions (write to a tab, answer its questions, press a patrol's choices, stage its drafts, open a
 tab, set up and change patrols, move a board card to a column the tower allows, push a notification, watch a tab: one
-push when it replies, asks or is blocked, push.set_watch, set standing rules). It never kills, closes or approves
-anything, and what it writes into a tab, or on an issue, says it came from the chat bot, not the user
-(messages.REMOTE, board.move); so does every run of a patrol it wrote (cron.remote_marker), which runs at most every
-5 minutes and is pushed to the user with a Pause button when it is added or changed. An answer or choice about prod,
-money or a decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
-(owner_confirm.py); without that yes nothing is delivered.
+push when it replies, asks or is blocked, push.set_watch, set standing rules, stop a working session's turn). It
+never kills, closes or approves anything: `interrupt` stops a turn as Esc would (OpenCode: its API), the agent and its
+tab stay, and it refuses while a deploy, migration or release runs ([mcp_remote].no_interrupt). What it writes into a
+tab, or on an issue, says it came from the chat bot, not the user (messages.REMOTE, board.move); so does every run of
+a patrol it wrote (cron.remote_marker), which runs at most every 5 minutes and is pushed to the user with a Pause
+button when it is added or changed. An answer or choice about prod, money or a decision the agent marked `confirm`
+waits for the user's own passkey yes on their phone before it counts (owner_confirm.py); without that yes nothing is
+delivered.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -854,6 +856,23 @@ def build(cfg):
         return board_mod.move(ref, column, comment, client=_client.get())
 
     @tool("act")
+    def interrupt(to: str, reason: str) -> dict:
+        """Stop a working session's current turn (as Esc in its tab would) and give it `reason` as its next prompt, so
+        it knows why and what to do instead. The tab and the agent stay open. Only for a session that is working, at
+        most once per session every 2 minutes, never while it runs a deploy, migration or release; the user gets a
+        push saying you did it. Only when the user asked for it or the session is clearly stuck."""
+        client = _client.get()
+        reason = " ".join(str(reason or "").split())
+        if not reason:
+            return {"ok": False, "error": "say why (reason): the session gets it as its next prompt"}
+        with conn() as c:
+            try:
+                s = find(c, to)
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            return _interrupt(c, cfg, s, client, reason)
+
+    @tool("act")
     def notify(message: str, title: str | None = None) -> dict:
         """Push a notification to the user's phone and browsers (the tower's notification devices)."""
         from . import push
@@ -1323,6 +1342,163 @@ def _wait_for_page(window: str, wait: float, poll: float = 0.5) -> str:
 
 def _tmux(*args: str) -> str:
     return subprocess.run(["tmux", *args], capture_output=True, text=True, check=True, timeout=10).stdout
+
+
+# ---------------------------------------------------------------- interrupt: stop a turn
+
+
+INTERRUPTS_FILE = "mcp-remote-interrupts.json"   # session key -> when the chat bot last stopped it
+INTERRUPT_EVERY_S = 120
+NO_INTERRUPT = ("deploy", "migrate", "migration", "release", "directus-deploy apply")
+CALLS_LOOKED_AT = 50
+
+
+def no_interrupt_words(cfg) -> list[str]:
+    """[mcp_remote].no_interrupt of config.toml (a list, or one comma-separated string), else NO_INTERRUPT."""
+    words = (getattr(cfg, "mcp_remote", None) or {}).get("no_interrupt")
+    if isinstance(words, str):
+        words = words.split(",")
+    if not isinstance(words, list):
+        words = list(NO_INTERRUPT)
+    return [w for w in (" ".join(str(x).split()).casefold() for x in words) if w]
+
+
+def guarded_call(conn, cfg, session_id: str, words: list[str], now: float | None = None) -> str | None:
+    """A tool call of the session (or one of its subagents) that still runs (PreToolUse, no PostToolUse yet) and
+    names one of `words`: its summary, else None. A half-finished deploy is worse than a slow one."""
+    now = time.time() if now is None else now
+    if not words:
+        return None
+    rows = conn.execute("SELECT id, agent_key, tool_use_id, summary, payload FROM events WHERE session_id=? AND "
+                        "event_type='PreToolUse' AND ts>=? ORDER BY id DESC LIMIT ?",
+                        (session_id, now - cfg.in_tool_max_s, CALLS_LOOKED_AT)).fetchall()
+    for r in rows:
+        post = "event_type IN ('PostToolUse','PostToolUseFailure')"
+        ended = (f"SELECT 1 FROM events WHERE tool_use_id=? AND {post} LIMIT 1", (r["tool_use_id"],)) \
+            if r["tool_use_id"] else (   # no call id: any later end of the same agent's call counts
+                f"SELECT 1 FROM events WHERE session_id=? AND agent_key IS ? AND id>? AND {post} LIMIT 1",
+                (session_id, r["agent_key"], r["id"]))
+        if conn.execute(*ended).fetchone():
+            continue
+        try:
+            p = json.loads(r["payload"] or "{}")
+            text = f"{p.get('tool_name') or ''} {json.dumps(p.get('tool_input'), ensure_ascii=False)}"
+        except ValueError:
+            text = r["summary"] or ""
+        text = " ".join(text.split()).casefold()
+        if hit := next((w for w in words if w in text), None):
+            return f"{_clip(r['summary'] or text, 160)} (names {hit!r})"
+    return None
+
+
+def opencode_servers(proc: Path = Path("/proc")) -> list[dict]:
+    """The OpenCode 2 servers a session's turn may run on: the web tower's (web_tabs.py) and every `opencode serve
+    --port N` of this user, found as web_app/elsewhere.mjs finds them; the password is in the server's environment."""
+    from . import web_tabs
+    found = []
+    if (web := web_tabs._read().get("server") or {}).get("url"):
+        found.append({"url": web["url"], "password": web.get("password", "")})
+    try:
+        names = [p for p in proc.iterdir() if p.name.isdigit()]
+    except OSError:
+        return found
+    for p in names:
+        try:
+            argv = (p / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            if "serve" not in argv or "--port" not in argv or "opencode" not in Path(argv[0]).name:
+                continue
+            env = dict(kv.partition("=")[::2] for kv in (p / "environ").read_bytes().decode(errors="replace").split("\0")
+                       if "=" in kv)
+            port = int(argv[argv.index("--port") + 1])
+            password = env.get("OPENCODE_PASSWORD") or env.get("OPENCODE_SERVER_PASSWORD")
+        except (OSError, ValueError, IndexError):
+            continue   # gone, or another user's
+        url = f"http://127.0.0.1:{port}"
+        if password and all(s["url"] != url for s in found):
+            found.append({"url": url, "password": password})
+    return found
+
+
+def _opencode_api(server: dict, path: str, body: dict | None = None):
+    from .opencode2 import Api
+    return Api(server["url"], server["password"])(path, body, timeout=5)
+
+
+def opencode_interrupt(session_id: str, servers: list[dict] | None = None, api=None) -> str | None:
+    """Stop the session's turn through OpenCode's API, on the server that runs it (/api/session/active). None when
+    done, else why not."""
+    api = api or _opencode_api
+    for server in opencode_servers() if servers is None else servers:
+        try:
+            active = (api(server, "/api/session/active") or {}).get("data") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if session_id in active:
+            try:
+                api(server, f"/api/session/{session_id}/interrupt", {})
+            except (OSError, ValueError) as error:
+                return f"OpenCode did not stop it: {error}"
+            return None
+    return ("no OpenCode 2 server runs a turn of this session right now, so there is nothing to stop "
+            "(an OpenCode 1.x tab can't be stopped this way)")
+
+
+def _stop_turn(pane: str, agent: str, session_id: str) -> str | None:
+    """Claude Code and Codex: Esc in the pane (what stops their turn by hand). OpenCode: its API, no keystrokes."""
+    if agent == "opencode":
+        return opencode_interrupt(session_id)
+    try:
+        _tmux("send-keys", "-t", pane, "Escape")
+    except (subprocess.SubprocessError, OSError) as error:
+        return f"the key could not be sent: {error}"
+    return None
+
+
+def _interrupt(c, cfg, s: dict, client: str, reason: str, now: float | None = None) -> dict:
+    from . import messages, push, store
+    now = time.time() if now is None else now
+    name = s["name"]
+    text = f"I stopped your turn (interrupt). Why, and what to do now: {reason}"
+    if len(text) > messages.TEXT_LIMIT:
+        return {"ok": False, "error": f"the reason is too long (at most {messages.TEXT_LIMIT - 60} characters)"}
+    if s["status"] == "waiting":
+        return {"ok": False, "error": f"{name} waits on the user (a permission prompt or a question), no turn runs: "
+                                      "tell the user, or answer its questions if the user decided"}
+    if s["status"] != "working":
+        return {"ok": False, "error": f"{name} is {s['status']}: no turn runs, nothing to stop. "
+                                      "Write to it with `message` instead"}
+    row = store.get_agent(c, s["key"])
+    at = messages.pane_of(c, s["key"])
+    if row is None or at is None:
+        return {"ok": False, "error": f"{name} can't be reached in a tab"}
+    if hit := guarded_call(c, cfg, row["session_id"], no_interrupt_words(cfg), now):
+        return {"ok": False, "error": f"{name} runs a guarded step right now: {hit}. Stopping that half-way is worse "
+                                      "than waiting, so only the user stops it, in the tab"}
+    home = Path(cfg.home)
+    path = home / INTERRUPTS_FILE
+    with open(home / (INTERRUPTS_FILE + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            last = json.loads(path.read_text())
+        except (OSError, ValueError):
+            last = {}
+        last = {k: v for k, v in last.items() if isinstance(v, (int, float)) and now - v < INTERRUPT_EVERY_S} \
+            if isinstance(last, dict) else {}
+        if s["key"] in last:
+            return {"ok": False, "error": f"{name} was stopped {int(now - last[s['key']])} s ago: at most once "
+                                          f"every {INTERRUPT_EVERY_S // 60} minutes per session"}
+        if why := _stop_turn(at[0], at[1], row["session_id"]):
+            return {"ok": False, "error": f"{name} was not stopped: {why}"}
+        last[s["key"]] = now
+        _write(path, last)
+    sent = messages.send(c, cfg, sender_key(client), s["key"], text, sender_name=client)
+    push.notify(c, home, f"{client} stopped {name}: {reason}", title="Chat bot stopped a turn",
+                session_key=s["key"], kind="manual", force=True)
+    if not sent.get("ok"):   # stopped all the same: say so, and why the reason did not go
+        return {"ok": True, "stopped": name, "agent": at[1], "message": None,
+                "warning": f"its turn stopped, but the reason was not sent: {sent.get('error')}"}
+    return {"ok": True, "stopped": name, "agent": at[1], "message": sent["id"],
+            "next": "The reason arrives as its next prompt; wait_for_reply to see what it does."}
 
 
 # ---------------------------------------------------------------- HTTP

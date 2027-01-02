@@ -10,7 +10,7 @@ so its tools are your view of the tower and a few of your actions.
 - [Phone and claude.ai](#phone-and-claudeai): Claude's connectors, OAuth and the approval.
 - [Tools](#tools): what a client can read and do, `changes` and the waits.
 - [How it runs](#how-it-runs): the server, the route, the sign-in.
-- [Safety](#safety): what it never does.
+- [Safety](#safety): what it never does, and the one tool that stops work.
 
 ## Definitions
 - **Client**: any MCP client that speaks Streamable HTTP, or a local-only one through `mcp-remote`.
@@ -87,7 +87,7 @@ MCP server as another user would).
 ## Tools
 | Read | Act |
 |---|---|
-| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `rules`, `board`, `issue`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `rule_set`, `rule_end`, `stage_draft`, `new_tab`, `card_move`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify` |
+| `sessions`, `session` (objective, task, last prompt, last reply, open questions and drafts, active watches, optional screen), `session_history`, `waiting_on_me` (also the active watches), `changes` (what happened since a cursor), `patrols` (with each open action's id), `panel` (one question list or draft by its number, also of a closed tab, and whether it needs your confirmation), `patrol_runs` (the last runs' reports and cost), `rules`, `board`, `issue`, `recent_messages`, `wait_for_reply`, `wait_for_any` | `message` (a prompt to a tab once it is idle; `notify_on` sets a watch), `watch`, `answer_questions`, `patrol_choice` (what a focuson action's button in Tower control does), `rule_set`, `rule_end`, `stage_draft`, `new_tab`, `card_move`, `patrol_add`, `patrol_edit`, `patrol_pause`, `patrol_resume`, `patrol_remove`, `notify`, `interrupt` (stop a working session's turn, then give it the reason) |
 
 **`changes(since)`** answers "what happened since I last looked" for the whole tower in one call, so a client (a voice
 assistant above all) needn't poll `sessions`. It returns a `cursor` and, newest first, what changed since the cursor it
@@ -245,7 +245,8 @@ sign = "🤖"                            # how the board's agents start their co
 - `card_move` moves a card only to a column in `[issues].movable` (none by default, so moving is off until a tower
   lists its columns); any other column is refused with the allowed ones named. Its optional comment starts with the
   board's `sign` and ends saying the client moved the card on the user's word. It never adds, closes or edits issues.
-- There's no tool to kill, close or approve anything (permission prompts, confirmations).
+- There's no tool to kill, close or approve anything (permission prompts, confirmations); `interrupt` (below) only
+  stops a turn.
 - `new_tab` only opens a tab; it never selects, closes or moves the user's tabs.
 - A watch only sends a push to the owner's devices and writes nothing into the tab. What its push offers (Allow,
   Deny, Mute) is the owner's tap, as for a ping rule's push.
@@ -254,4 +255,19 @@ sign = "🤖"                            # how the board's agents start their co
   or presses counts as your click.
 - A standing rule the client sets stays marked unconfirmed for the agents until you confirm it, and no rule grants a
   prod go, a money go or a permission approval ([Standing rules](#standing-rules)).
+- `interrupt(to, reason)` is the one tool that stops work. It stops the current turn of a session and nothing more:
+  Claude Code and Codex get `Escape` in their pane, OpenCode gets its server's `POST /api/session/<id>/interrupt` (the
+  server that lists the session in `/api/session/active`: the web tower's, or a terminal tab's own `opencode serve`,
+  found in `/proc`). The tab and the agent stay open. Then `reason` arrives as the session's next prompt, marked as
+  from the chat bot. It refuses:
+  - in `read` mode, like every act tool;
+  - when the session isn't working (idle: nothing to stop; waiting: a prompt or question is open, and Esc would
+    answer it);
+  - a second time for the same session within 2 minutes (`mcp-remote-interrupts.json`);
+  - while a tool call of the session or its subagents still runs (a PreToolUse with no PostToolUse yet) and names a
+    word of `[mcp_remote].no_interrupt` in `config.toml`, e.g. `no_interrupt = ["deploy", "migrate"]` (default:
+    `deploy`, `migrate`, `migration`, `release`, `directus-deploy apply`; any case, anywhere in the command). A
+    half-finished deploy is worse than a slow one: only the user stops those, in the tab.
+  Each stop pushes a note to the user: "<client> stopped <tab>: <reason>". OpenCode 1.x tabs are not supported (no
+  server to ask); the tool says so.
 - A new token (Tower control → MCP → New token) locks out every client that has the old one.

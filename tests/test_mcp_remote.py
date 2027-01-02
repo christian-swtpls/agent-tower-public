@@ -916,3 +916,94 @@ def test_patrol_runs_gives_the_reports_and_cost(conn, cfg, client, patrol_pushes
     assert oldest["report"] == {"status": "warn", "message": "1 waits on you", "summary": "looked at 3"}
     assert oldest["cost_usd"] > 0
     assert not call(client, cfg, "patrol_runs", {"name": "nope"})["ok"]
+
+
+# ---------------------------------------------------------------- interrupt
+
+
+@pytest.fixture
+def stops(conn, cfg, tower, monkeypatch):
+    """Both sessions working; Esc and OpenCode's API recorded instead of sent, pushes recorded."""
+    from agent_tower import push
+    now = time.time()
+    store.ingest_hook(conn, hook("UserPromptSubmit", prompt="build it"), ts=now)
+    store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt="build it"), ts=now)
+    done = {"keys": [], "api": [], "pushed": []}
+    monkeypatch.setattr(mcp_remote, "_tmux", lambda *a: done["keys"].append(a) or "")
+    server = {"url": "http://127.0.0.1:4100", "password": "pw"}
+    monkeypatch.setattr(mcp_remote, "opencode_servers", lambda: [{"url": "http://127.0.0.1:4000", "password": "x"},
+                                                                  server])
+
+    def api(s, path, body=None):
+        done["api"].append((s["url"], path, body))
+        if path == "/api/session/active":
+            return {"data": {OC: {}} if s is server else {}}
+        return None
+    monkeypatch.setattr(mcp_remote, "_opencode_api", api)
+    monkeypatch.setattr(push, "notify", lambda c, home, body, **kw: done["pushed"].append((body, kw)) or {"ok": True})
+    return done
+
+
+def test_interrupt_sends_esc_to_claude_then_the_reason(conn, cfg, client, tower, stops):
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "the check waits on nothing; stop and report"})
+    assert out["ok"] and out["stopped"] == "planner" and out["agent"] == "claude"
+    assert stops["keys"] == [("send-keys", "-t", "%5", "Escape")] and stops["api"] == []
+    assert tower == ["s1"]   # the reason goes as a message, marked as the chat bot's
+    m = conn.execute("SELECT from_key, text FROM session_messages").fetchone()
+    assert m["from_key"].startswith(messages.REMOTE) and "the check waits on nothing" in m["text"]
+    [(body, kw)] = stops["pushed"]
+    assert body == "Claude Desktop stopped planner: the check waits on nothing; stop and report" and kw["force"]
+
+
+def test_interrupt_stops_opencode_through_the_server_that_runs_it(conn, cfg, client, tower, stops):
+    out = call(client, cfg, "interrupt", {"to": "collections", "reason": "wrong branch"})
+    assert out["ok"] and out["agent"] == "opencode" and stops["keys"] == []
+    assert stops["api"][-1] == ("http://127.0.0.1:4100", f"/api/session/{OC}/interrupt", {})
+    assert not any(path.endswith("/interrupt") for url, path, _ in stops["api"] if url.endswith(":4000"))
+    assert tower == [OC]
+
+
+def test_interrupt_refuses_an_idle_session_and_a_second_stop(conn, cfg, client, tower, stops):
+    store.ingest_hook(conn, hook("Stop", last_assistant_message="done"), ts=time.time())
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "x"})
+    assert not out["ok"] and "nothing to stop" in out["error"] and stops["keys"] == []
+    assert call(client, cfg, "interrupt", {"to": "collections", "reason": "x"})["ok"]
+    store.ingest_hook(conn, hook("UserPromptSubmit", OC, prompt="again"), ts=time.time())
+    again = call(client, cfg, "interrupt", {"to": "collections", "reason": "x"})
+    assert not again["ok"] and "at most once every 2 minutes" in again["error"]
+    assert len([p for _, p, _ in stops["api"] if p.endswith("/interrupt")]) == 1
+
+
+def test_interrupt_refuses_while_a_deploy_runs(conn, cfg, client, tower, stops):
+    store.ingest_hook(conn, hook("PreToolUse", tool_name="Bash", tool_use_id="t1",
+                                 tool_input={"command": "npx directus-deploy apply --target staging"}), ts=time.time())
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})
+    assert not out["ok"] and "guarded step" in out["error"] and "deploy" in out["error"] and stops["keys"] == []
+    store.ingest_hook(conn, hook("PostToolUse", tool_name="Bash", tool_use_id="t1",
+                                 tool_input={"command": "npx directus-deploy apply --target staging"}), ts=time.time())
+    assert call(client, cfg, "interrupt", {"to": "planner", "reason": "too slow"})["ok"]
+
+
+def test_no_interrupt_words_come_from_the_config(cfg):
+    assert "deploy" in mcp_remote.no_interrupt_words(cfg)
+    cfg.mcp_remote = {"no_interrupt": "Seed, Backfill "}
+    assert mcp_remote.no_interrupt_words(cfg) == ["seed", "backfill"]
+
+
+def test_interrupt_is_an_action_read_mode_refuses(cfg, client, stops):
+    mcp_remote.set_mode(cfg.home, "read")
+    out = call(client, cfg, "interrupt", {"to": "planner", "reason": "x"})
+    assert not out["ok"] and "read-only" in out["error"] and stops["keys"] == []
+
+
+def test_opencode_servers_are_found_in_proc(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOWER_WEB_TABS", str(tmp_path / "no-web-tabs.json"))   # no web tower
+    def proc(pid, argv, env):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+        (d / "environ").write_bytes("\0".join(f"{k}={v}" for k, v in env.items()).encode() + b"\0")
+    proc(10, ["/opt/oc/opencode", "serve", "--hostname", "127.0.0.1", "--port", "4100"], {"OPENCODE_PASSWORD": "pw"})
+    proc(11, ["/usr/bin/python", "serve", "--port", "9"], {"OPENCODE_PASSWORD": "no"})
+    proc(12, ["opencode", "--server", "http://127.0.0.1:4100", "-s", OC], {"OPENCODE_PASSWORD": "pw"})
+    assert mcp_remote.opencode_servers(tmp_path) == [{"url": "http://127.0.0.1:4100", "password": "pw"}]
