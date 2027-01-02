@@ -18,6 +18,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { clearStaleTurns } from "./stale-turns.mjs"
 import { byTab, daguRuns, live, running, servers } from "./elsewhere.mjs"
+import { Settle, environ, leavesBySession, onlyWaits, processes, runningShell } from "./waiting.mjs"
+import { newest } from "./stale-turns.mjs"
 
 const need = (name) => { const v = process.env[name]; if (!v) { console.error(`${name} is not set: start this with \`agent-tower web serve\``); process.exit(2) } return v }
 const PORT = Number(process.env.AGENT_TOWER_WEB_PORT ?? 47900)
@@ -424,6 +426,25 @@ function readAsks() {
   } catch { /* a database older than these tables */ } finally { try { db?.close() } catch { /* not opened */ } }
   return out
 }
+// Busy tabs whose turn only waits on a shell command that sleeps or waits for a lock (waiting.mjs): tab id -> the
+// command, settled over two checks. The card shows them still, not pulsing.
+const settleWaits = new Settle()
+async function readWaits(found) {
+  const busy = [...sessions.values()].filter((s) => !s.archived && (s.status === "busy" || found.get(s.id)?.busy))
+  settleWaits.forget(new Set(busy.map((s) => s.id)))
+  const out = new Map()
+  if (!busy.length) return out
+  const leaves = leavesBySession(processes(), (pid) => environ(pid))
+  await Promise.all(busy.map(async (s) => {
+    let cmd = null
+    if (onlyWaits(leaves.get(s.id))) {
+      try { cmd = runningShell(newest(await api(`/api/session/${s.id}/message?limit=1`))) } catch { /* no proof it waits */ }
+    }
+    const shown = settleWaits.see(s.id, cmd)
+    if (shown) out.set(s.id, shown)
+  }))
+  return out
+}
 let looking = false
 setInterval(async () => {
   if (looking || !ocPid) return   // before its own server runs, it would count itself as one of the others
@@ -432,12 +453,13 @@ setInterval(async () => {
     const active = await live(await running(servers({ db: DB, self: ocPid }), getElsewhere),
       (id) => api(`/api/session/${id}/message?limit=1`))   // the same database: this server reads their history too
     const found = await byTab(active, sessions, tabOf)
-    const dagu = readDagu(), asks = readAsks()
+    const dagu = readDagu(), asks = readAsks(), waits = await readWaits(found)
     let moved = false
     for (const s of sessions.values()) {
-      const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null, asks: asks.get(s.id) ?? null }
+      const next = { elsewhere: found.get(s.id) ?? null, dagu: dagu.get(s.id) ?? null, asks: asks.get(s.id) ?? null,
+        waiting: waits.get(s.id) ?? null }
       if (JSON.stringify(next.elsewhere) !== JSON.stringify(s.elsewhere ?? null) || JSON.stringify(next.dagu) !== JSON.stringify(s.dagu ?? null)
-        || JSON.stringify(next.asks) !== JSON.stringify(s.asks ?? null)) {
+        || JSON.stringify(next.asks) !== JSON.stringify(s.asks ?? null) || next.waiting !== (s.waiting ?? null)) {
         if (s.elsewhere?.busy && !next.elsewhere?.busy) {   // its turn ended there: unread, with what it last said
           s.done = s.updated = Date.now(); s.last = null
           lastFromHistory(s.id); usage(s.id)
