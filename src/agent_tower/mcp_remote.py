@@ -199,7 +199,9 @@ def build(cfg):
     home = Path(cfg.home)
     server = MCPServer("agent-tower", **_auth(cfg), instructions=(
         "The user's Agent Tower: the coding agents (Claude Code, Codex, OpenCode) running in its tabs. You act for the "
-        "user from outside the tower. Start with `sessions` or `waiting_on_me`. To get something done, write to a "
+        "user from outside the tower. Start with `sessions` or `waiting_on_me`. To find out what happened since you "
+        "last looked, call `changes` with the cursor it gave you last time instead of polling `sessions`. To get "
+        "something done, write to a "
         "session with `message` (it arrives once that session is idle), then `wait_for_reply` or read it later with "
         "`session`. What you write arrives marked as from the user's chat bot, not as the user: an agent will not take "
         "it as the user's yes to something risky. Never answer a question for the user that the user didn't decide."))
@@ -355,6 +357,17 @@ def build(cfg):
         """The patrols (scheduled agent runs) of the tower: name, schedule, paused, the latest run's report and the
         focusons (what each raised for the user)."""
         return {"ok": True, "patrols": _patrols(cfg)}
+
+    @tool("read")
+    def changes(since: str | None = None) -> dict:
+        """What changed in the tower since `since` (the cursor the last call gave you; none: the last 15 minutes),
+        newest first: turns that ended (with the start of the reply), questions opened or answered, drafts opened,
+        permission prompts, sessions blocked or unblocked, started or ended, your messages delivered or failed, and new
+        or changed patrol focusons. Keep the returned `cursor` and pass it next time. At most 50 entries; more=true
+        when older ones were cut."""
+        with conn() as c:
+            names = {s["key"]: s["name"] for s in there(c)}
+            return _changes(c, cfg, since, _client.get(), names=names)
 
     @tool("read")
     def recent_messages(limit: int = 20) -> dict:
@@ -515,6 +528,199 @@ def _auth(cfg) -> dict:
         client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=mcp_oauth.SCOPES,
                                                               default_scopes=mcp_oauth.SCOPES),
         revocation_options=RevocationOptions(enabled=True))}
+
+
+# ---------------------------------------------------------------- changes: what happened since a cursor
+#
+# The cursor is opaque to the client: "c1." + base64url of {"e": events.id, "m": session_messages.id,
+# "q": question_sets.id, "d": message_drafts.id, "t": when it was made, "p": this client's messages still queued then,
+# "f": short hashes of the open focusons}. Rows that only ever get added are found by id; answers and deliveries by
+# their time; failures (which have no time) by "p"; a focuson that is new or reworded by its hash.
+
+CHANGES_FIRST_S = 15 * 60   # no cursor: this far back
+CHANGES_MAX = 50
+CHANGE_CLIP = 160
+CURSOR_PREFIX = "c1."
+FOCUSON_HASHES = 200
+TURN_KINDS = ("turn_ended", "question_opened", "permission_prompt", "blocked", "message_failed", "session_ended")
+
+
+def _encode(cur: dict) -> str:
+    import base64
+    raw = json.dumps(cur, separators=(",", ":")).encode()
+    return CURSOR_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode(text) -> dict | None:
+    """The cursor's fields, or None for a missing or garbled one."""
+    import base64
+    if not isinstance(text, str) or not text.startswith(CURSOR_PREFIX):
+        return None
+    body = text[len(CURSOR_PREFIX):]
+    try:
+        cur = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(cur, dict):
+        return None
+    try:
+        out = {k: int(cur[k]) for k in ("e", "m", "q", "d")} | {"t": float(cur["t"])}
+        out["p"] = [int(x) for x in cur.get("p") or []]
+        out["f"] = [str(x) for x in cur["f"]] if isinstance(cur.get("f"), list) else None
+    except (KeyError, ValueError, TypeError):
+        return None
+    return out
+
+
+def _focuson_hash(job: str, f: dict) -> str:
+    import hashlib
+    return hashlib.sha256(f"{job}|{f.get('id')}|{f.get('what')}".encode()).hexdigest()[:8]
+
+
+def _open_focusons(home: Path, now: float) -> list[tuple[str, dict]]:
+    """(patrol, focuson) of every focuson open now, from the cron state (no tmux, no jobs file)."""
+    from . import cron
+    try:
+        state = cron.read_state(home)
+    except Exception:   # noqa: BLE001  a broken state file must not break the tool
+        log.exception("cron state unreadable")
+        return []
+    return [(str(job), f) for job, st in state.items() if isinstance(st, dict)
+            for f in cron.live_focusons(st) if cron.focuson_state(f, now) == "open"]
+
+
+def _event_change(ev: str, summary: str | None, payload: str | None) -> tuple[str, str] | None:
+    """(kind, text) of a stored event the client cares about, else None."""
+    def p() -> dict:
+        try:
+            data = json.loads(payload or "{}")
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+    if ev == "Stop":
+        return "turn_ended", summary or ""
+    if ev == "PermissionRequest":
+        return "permission_prompt", summary or "a permission prompt"
+    if ev == "Notification":
+        data = p()
+        if data.get("notification_type") == "permission_prompt":
+            return "permission_prompt", str(data.get("message") or summary or "")
+        return None
+    if ev == "agent_add_blocker":
+        return "blocked", summary or ""
+    if ev == "agent_status_update" and p().get("status") in ("blocked", "failed"):
+        return "blocked", summary or ""
+    if ev == "agent_resume":
+        return "unblocked", summary or ""
+    if ev == "SessionStart":
+        return None if p().get("source") == "compact" else ("session_started", summary or "")
+    if ev == "SessionEnd":
+        return None if p().get("reason") == "unloaded" else ("session_ended", summary or "")
+    return None
+
+
+CHANGE_EVENTS = ("Stop", "PermissionRequest", "Notification", "agent_add_blocker", "agent_status_update",
+                 "agent_resume", "SessionStart", "SessionEnd")
+
+
+def _changes(conn, cfg, since: str | None, client: str, *, keys: set[str] | None = None,
+            kinds: tuple[str, ...] | None = None, names: dict[str, str] | None = None,
+            now: float | None = None) -> dict:
+    """What changed in the tower since the cursor `since` (none or garbled: the last CHANGES_FIRST_S), newest first,
+    and the cursor to pass next time. keys/kinds narrow it (wait_for_any); names maps keys to tab names."""
+    now = time.time() if now is None else now
+    home = Path(cfg.home)
+    me = sender_key(client)
+    cur = _decode(since)
+    note = None if since in (None, "") or cur else \
+        f"the cursor was not understood: this is the last {CHANGES_FIRST_S // 60} minutes instead"
+    conn.execute("BEGIN")   # one snapshot: the new cursor and the entries agree
+    try:
+        top = conn.execute(
+            "SELECT (SELECT COALESCE(MAX(id), 0) FROM events), (SELECT COALESCE(MAX(id), 0) FROM session_messages), "
+            "(SELECT COALESCE(MAX(id), 0) FROM question_sets), (SELECT COALESCE(MAX(id), 0) FROM message_drafts)"
+        ).fetchone()
+        if cur is None:
+            t0 = now - CHANGES_FIRST_S
+            first = conn.execute(
+                "SELECT (SELECT COALESCE(MAX(id), 0) FROM events WHERE ts < ?), "
+                "(SELECT COALESCE(MAX(id), 0) FROM session_messages WHERE created_at < ?), "
+                "(SELECT COALESCE(MAX(id), 0) FROM question_sets WHERE created_at < ?), "
+                "(SELECT COALESCE(MAX(id), 0) FROM message_drafts WHERE created_at < ?)", (t0,) * 4).fetchone()
+            cur = {"e": first[0], "m": first[1], "q": first[2], "d": first[3], "t": t0, "p": [], "f": None}
+        out: list[dict] = []
+        q = ",".join("?" * len(CHANGE_EVENTS))
+        for r in conn.execute(f"SELECT id, ts, agent_key, event_type, summary, payload FROM events WHERE id > ? AND "
+                              f"id <= ? AND event_type IN ({q}) AND agent_key NOT LIKE '%/%' ORDER BY id",
+                              (cur["e"], top[0], *CHANGE_EVENTS)):
+            got = _event_change(r["event_type"], r["summary"], r["payload"])
+            if got and r["agent_key"]:
+                out.append({"key": r["agent_key"], "kind": got[0], "at": r["ts"], "text": got[1]})
+        for r in conn.execute("SELECT id, session_key, created_at, questions FROM question_sets WHERE id > ? AND id <= ?",
+                              (cur["q"], top[2])):
+            try:
+                n = len(json.loads(r["questions"]))
+            except (ValueError, TypeError):
+                n = 0
+            out.append({"key": r["session_key"], "kind": "question_opened", "at": r["created_at"], "id": r["id"],
+                        "text": f"{n} question{'s' * (n != 1)} for the user (set #{r['id']})"})
+        for r in conn.execute("SELECT id, session_key, answered_at FROM question_sets WHERE answered_at > ?", (cur["t"],)):
+            out.append({"key": r["session_key"], "kind": "question_answered", "at": r["answered_at"], "id": r["id"],
+                        "text": f"question set #{r['id']} answered"})
+        for r in conn.execute("SELECT id, session_key, created_at, title, target FROM message_drafts WHERE id > ? AND "
+                              "id <= ?", (cur["d"], top[3])):
+            out.append({"key": r["session_key"], "kind": "draft_opened", "at": r["created_at"], "id": r["id"],
+                        "text": f"draft #{r['id']} to {r['target']}: {r['title']}"})
+        for r in conn.execute("SELECT id, to_key, to_name, created_at, delivered_at, state, error FROM session_messages "
+                              "WHERE from_key = ? AND (delivered_at > ? OR (state = 'failed' AND (id > ? OR id IN "
+                              f"({','.join('?' * len(cur['p'])) or 'NULL'}))))", (me, cur["t"], cur["m"], *cur["p"])):
+            if r["id"] > top[1]:
+                continue
+            if r["state"] == "failed":
+                out.append({"key": r["to_key"], "kind": "message_failed", "at": r["created_at"], "id": r["id"],
+                            "text": f"message #{r['id']} not delivered: {r['error'] or 'no reason given'}"})
+            elif (r["delivered_at"] or 0) > cur["t"]:
+                out.append({"key": r["to_key"], "kind": "message_delivered", "at": r["delivered_at"], "id": r["id"],
+                            "text": f"message #{r['id']} arrived"})
+        pending = [r[0] for r in conn.execute("SELECT id FROM session_messages WHERE from_key = ? AND state = 'queued' "
+                                              "ORDER BY id DESC LIMIT 50", (me,))]
+    finally:
+        conn.execute("COMMIT")
+    hashes = []
+    for job, f in _open_focusons(home, now):
+        h = _focuson_hash(job, f)
+        hashes.append(h)
+        fresh = h not in cur["f"] if cur["f"] is not None else float(f.get("raised_at") or 0) > cur["t"]
+        if fresh and keys is None:   # a patrol is no session: a wait on sessions leaves them out
+            out.append({"patrol": job, "kind": "patrol_focuson", "at": float(f.get("at") or now),
+                        "id": f.get("id"), "text": str(f.get("what") or "")})
+    # a PermissionRequest and the Notification about the same prompt are one entry
+    out.sort(key=lambda x: x["at"])
+    seen: dict[str, float] = {}
+    kept = []
+    for x in out:
+        if x["kind"] == "permission_prompt":
+            if x["at"] - seen.get(x["key"], -1e18) < 10:
+                continue
+            seen[x["key"]] = x["at"]
+        kept.append(x)
+    kept = [x for x in kept if (keys is None or x.get("key") in keys) and (kinds is None or x["kind"] in kinds)]
+    kept.reverse()
+    names = names or {}
+    unknown = {x["key"] for x in kept if x.get("key") and x["key"] not in names}
+    if unknown:
+        q = ",".join("?" * len(unknown))
+        for r in conn.execute(f"SELECT key, title FROM agents WHERE key IN ({q})", tuple(unknown)):
+            names.setdefault(r["key"], r["title"] or r["key"][:8])
+    entries = [{k: v for k, v in {
+        "session": names.get(x["key"], x["key"][:8]) if x.get("key") else None, "key": x.get("key"),
+        "patrol": x.get("patrol"), "kind": x["kind"], "at": round(x["at"], 1), "id": x.get("id"),
+        "text": _clip(" ".join(str(x["text"] or "").split()), CHANGE_CLIP)}.items() if v is not None}
+        for x in kept[:CHANGES_MAX]]
+    cursor = _encode({"e": top[0], "m": top[1], "q": top[2], "d": top[3], "t": round(now, 3), "p": pending,
+                      "f": hashes[:FOCUSON_HASHES]})
+    return {"ok": True, "cursor": cursor, "changes": entries, **({"more": True} if len(kept) > CHANGES_MAX else {}),
+            **({"note": note} if note else {})}
 
 
 def _patrols(cfg) -> list[dict]:
