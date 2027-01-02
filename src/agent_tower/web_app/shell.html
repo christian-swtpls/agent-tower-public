@@ -304,6 +304,11 @@ function markSeen(id) {
   seen[id] = done
   localStorage.setItem("tw.seen", JSON.stringify(seen))
 }
+// The cards are drawn anew at every state update (several a second while a tab works): a new dot would start its
+// pulse from the first frame each time and never visibly pulse. Each one joins the same 1.4 s beat of the clock instead.
+function pulseInStep() {
+  for (const dot of document.querySelectorAll('.pb-dot[data-state="working"]')) dot.style.animationDelay = `-${Date.now() % 1400}ms`
+}
 function render() {
   if (watching()) markSeen(shown)
   const s = state.sys || {}
@@ -316,6 +321,7 @@ function render() {
   const list = $("#list")
   list.innerHTML = ""
   state.tabs.forEach((t, i) => list.append(card(t, i)))
+  pulseInStep()
   patrolsTile ??= document.querySelector(".phone-cron-tab")   // tower-control.js's Patrols tile, after the tabs as in the tower
   if (patrolsTile) list.append(patrolsTile)
   const chromeTile = document.createElement("div")
@@ -1026,6 +1032,7 @@ function renderGrid() {
           <span class="pb-card-peek" aria-hidden="true">${esc(peekOf(t))}</span><span class="pb-card-foot">${esc(modelOf(t))}</span></button>` }).join("")}</div></div>
     <button type="button" class="pb-new" data-g="new">+ New session</button>`
   grid.querySelector(".pb-grid-body").scrollTop = scroll
+  pulseInStep()
 }
 function openGrid() { document.body.classList.remove("drawer"); if (!grid.open) grid.showModal(); renderGrid() }
 let gridHold = 0, gridHeld = false
