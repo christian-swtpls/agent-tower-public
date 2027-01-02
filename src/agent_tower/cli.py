@@ -272,6 +272,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("args", nargs="*")
     p.add_argument("--key", action="append", help="ask: a key that may answer, as `add` printed it; repeat it")
     p.add_argument("--minutes", type=int, default=15, help="how long to wait")
+    p = sub.add_parser("rules", help="standing rules from the user for the agents: list; set TEXT [--scope S] [--hours H]; "
+                       "confirm ID (the user's yes, as in Tower control); end ID (docs/remote-mcp.md)")
+    p.add_argument("action", nargs="?", choices=("list", "set", "confirm", "end"), default="list")
+    p.add_argument("args", nargs="*")
+    p.add_argument("--scope", help="set: all (default), or a tab or session name")
+    p.add_argument("--hours", type=float, help="set: ends by itself after this long")
     p = sub.add_parser("push", help="Web Push plumbing for the browser terminal")
     p.add_argument("action", choices=("key", "subscribe", "unsubscribe", "devices", "test", "log", "check", "fire",
                                        "button", "type", "cron", "question", "watch", "watch-fire"))
@@ -456,6 +462,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "confirm":
         from . import confirm
         return confirm.cli(cfg, args)
+    elif args.cmd == "rules":
+        from . import rules
+        return rules.cli(cfg, args)
     elif args.cmd in ("notify", "ping", "push"):
         return cmd_push(cfg, args)
     elif args.cmd == "qr":

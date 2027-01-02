@@ -220,13 +220,25 @@ def main(*, codex: bool = False, opencode: bool = False) -> int:
         elif key and ev == "PostToolUse" and not codex and ctx.get("approved_steps") and ctx.get("plan_mode_pane"):
             from . import plan
             text = plan.nudge(ctx["approved_steps"])
+        standing = None   # the user's standing rules (rules.py): at the start, and on a prompt when they changed
+        if key and ev in ("SessionStart", "UserPromptSubmit") and not payload.get("agent_id"):
+            try:
+                from . import rules
+                # OpenCode rebuilds its system prompt every turn from the hooks' latest context: give it every time
+                standing = rules.for_hook(conn, key, start=ev == "SessionStart", every_prompt=opencode)
+            except Exception:
+                log.exception("standing rules failed")
         if opencode and ev == "SessionStart":
             from . import opencode_context
             try:
-                about = opencode_context.build(payload.get("cwd"), ctx.get("owner_pane", ctx["tmux_pane"]))
+                about = opencode_context.build(payload.get("cwd"), ctx.get("owner_pane", ctx["tmux_pane"]),
+                                               rules=standing)
                 text = f"{about}\n\n{text}" if text else about
+                standing = None
             except Exception:
                 log.exception("opencode session context failed")
+        if standing:
+            text = f"{text}\n\n{standing}" if text else standing
         if text:
             out = {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}
             sys.stdout.write(json.dumps(out))
