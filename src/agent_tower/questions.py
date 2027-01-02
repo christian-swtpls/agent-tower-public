@@ -77,6 +77,8 @@ def clean(questions) -> list[dict]:
         text = _line(q["question"], LIMITS["question"])
         out.append({"question": text, "title": _line(q.get("title"), LIMITS["title"]) or _line(text, LIMITS["title"]),
                     "why": _line(q.get("why"), LIMITS["why"]), "options": kept, "multi": multi})
+        if q.get("confirm") is True:   # the answer needs the user's own yes when it comes over the remote MCP
+            out[-1]["confirm"] = True
     return out
 
 
@@ -216,22 +218,30 @@ def render(s: dict) -> str:
     return "\n".join(lines)
 
 
+def check(s: dict | None, answers) -> dict:
+    """{"ok": True, "answers": checked} when `answers` fit the open set `s`, else what send() would answer."""
+    if s is None or s["state"] != "open":
+        return {"ok": False, "gone": True, "text": "These questions are no longer open. Nothing was sent."}
+    if not isinstance(answers, list) or len(answers) > len(s["questions"]):
+        return {"ok": False, "text": "The answers don't fit the questions."}
+    if len(answers) < len(s["questions"]):
+        return {"ok": False, "grown": True, "text": "The agent added questions. Have a look, then send again."}
+    try:
+        return {"ok": True, "answers": [_answer(q, a) for q, a in zip(s["questions"], answers)]}
+    except ValueError as error:
+        return {"ok": False, "text": f"Not sent: {error}."}
+
+
 def send(conn: sqlite3.Connection, set_id: int, answers, *, now: float | None = None, spawn=None) -> dict:
     """The user's answers. Taken once: a second click, or another browser with the same panel, changes nothing."""
     now = now or time.time()
 
     def work():
         s = load(conn, set_id)
-        if s is None or s["state"] != "open":
-            return {"ok": False, "gone": True, "text": "These questions are no longer open. Nothing was sent."}
-        if not isinstance(answers, list) or len(answers) > len(s["questions"]):
-            return {"ok": False, "text": "The answers don't fit the questions."}
-        if len(answers) < len(s["questions"]):
-            return {"ok": False, "grown": True, "text": "The agent added questions. Have a look, then send again."}
-        try:
-            checked = [_answer(q, a) for q, a in zip(s["questions"], answers)]
-        except ValueError as error:
-            return {"ok": False, "text": f"Not sent: {error}."}
+        fit = check(s, answers)
+        if not fit["ok"]:
+            return fit
+        checked = fit["answers"]
         conn.execute("UPDATE question_sets SET state='answered', answers=?, answered_at=? WHERE id=?",
                      (json.dumps(checked), now, set_id))
         inbox.resolve(conn, s["session_key"], now, (KIND,))
