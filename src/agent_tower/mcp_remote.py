@@ -3,14 +3,15 @@ and steers the tower's sessions over Streamable HTTP at <tower>/mcp.
 
 `agent-tower mcp` (mcp_server.py) is for the agents in the tabs: stdio, one per session, and its tools describe the
 calling session. This one is for someone outside: it is no session, so its tools are the user's view of the tower
-(the sessions, a session's recent timeline (history.py), what waits on the user, patrols) and a few of the user's
-actions (write to a tab, answer its questions, press a patrol's choices, stage its drafts, open a tab, set up and
-change patrols, push a notification, watch a tab: one push when it replies, asks or is blocked, push.set_watch, set
-standing rules). It never kills, closes or approves anything, and what it writes into a tab says it came from the chat
-bot, not the user (messages.REMOTE); so does every run of a patrol it wrote (cron.remote_marker), which runs at most
-every 5 minutes and is pushed to the user with a Pause button when it is added or changed. An answer or choice about
-prod, money or a decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it
-counts (owner_confirm.py); without that yes nothing is delivered.
+(the sessions, a session's recent timeline (history.py), what waits on the user, patrols, the GitHub board) and a
+few of the user's actions (write to a tab, answer its questions, press a patrol's choices, stage its drafts, open a
+tab, set up and change patrols, move a board card to a column the tower allows, push a notification, watch a tab: one
+push when it replies, asks or is blocked, push.set_watch, set standing rules). It never kills, closes or approves
+anything, and what it writes into a tab, or on an issue, says it came from the chat bot, not the user
+(messages.REMOTE, board.move); so does every run of a patrol it wrote (cron.remote_marker), which runs at most every
+5 minutes and is pushed to the user with a Pause button when it is added or changed. An answer or choice about prod,
+money or a decision the agent marked `confirm` waits for the user's own passkey yes on their phone before it counts
+(owner_confirm.py); without that yes nothing is delivered.
 
   where     a Unix socket ($TOWER_STATE/mcp.sock); Caddy routes /mcp to it, past the page's own sign-in (the
             container's password, the host's Tailscale login), since the token below is this route's sign-in
@@ -525,6 +526,22 @@ def build(cfg):
         return {"ok": True, "messages": [dict(r) | {"text": _clip(r["text"], 300)} for r in rows]}
 
     @tool("read")
+    def board(column: str | None = None, repo: str | None = None, limit: int = 50) -> dict:
+        """The cards on the tower's GitHub board ([issues].project in its config), in board order: ref (app#812),
+        kind, title, state, column, assignees, labels, last update. column: only that column (e.g. "Ready for
+        staging"); repo: only that repo (an alias such as app, or owner/repo); limit: at most 100."""
+        from . import board as board_mod
+        return board_mod.board(column, repo, limit)
+
+    @tool("read")
+    def issue(ref: str) -> dict:
+        """One issue or PR: title, state, board column, labels, assignees, its last 3 comments (clipped) and the PRs
+        that close it or the issues it closes. ref always names its repo: app#812, owner/repo#812 or the GitHub
+        link; a bare #812 is no ref."""
+        from . import board as board_mod
+        return board_mod.issue(ref)
+
+    @tool("read")
     async def wait_for_reply(to: str, timeout_s: int = 60) -> dict:
         """Wait (up to timeout_s, default 60; the tower caps it, at 5 minutes unless its owner set another) until the
         session has taken your latest message and finished its turn, then return its reply. If it is still working,
@@ -827,6 +844,14 @@ def build(cfg):
                 push.patrol_written(c, home, name, client, edited, text, job.get("prompt", ""))
         except Exception:   # noqa: BLE001  the patrol is written; a failed push must not hide that
             log.exception("patrol push failed")
+
+    @tool("act")
+    def card_move(ref: str, column: str, comment: str | None = None) -> dict:
+        """Move a card on the tower's GitHub board to another column, only when the user said so. Only the columns
+        the tower allows ([issues].movable; the error names them) are possible. comment: optional, posted on the
+        issue or PR, signed as coming from you on the user's word."""
+        from . import board as board_mod
+        return board_mod.move(ref, column, comment, client=_client.get())
 
     @tool("act")
     def notify(message: str, title: str | None = None) -> dict:

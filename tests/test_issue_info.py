@@ -60,11 +60,11 @@ def test_the_python_matcher_needs_a_prefix(text, want):
 
 
 def test_config_merges_issues_over_score_and_drops_bad_names(config):
-    assert issue_info.config() == {"repos": REPOS, "project": "Acme board"}
+    assert issue_info.config() == {"repos": REPOS, "project": "Acme board", "owner": None, "movable": [], "sign": "🤖"}
     assert issue_info.names()["acme-api"] == "acme/acme-api" and "bad" not in issue_info.names()
     config.write_text("not toml [")
     issue_info._config_cache[:] = [None, {}]
-    assert issue_info.config() == {"repos": {}, "project": None} and issue_info.find("app#1") == []
+    assert issue_info.config() == issue_info.EMPTY and issue_info.find("app#1") == []
 
 
 def test_parse_takes_exactly_one_whole_ref():

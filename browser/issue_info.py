@@ -10,10 +10,14 @@ A reference needs a prefix; a bare `#1235` is never one (the owner's rule). What
     [issues]                      # optional; a tower without the score feature names its repos here
     repos = { app = "acme/acme-app" }
     project = "Acme board"        # several boards: the one whose title this is gives the column
+    owner = "acme"                # who owns that board (default: the owner most repos above have)
+    movable = ["Ready for staging"]   # the columns the remote MCP's card_move may move a card to (default: none)
+    sign = "🤖"                   # how the board's agents start their comments (default 🤖)
 
 The data comes from the `gh` CLI under the tower's signed-in account (one GraphQL query per ref, argv only, no
 shell), cached in memory: 60 s for an answer, 30 s for an error. hover-refs.js holds the same matcher (REF_SOURCE);
-tests check both against the same cases.
+tests check both against the same cases. The remote MCP's board tools (src/agent_tower/board.py) load this file too,
+for the same config, matcher, gh call and cache: it needs nothing but the standard library.
 """
 import json
 import re
@@ -46,23 +50,29 @@ _cache: dict[str, tuple[float, dict]] = {}
 _lock = Lock()
 
 
+EMPTY = {"repos": {}, "project": None, "owner": None, "movable": [], "sign": "🤖"}
+
+
 def config():
-    """{"repos": {alias: owner/repo}, "project": str|None} from config.toml; mtime-cached, {} parts when broken."""
+    """{"repos": {alias: owner/repo}, "project", "owner", "movable", "sign"} from config.toml; mtime-cached, the
+    defaults (EMPTY) when it is broken."""
     try:
         mtime = CONFIG.stat().st_mtime_ns
         if _config_cache[0] == mtime:
             return _config_cache[1]
         data = tomllib.loads(CONFIG.read_text())
     except (OSError, ValueError):
-        return {"repos": {}, "project": None}
+        return dict(EMPTY)
     repos = {}
     for table in (data.get("score"), data.get("issues")):     # [issues] wins over [score]
         given = table.get("repos") if isinstance(table, dict) else None
         if isinstance(given, dict):
             repos.update({str(k): v for k, v in given.items() if isinstance(v, str) and REPO_RE.fullmatch(v)})
     issues = data.get("issues") if isinstance(data.get("issues"), dict) else {}
-    project = issues.get("project") if isinstance(issues.get("project"), str) and issues.get("project") else None
-    out = {"repos": repos, "project": project}
+    text = lambda k: issues.get(k).strip() if isinstance(issues.get(k), str) and issues.get(k).strip() else None  # noqa: E731
+    movable = issues.get("movable") if isinstance(issues.get("movable"), list) else []
+    out = {"repos": repos, "project": text("project"), "owner": text("owner"),
+           "movable": [m.strip() for m in movable if isinstance(m, str) and m.strip()], "sign": text("sign") or "🤖"}
     _config_cache[:] = [mtime, out]
     return out
 
@@ -229,35 +239,56 @@ def more_fields(node):
     return out
 
 
-def fetch(repo, number, project=None, more=False):
-    """The card for owner/repo#number from gh: {ref, repo, number, kind, title, state, draft, column, url} (more: plus
-    more_fields) or {error}."""
-    gh = shutil.which("gh")
-    if not gh:
+def gh(args, timeout=GH_TIMEOUT_S):
+    """Run `gh <args>` (argv, no shell): the CompletedProcess, or {"error"} when gh is missing or does not answer."""
+    path = shutil.which("gh")
+    if not path:
         return {"error": "gh not installed"}
-    owner, name = repo.split("/", 1)
-    args = [gh, "api", "graphql", "-f", f"query={QUERY_MORE if more else QUERY}", "-f", f"owner={owner}",
-            "-f", f"name={name}", "-F", f"number={number}"]
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=GH_TIMEOUT_S)
+        return subprocess.run([path, *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"error": "timeout"}
     except OSError:
         return {"error": "unavailable"}
+
+
+def graphql(query, variables, timeout=GH_TIMEOUT_S):
+    """One GraphQL query through gh: (answer dict, gh's stderr), or ({"error"}, "") when gh did not run. Strings go
+    as -f, numbers as -F."""
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        args += ["-F" if isinstance(v, int) and not isinstance(v, bool) else "-f", f"{k}={v}"]
+    r = gh(args, timeout)
+    if isinstance(r, dict):
+        return r, ""
     try:
         answer = json.loads(r.stdout or "null")
     except ValueError:
         answer = None
+    return (answer if isinstance(answer, dict) else {}), r.stderr or ""
+
+
+def errors_of(answer, stderr=""):
+    """What went wrong, as _error_of says it, from an answer's errors and gh's stderr."""
+    errors = answer.get("errors") if isinstance(answer.get("errors"), list) else []
+    said = " ".join(f"{e.get('type', '')} {e.get('message', '')}" for e in errors if isinstance(e, dict))
+    return _error_of(f"{said} {stderr}")
+
+
+def fetch(repo, number, project=None, more=False):
+    """The card for owner/repo#number from gh: {ref, repo, number, kind, title, state, draft, column, url} (more: plus
+    more_fields) or {error}."""
+    owner, name = repo.split("/", 1)
+    answer, stderr = graphql(QUERY_MORE if more else QUERY, {"owner": owner, "name": name, "number": number})
+    if "error" in answer and "data" not in answer:
+        return {"error": answer["error"]}
     # gh exits 1 when any part of the answer has an error (no read:project scope: projectItems fails), yet prints what
     # it got: an item with a title is still a card, without its column.
-    answer = answer if isinstance(answer, dict) else {}
     data = answer.get("data") if isinstance(answer.get("data"), dict) else None
     repository = data.get("repository") if data else None
     node = repository.get("issueOrPullRequest") if isinstance(repository, dict) else None
     if not isinstance(node, dict) or not node.get("title"):
-        errors = answer.get("errors") if isinstance(answer.get("errors"), list) else []
-        said = " ".join(f"{e.get('type', '')} {e.get('message', '')}" for e in errors if isinstance(e, dict))
-        error = _error_of(f"{said} {r.stderr}")
+        error = errors_of(answer, stderr)
         # An answer whose repository or item is null, without a reason we know: there is no such item
         return {"error": "not found" if error == "unavailable" and data is not None else error}
     pr = node.get("__typename") == "PullRequest"
@@ -275,12 +306,17 @@ def info(ref, now=None, more=False):
         return {"error": "bad ref"}
     repo, number = parsed
     key = f"{repo.lower()}#{number}" + (" more" if more else "")
+    return cached(key, lambda: fetch(repo, number, config()["project"], more=more), now)
+
+
+def cached(key, load, now=None):
+    """load() under `key` in the cache: HIT_TTL_S for an answer, ERROR_TTL_S for an {error}."""
     now = time.time() if now is None else now
     with _lock:
         hit = _cache.get(key)
         if hit and hit[0] > now:
             return hit[1]
-    data = fetch(repo, number, config()["project"], more=more)
+    data = load()
     with _lock:
         if len(_cache) >= CACHE_MAX:
             for k in [k for k, (until, _) in _cache.items() if until <= now] or sorted(_cache, key=lambda k: _cache[k][0])[:CACHE_MAX // 4]:
