@@ -157,6 +157,20 @@ async function lastFromHistory(id) {
   } catch { /* none */ }
 }
 
+// Why a turn failed, for the card ("✕ failed · invalid x-api-key"): the error OpenCode puts on the failed event, else on
+// the newest assistant message that has one ("aborted" is a Stop, not the failure).
+const errorText = (e) => typeof e === "string" ? e : e?.message || e?.data?.message || ""
+async function failureReason(id) {
+  const s = sessions.get(id)
+  if (!s || s.error) return
+  try {
+    const msgs = (await api(`/api/session/${id}/message?limit=6&order=desc`)).data ?? []
+    const m = msgs.find((x) => x.type === "assistant" && x.error && x.error.type !== "aborted")
+    const text = errorText(m?.error)
+    if (text && s.status === "error") { s.error = text.replace(/\s+/g, " ").slice(0, 160); changed() }
+  } catch { /* none */ }
+}
+
 function upsert(info) {
   if (!info?.id || info.parentID) return   // subagents are not tabs
   const s = sessions.get(info.id) ?? { id: info.id, status: "idle", pending: [] }
@@ -480,12 +494,16 @@ function onEvent(ev) {
     case "session.tool.success": case "session.tool.failed": chromeCallEnded(d.id); return
     case "session.text.ended": if (d.text?.trim()) s.last = { kind: "text", text: d.text.replace(/\s+/g, " ").slice(0, 120), at: Date.now() }; break
     case "session.step.ended": usage(id); return
-    case "session.execution.started": s.status = s.pending.length ? "waiting" : "busy"; s.since = Date.now(); break
+    case "session.execution.started": s.status = s.pending.length ? "waiting" : "busy"; s.since = Date.now(); s.error = null; break
     case "session.execution.succeeded":
       s.status = "idle"; s.pending = []; s.done = Date.now(); refresh(id); usage(id)
       if (s.closeAfter) { s.closeAfter = false; actions.close({ id }) }   // "Close with learnings": the wrap-up turn ended
       break
-    case "session.execution.failed": s.status = "error"; s.pending = []; break
+    case "session.execution.failed":
+      s.status = "error"; s.pending = []
+      s.error = errorText(d.error).replace(/\s+/g, " ").slice(0, 160) || null
+      if (!s.error) failureReason(id)
+      break
     case "session.execution.interrupted": s.status = "idle"; s.pending = []; break
     case "permission.asked": addPending(s, { kind: "permission", id: d.id, text: describe(d) }); break
     case "permission.replied": dropPending(s, d.id ?? d.requestID); break

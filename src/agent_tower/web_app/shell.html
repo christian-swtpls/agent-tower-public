@@ -248,7 +248,7 @@ function tabState(t) {
 function activity(t) {
   const last = t.last ? (t.last.kind === "tool" ? `${t.last.tool} ${t.last.text}` : t.last.text) : ""
   if (t.status === "busy") return `<div class="act busy">● ${ago(t.since)} · ${esc(last || "working…")}</div>`
-  if (t.status === "error") return `<div class="act err">✕ failed · ${esc(last)}</div>`
+  if (t.status === "error") return `<div class="act err" title="${esc(t.error || "")}">✕ failed${t.error || last ? ` · ${esc(t.error || last)}` : ""}</div>`
   if (t.status === "waiting") return `<div class="act">⏸ waiting for you</div>`
   // Its turn runs in its terminal tab's own server: this server gets none of its events, so `last` would be old news.
   if (t.elsewhere?.busy) return `<div class="act busy">● working in its terminal tab</div>`
@@ -367,7 +367,7 @@ function drawPhoneBar(cur, needs, s) {
   else if (cur && !control) {
     const i = state.tabs.indexOf(cur)
     name.textContent = `${i + 1} ${cur.title}`
-    sub.textContent = (cur.pending?.[0]?.text) || `${(cur.model || "OpenCode").replace(/^Claude /, "")}${cur.ctx != null ? ` · ctx ${cur.ctx}%` : ""}`
+    sub.textContent = (cur.pending?.[0]?.text) || (cur.status === "error" && cur.error ? `✕ ${cur.error}` : "") || `${(cur.model || "OpenCode").replace(/^Claude /, "")}${cur.ctx != null ? ` · ctx ${cur.ctx}%` : ""}`
     const last = cur.last ? (cur.last.kind === "tool" ? `>_ ${cur.last.tool}: ${cur.last.text}` : cur.last.text) : ""
     doing.textContent = cur.status === "busy" ? (last || "Working") : (last || "Idle")
     dot.dataset.state = tabState(cur)
