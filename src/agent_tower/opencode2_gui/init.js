@@ -390,6 +390,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // placeholder host, and the Tower's script in the page (opencode2_tools.js ownLinks) puts the page's origin in.
   const TOWER = "http://tower.invalid"
   const openWeb = (path) => System.OpenExternal(/^https?:/.test(path) ? path : TOWER + path)
+  const DAGU_FAILED = ["failed", "rejected", "error"]   // as the terminal's dagu-panel.js RED
   const DAGU_TONE = { waiting: "status-warning", failed: "status-danger", aborted: "status-danger", rejected: "status-danger",
     error: "status-danger", succeeded: "status-success", running: "text-interactive" }
   const STEP_TONE = { succeeded: "text-weak", skipped: "text-weak", partially_succeeded: "status-warning", running: "text-base",
@@ -830,12 +831,14 @@ module.exports = plugin.defineWindow((ctx) => {
     { id: "dagu", order: 5, panel: "dagu", make: (d) => {
       const runs = d.dagu ?? []
       const waits = runs.find((r) => r.state === "waiting")
-      const failed = runs.find((r) => DAGU_TONE[r.state] === "status-danger")
+      // Red only for a run that failed and still says how things stand: not one a later run of the same workflow and
+      // values replaced (superseded), and not one somebody stopped (aborted; the terminal's panel calls it stopped).
+      const failed = runs.find((r) => DAGU_FAILED.includes(r.state) && !r.superseded)
+      const going = runs.filter((r) => r.state && !r.ended).length
       if (waits) return { full: "Dagu waits for you", phone: "Dagu", short: "!", title: `${waits.name} waits for you`,
         tone: "warning", icon: "flow" }
-      if (failed) return { full: `Dagu run ${failed.state}`, phone: "Dagu", short: "!", title: `${failed.name} ${failed.state}`,
-        tone: "danger", icon: "flow" }
-      const going = runs.filter((r) => r.state && !r.ended).length
+      if (failed) return { full: `Dagu run ${failed.state}${going ? ` · ${going} running` : ""}`, phone: "Dagu", short: "!",
+        title: `${failed.name} ${failed.state}${going ? `; ${going} running` : ""}`, tone: "danger", icon: "flow" }
       if (going) return { full: `Dagu: ${going} running`, phone: `Dagu ${going}`, short: `${going}`, title: `Dagu: ${going} running`,
         tone: "accent", icon: "flow" }
       // Opened without a run (no --start): the panel waits for the next one, the chip still leads to it.

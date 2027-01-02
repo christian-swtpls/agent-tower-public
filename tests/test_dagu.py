@@ -206,3 +206,26 @@ def test_a_database_from_before_several_runs(tmp_path):
     for _ in range(2):
         row = dagu.store_in(tmp_path).execute("SELECT * FROM dagu_panels").fetchone()
     assert (row["run_id"], row["params"], row["ended_at"]) == ("r", None, None)
+
+
+def test_a_failed_run_a_later_run_replaced_no_longer_counts(tmp_path, monkeypatch):
+    """The 17:25 case: two starts 2 s apart, the second aborted at "target busy" while the first succeeded; then a
+    deploy of another extension runs. Only a failure nothing replaced still says how things stand."""
+    monkeypatch.setenv("AGENT_TOWER_DAGU_URL", "http://127.0.0.1:18095/apps/18095")
+    own = dagu.store_in(tmp_path)
+
+    def row(dag, params, state, opened, ended=None, closed=None, run="r"):
+        own.execute("INSERT INTO dagu_panels(session_key, dag, opened_at, closed_at, run_id, state, params, ended_at) "
+                    "VALUES ('s1', ?, ?, ?, ?, ?, ?, ?)", (dag, opened, closed, f"{run}{opened}", state, params, ended))
+    row("to-staging", "PR=1", "failed", 1, ended=2)
+    row("to-staging", "PR=1", "succeeded", 3, ended=4, closed=5)          # put away, still replaces the failure
+    row("to-staging", "PR=2", "failed", 6, ended=7)                       # nothing replaced it
+    row("deploy-extension", "EXT=sendcloud", "succeeded", 10, ended=200)
+    row("deploy-extension", "EXT=sendcloud", "aborted", 12, ended=16)
+    row("deploy-extension", "EXT=map", "failed", 20, ended=30)
+    row("deploy-extension", "EXT=map", "running", 40)
+    got = {(r["dag"], r["params"], r["state"]): r["superseded"] for r in dagu.by_session(tmp_path)["s1"]}
+    assert got == {("to-staging", "PR=1", "failed"): True, ("to-staging", "PR=2", "failed"): False,
+                   ("deploy-extension", "EXT=sendcloud", "succeeded"): False,
+                   ("deploy-extension", "EXT=sendcloud", "aborted"): True,
+                   ("deploy-extension", "EXT=map", "failed"): True, ("deploy-extension", "EXT=map", "running"): False}
