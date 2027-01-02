@@ -19,18 +19,21 @@ stateless HTTP with JSON answers.
 | History: why did a session stall | the `events` table has the data, no tool | easy to medium |
 | `wait_for_reply` longer, or a callback | 120 s cap, one session; no callback possible | easy: measure the connector's limit, raise the cap, `wait_for_any` |
 | Interrupt a session's current step | deliberately absent ("never kills, closes or approves") | easy to build, risky: last, with guards |
+| Tabs opened with `new_tab` show in the user's view | they open in tmux but don't show in the user's view, and `new_tab` returns no link | easy to medium: find which view drops them |
 
 ## Order
-1. [#238](https://github.com/christian-swtpls/agent-tower-public/issues/238) `changes(since)`: what changed since a cursor.
-2. [#239](https://github.com/christian-swtpls/agent-tower-public/issues/239) Phone push when a session the chat bot wrote to replies, asks or is blocked.
-3. [#240](https://github.com/christian-swtpls/agent-tower-public/issues/240) Longer `wait_for_reply` and `wait_for_any`.
-4. [#241](https://github.com/christian-swtpls/agent-tower-public/issues/241) `session_history`: turns, waits and idle gaps.
-5. [#242](https://github.com/christian-swtpls/agent-tower-public/issues/242) Patrols from the MCP, marked as the chat bot's.
-6. [#243](https://github.com/christian-swtpls/agent-tower-public/issues/243) Panels by number, patrol choices, passkey confirmation for prod/money answers.
-7. [#244](https://github.com/christian-swtpls/agent-tower-public/issues/244) Standing rules, confirmed by the user, never granting prod, money or permissions.
-8. [#245](https://github.com/christian-swtpls/agent-tower-public/issues/245) Board read and move to allowed columns.
-9. [#246](https://github.com/christian-swtpls/agent-tower-public/issues/246) Interrupt, with a reason and guards.
+1. [#248](https://github.com/christian-swtpls/agent-tower-public/issues/248) Tabs opened with `new_tab` show in the user's tower view, with a link.
+2. [#238](https://github.com/christian-swtpls/agent-tower-public/issues/238) `changes(since)`: what changed since a cursor.
+3. [#239](https://github.com/christian-swtpls/agent-tower-public/issues/239) Phone push when a session the chat bot wrote to replies, asks or is blocked.
+4. [#240](https://github.com/christian-swtpls/agent-tower-public/issues/240) Longer `wait_for_reply` and `wait_for_any`.
+5. [#241](https://github.com/christian-swtpls/agent-tower-public/issues/241) `session_history`: turns, waits and idle gaps.
+6. [#242](https://github.com/christian-swtpls/agent-tower-public/issues/242) Patrols from the MCP, marked as the chat bot's.
+7. [#243](https://github.com/christian-swtpls/agent-tower-public/issues/243) Panels by number, patrol choices, passkey confirmation for prod/money answers.
+8. [#244](https://github.com/christian-swtpls/agent-tower-public/issues/244) Standing rules, confirmed by the user, never granting prod, money or permissions.
+9. [#245](https://github.com/christian-swtpls/agent-tower-public/issues/245) Board read and move to allowed columns.
+10. [#246](https://github.com/christian-swtpls/agent-tower-public/issues/246) Interrupt, with a reason and guards.
 
-Steps 1 to 3 stop finished work from sitting idle, with no new risk. Step 5 lets a patrol watch a session from inside
-the tower, so the chat bot doesn't have to keep checking. Steps 6, 7 and 9 cross the approval boundary on purpose, and
+Step 1 comes first: a tab the user can't see is work nobody watches. Steps 2 to 4 stop finished work from sitting
+idle, with no new risk. Step 6 lets a patrol watch a session from inside
+the tower, so the chat bot doesn't have to keep checking. Steps 7, 8 and 10 cross the approval boundary on purpose, and
 each needs a careful review.
